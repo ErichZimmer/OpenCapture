@@ -5,7 +5,7 @@ from pathlib import Path
 
 from filelock import Timeout
 from flask import Flask, jsonify, render_template, request
-from werkzeug.exceptions import HTTPException
+from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 
 from .store import MAX_RECORD_BYTES, ProjectStore
 from .validation import ProjectError
@@ -18,6 +18,17 @@ BROWSER_TYPES = {
     ".html": "text/html",
     ".svg": "image/svg+xml",
 }
+
+
+def project_payload():
+    limit = request.max_content_length
+    if request.is_json and request.content_length is None and limit is not None:
+        # Werkzeug stops reading at its limit. Probe one extra byte to distinguish
+        # an exact fit from a truncated stream, then let Flask parse the cached body.
+        request.max_content_length = limit + 1
+        if len(request.get_data()) > limit:
+            raise RequestEntityTooLarge()
+    return request.get_json()
 
 
 def create_app(project_root=None):
@@ -43,12 +54,12 @@ def create_app(project_root=None):
 
     @app.post("/api/projects")
     def create_project():
-        workspace, created = projects.create(request.get_json())
+        workspace, created = projects.create(project_payload())
         return jsonify(workspace), 201 if created else 200
 
     @app.put("/api/projects/<identifier>/<section>")
     def update_project(identifier, section):
-        return jsonify(projects.update(identifier, section, request.get_json()))
+        return jsonify(projects.update(identifier, section, project_payload()))
 
     @app.after_request
     def set_response_headers(response):

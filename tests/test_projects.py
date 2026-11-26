@@ -1,4 +1,5 @@
 import copy
+import io
 import json
 import os
 import tempfile
@@ -292,6 +293,54 @@ class ProjectAPITests(unittest.TestCase):
         self.assertEqual(rejected.status_code, 413)
         self.assertIn("error", rejected.get_json())
         self.assertEqual(project_path.read_bytes(), original)
+
+    def streamed_request(self, method, url, body, media_type="application/json"):
+        stream = io.BytesIO(body)
+        response = self.client.open(url, method=method, content_type=media_type, environ_overrides={
+            "wsgi.input": stream, "wsgi.input_terminated": True, "HTTP_TRANSFER_ENCODING": "chunked",
+        })
+        return response, stream.tell()
+
+    def test_streamed_create_and_update_require_a_complete_body_before_writing(self):
+        limit = 1024 * 1024
+        project_file = self.folder / "project.json"
+        cases = (
+            ("POST", "/api/projects", {"name": "Streamed project"}, 201, "name", "Streamed project"),
+            ("PUT", self.url + "/settings", {"revision": 1, "settings": {"notes": "Streamed edit"}},
+             200, "notes", "Streamed edit"),
+        )
+        for method, url, value, success, field, expected in cases:
+            with self.subTest(method=method):
+                at_limit = json.dumps(value).encode("utf-8").ljust(limit, b" ")
+                original = project_file.read_bytes()
+                folders = set(self.root.iterdir())
+                for tail in (b" ", b"!", b"!" * 65536):
+                    with self.subTest(extra_bytes=len(tail), first_byte=tail[:1]):
+                        response, consumed = self.streamed_request(method, url, at_limit + tail)
+                        self.assertEqual(response.status_code, 413)
+                        self.assertTrue(response.get_json()["error"])
+                        self.assertLessEqual(consumed, limit + 1)
+                        self.assertEqual(set(self.root.iterdir()), folders)
+                        self.assertEqual(project_file.read_bytes(), original)
+
+                accepted, consumed = self.streamed_request(method, url, at_limit)
+                self.assertEqual(accepted.status_code, success)
+                self.assertEqual(consumed, limit)
+                self.assertEqual(accepted.get_json()["project"][field], expected)
+
+    def test_streamed_request_preserves_json_validation_and_configured_limit(self):
+        self.app.config["MAX_CONTENT_LENGTH"] = 64
+        for body, media_type, status in (
+            (b"{}", "text/plain", 415),
+            (b"{}!", "application/json", 400),
+            (b"[]", "application/vnd.opencapture+json", 422),
+            (b"{}".ljust(65, b" "), "application/json", 413),
+        ):
+            with self.subTest(media_type=media_type, status=status):
+                response, _ = self.streamed_request("POST", "/api/projects", body, media_type)
+                self.assertEqual(response.status_code, status)
+                self.assertTrue(response.get_json()["error"])
+        self.assertEqual(list(self.root.glob("p-*")), [])
 
     def test_concurrent_edits_across_instances_require_current_revision(self):
         other = create_app(self.root)
