@@ -43,7 +43,8 @@ def create_app(project_root=None):
 
     @app.post("/api/projects")
     def create_project():
-        return jsonify(projects.create(request.get_json())), 201
+        workspace, created = projects.create(request.get_json())
+        return jsonify(workspace), 201 if created else 200
 
     @app.put("/api/projects/<identifier>/<section>")
     def update_project(identifier, section):
@@ -66,7 +67,7 @@ def create_app(project_root=None):
 
     @app.errorhandler(Timeout)
     def busy_project(_error):
-        return jsonify(error="Another project write is in progress. Try saving again."), 503
+        return jsonify(error="Project storage is busy. Try again."), 503
 
     @app.errorhandler(OSError)
     def storage_error(error):

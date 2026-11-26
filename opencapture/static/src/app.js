@@ -62,11 +62,17 @@ async function openDialog(name, trigger, summary) {
             return;
         }
         if (name === 'create') {
+            const creationId = crypto.randomUUID();
             await showProjectEditor(
                 null,
                 library.root,
                 async function create(properties) {
-                    displayProject(await createProject(properties));
+                    const request = {
+                        ...properties,
+                        creationId
+                    };
+                    const saved = await createProject(request);
+                    displayProject(saved);
                 },
                 trigger
             );
@@ -110,17 +116,18 @@ async function openDialog(name, trigger, summary) {
 }
 
 async function start() {
-    try {
-        library = await listProjects();
-        const requested = new URL(window.location.href).searchParams.get('project');
-        await selectProject(requested ?? library.defaultId);
-    } finally {
-        workspaceElement.inert = false;
-    }
+    library = await listProjects();
+    const requested = new URL(window.location.href).searchParams.get('project');
+    await selectProject(requested ?? library.defaultId);
 }
 
 start().catch(
     async function startupFailed(error) {
+        render(null);
         await showError('Project could not be opened', error);
+    }
+).finally(
+    function enableProjectMenus() {
+        workspaceElement.inert = false;
     }
 );

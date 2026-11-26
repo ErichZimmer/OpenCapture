@@ -42,6 +42,54 @@ class ProjectAPITests(unittest.TestCase):
         self.assertEqual(json.loads((self.folder / "project.json").read_text("utf-8")), saved)
         self.assertEqual((self.folder / "opensync.json").read_bytes(), original_catalog)
 
+    def test_creation_retry_after_restart_returns_the_original_project_without_overwriting_edits(self):
+        intent = {"creationId": "8ab74476-b90d-492d-baf1-08e86253588d", "name": "Flow test", "notes": "first"}
+        created = self.client.post("/api/projects", json=intent)
+        self.assertEqual(created.status_code, 201)
+        original = created.get_json()["project"]
+        project_url = "/api/projects/" + original["id"]
+        edited = self.client.put(project_url + "/settings", json={"revision": 1, "settings": {"notes": "later edit"}})
+        self.assertEqual(edited.status_code, 200)
+        project_file = self.root / original["id"] / "project.json"
+        saved_bytes = project_file.read_bytes()
+
+        restarted = create_app(self.root).test_client()
+        retry = restarted.post("/api/projects", json={
+            "notes": "first", "name": " Flow test ", "creationId": intent["creationId"],
+        })
+        self.assertEqual(retry.status_code, 200)
+        self.assertEqual(retry.get_json(), edited.get_json())
+        self.assertEqual(project_file.read_bytes(), saved_bytes)
+
+        changed = restarted.post("/api/projects", json={**intent, "notes": "different intent"})
+        self.assertEqual(changed.status_code, 409)
+        self.assertIn("already created", changed.get_json()["error"])
+        self.assertEqual(project_file.read_bytes(), saved_bytes)
+        projects = restarted.get("/api/projects").get_json()["projects"]
+        self.assertEqual([item["id"] for item in projects if item["name"] == "Flow test"], [original["id"]])
+
+        for invalid in (None, "../elsewhere", {"id": "bad"}):
+            with self.subTest(invalid=invalid):
+                response = restarted.post("/api/projects", json={**intent, "creationId": invalid})
+                self.assertEqual(response.status_code, 422)
+
+    def test_concurrent_creation_retries_publish_one_folder(self):
+        second = create_app(self.root)
+        intent = {"creationId": "c4a18cbf-b649-41aa-9dce-c571bb0b18e2", "name": "Concurrent project"}
+        start = threading.Barrier(2)
+
+        def submit(app):
+            with app.test_client() as client:
+                start.wait(timeout=5)
+                response = client.post("/api/projects", json=intent)
+                return response.status_code, response.get_json()["project"]["id"]
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first, retry = list(pool.map(submit, (self.app, second)))
+        self.assertEqual({first[0], retry[0]}, {200, 201})
+        self.assertEqual(first[1], retry[1])
+        self.assertEqual(len(list(self.root.glob("p-*"))), 1)
+
     def test_browser_asset_mime_types_are_independent_of_host_associations(self):
         for path, expected in (
             ("/static/src/app.js", "text/javascript"),

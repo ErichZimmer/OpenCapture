@@ -1,5 +1,5 @@
 import {button, element, field, input, select} from './controls.js';
-import {addSaveActions, createDialog} from './dialog.js';
+import {addSaveActions, createDialog, holdDialog, showError} from './dialog.js';
 
 function choices(values) {
     return values.map(
@@ -71,12 +71,42 @@ function addTabs(parent, properties, notes) {
     parent.append(bar, ...panels);
 }
 
-async function chooseRoot(root, trigger) {
-    const chooser = await createDialog('Choose Parent Folder', 'message', trigger);
-    const location = element('p', 'oc-root-line', root.name);
+async function chooseRoot(root, parent) {
+    const chooser = await createDialog('Choose Parent Folder', 'message');
+    if (!parent.host.isConnected || !parent.host.opened) {
+        await chooser.close();
+        return;
+    }
+
+    const location = element('label', 'oc-folder-row');
+    const radio = input(root.id, 'radio');
+    radio.name = 'capture-host-root';
+    radio.checked = true;
+    const icon = element('span', 'oc-folder-icon');
+    icon.setAttribute('aria-hidden', 'true');
+    location.append(radio, icon, element('span', '', root.name));
     chooser.body.append(element('p', 'oc-context-note', 'Available on the capture host'), location);
-    chooser.footer.append(button('Select Folder', chooser.close, 'oc-button oc-primary'));
-    await chooser.show(chooser.footer.firstElementChild);
+
+    let selected;
+    const selectRoot = button(
+        'Select Folder',
+        async function acceptRoot() {
+            if (radio.checked) {
+                selected = root;
+                await chooser.close();
+            }
+        },
+        'oc-button oc-primary'
+    );
+    chooser.footer.append(button('Cancel', chooser.close), selectRoot);
+    parent.host.addEventListener('modal-closed', chooser.close, {once: true});
+    try {
+        await chooser.showUntilClosed(radio);
+    } finally {
+        parent.host.removeEventListener('modal-closed', chooser.close);
+    }
+
+    return selected;
 }
 
 export async function showProjectEditor(project, root, commit, trigger) {
@@ -91,6 +121,7 @@ export async function showProjectEditor(project, root, commit, trigger) {
     name.placeholder = 'Experiment name';
     properties.append(field('Project name', name));
 
+    let parentRoot = root;
     if (creating) {
         const folder = element('div', 'oc-folder-field');
         const path = input(root.name);
@@ -98,7 +129,27 @@ export async function showProjectEditor(project, root, commit, trigger) {
         const browse = button(
             'Browse…',
             async function browseRoots() {
-                await chooseRoot(root, browse);
+                if (dialog.body.inert || !dialog.host.opened) {
+                    return;
+                }
+
+                const release = holdDialog(dialog);
+                try {
+                    const selected = await chooseRoot(root, dialog);
+                    if (selected) {
+                        parentRoot = selected;
+                        path.value = selected.name;
+                    }
+                } catch (error) {
+                    if (dialog.host.opened) {
+                        await showError('Parent folder could not be opened', error);
+                    }
+                } finally {
+                    if (dialog.host.opened) {
+                        release();
+                        browse.focus({preventScroll: true});
+                    }
+                }
             }
         );
         folder.append(field('Parent folder', path), browse);
@@ -150,7 +201,7 @@ export async function showProjectEditor(project, root, commit, trigger) {
                 notes: notes.value
             };
             if (creating) {
-                values.rootId = root.id;
+                values.rootId = parentRoot.id;
             }
 
             await commit(values);

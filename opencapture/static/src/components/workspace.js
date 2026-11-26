@@ -280,6 +280,13 @@ export function mountWorkspace(element, actions) {
 
     syncCaptureControls();
     return function renderWorkspace(next) {
+        layout.inert = !next;
+        if (!next) {
+            element.querySelector('#workspace-status').textContent = 'No project open';
+            element.querySelector('.ws-status').classList.remove('is-loaded');
+            return;
+        }
+
         const changed = snapshot?.project.id !== next.project.id;
         const renamed = snapshot?.project.name !== next.project.name;
         snapshot = next;

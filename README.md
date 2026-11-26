@@ -29,6 +29,8 @@ The prototype editor supports up to 256 outputs, 256 triggers and 256 gates per 
 
 The server validates each save against the project's catalog under a capture-root file lock, checks the revision, and replaces `project.json` atomically. A stale edit or storage failure leaves the draft in the open assignment dialog. For a stale edit, copy any desired changes before reopening the project to load its newer revision.
 
+Each Create Project window keeps one creation ID. If a response is lost, retrying with the same settings opens the project already saved by the host. A retry with changed settings reports a conflict and preserves the draft. A new Create Project window starts a separate creation.
+
 ## Verification
 
 Run the server checks, verify the offline Arcane dependencies, and build a wheel from the checkout.

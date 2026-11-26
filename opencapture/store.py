@@ -1,5 +1,6 @@
 """Capture-host project files. Each mutation is an atomic, revision-checked write."""
 
+import hashlib
 import json
 import math
 import os
@@ -20,6 +21,7 @@ SAMPLES = Path(__file__).parent / "samples"
 ROOT = {"id": "projects", "name": "Capture projects"}
 DEFAULT_PROJECT = "jet-experiment"
 MAX_RECORD_BYTES = 1024 * 1024
+CREATION_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
 def valid_folder_id(value):
@@ -108,22 +110,24 @@ class ProjectStore:
             if not valid_folder_id(folder.name):
                 continue
 
-            try:
-                folder = contained_path(self.root, folder.name)
-                if not folder.is_dir():
-                    continue
-                project_path = contained_path(folder, "project.json")
-                if not project_path.is_file():
-                    continue
-                project = read_record(project_path)
-                name = project.get("name") if isinstance(project, dict) else None
-            except ProjectError as error:
-                if error.status == 403:
-                    continue
-                name = None
-            except OSError:
-                # Preserve access to other projects; opening this entry reports its storage error.
-                name = None
+            # An open read handle prevents atomic replacement on Windows. Release the lock between entries.
+            with self.lock:
+                try:
+                    folder = contained_path(self.root, folder.name)
+                    if not folder.is_dir():
+                        continue
+                    project_path = contained_path(folder, "project.json")
+                    if not project_path.is_file():
+                        continue
+                    project = read_record(project_path)
+                    name = project.get("name") if isinstance(project, dict) else None
+                except ProjectError as error:
+                    if error.status == 403:
+                        continue
+                    name = None
+                except OSError:
+                    # Preserve access to other projects; opening this entry reports its storage error.
+                    name = None
 
             projects.append({"id": folder.name, "name": name if isinstance(name, str) else folder.name})
 
@@ -153,7 +157,8 @@ class ProjectStore:
         return {"project": project, "opensync": definitions}, ids
 
     def load(self, identifier):
-        workspace, _ = self._records(identifier)
+        with self.lock:
+            workspace, _ = self._records(identifier)
         return workspace
 
     def _create(self, identifier, settings, sample_frames=False):
@@ -171,14 +176,33 @@ class ProjectStore:
         return {"project": project, "opensync": definitions}
 
     def create(self, body):
-        object_fields(body, (*SETTINGS, "rootId"), ("name",))
+        object_fields(body, (*SETTINGS, "rootId", "creationId"), ("name",))
         if body.get("rootId", ROOT["id"]) != ROOT["id"]:
             raise ProjectError("Choose the capture host's project root.")
 
         changes = settings_changes({key: body[key] for key in SETTINGS if key in body})
+        token = body["creationId"] if "creationId" in body else str(uuid.uuid4())
+        if not isinstance(token, str) or not CREATION_UUID.fullmatch(token):
+            raise ProjectError("The project creation ID must be a canonical UUID.")
+
+        identifier = "p-" + token.replace("-", "")
+        encoded = json.dumps(changes, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        fingerprint = hashlib.sha256(encoded).hexdigest()
         with self.lock:
-            identifier = "p-" + uuid.uuid4().hex
-            return self._create(identifier, changes)
+            if contained_path(self.root, identifier).exists():
+                workspace, _ = self._records(identifier)
+                if workspace["project"].get("creationFingerprint") != fingerprint:
+                    name = workspace["project"]["name"]
+                    raise ProjectError(
+                        f"This draft already created the project {name!r} with different settings. "
+                        "Restore the original values and retry, or cancel and open it from Projects → Load Project.",
+                        409,
+                    )
+                return workspace, False
+
+            # Publish the fingerprint and project together so a lost success response can be retried after restart.
+            workspace = self._create(identifier, {**changes, "creationFingerprint": fingerprint})
+            return workspace, True
 
     def update(self, identifier, section, body):
         if section not in ("settings", "synchronizer", "cameras"):

@@ -190,16 +190,58 @@ async function verifyWorkspace(t) {
     await editor.getByLabel('Project name').fill('Browser fixture');
     await editor.getByRole('tab', {name: 'Notes'}).click();
     await editor.getByLabel('Project notes').fill('Notes from the sample workspace');
-    await editor.getByRole(
+    const createButton = editor.getByRole(
         'button',
         {
             name: 'Create Project',
             exact: true
         }
-    ).click();
+    );
+    let receipt;
+    await page.route(
+        '**/api/projects',
+        async function loseCreateResponse(route) {
+            try {
+                const reply = await route.fetch();
+                const workspace = await reply.json();
+                receipt = {
+                    status: reply.status(),
+                    id: workspace.project?.id
+                };
+            } finally {
+                await route.abort('failed');
+            }
+        },
+        {times: 1}
+    );
+    await createButton.click();
+    await dismiss.waitFor();
+    assert.equal(receipt?.status, 201);
+    await dismiss.click();
+    await error.waitFor({state: 'detached'});
+    assert.equal(await editor.getByLabel('Project notes').inputValue(), 'Notes from the sample workspace');
+
+    await editor.getByLabel('Project notes').fill('Changed after the lost response');
+    await createButton.click();
+    await error.getByText(/already created the project/).waitFor();
+    await dismiss.click();
+    await error.waitFor({state: 'detached'});
+    assert.equal(await editor.getByLabel('Project notes').inputValue(), 'Changed after the lost response');
+
+    await editor.getByLabel('Project notes').fill('Notes from the sample workspace');
+    await createButton.click();
     await editor.waitFor({state: 'detached'});
     const createdId = new URL(page.url()).searchParams.get('project');
-    assert.notEqual(createdId, 'jet-experiment');
+    assert.equal(createdId, receipt.id);
+    const libraryReply = await page.request.get(host.url + '/api/projects');
+    const library = await libraryReply.json();
+    const matching = library.projects.filter(
+        function hasCreatedName(project) {
+            return project.name === 'Browser fixture';
+        }
+    );
+    assert.equal(matching.length, 1);
+    assert.equal(matching[0].id, createdId);
     await page.reload();
 
     await openMenuCommand(page, 'Projects', 'Project Settings…');

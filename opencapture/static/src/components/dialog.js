@@ -49,6 +49,15 @@ export async function createDialog(title, variant, trigger) {
         body,
         footer,
         show,
+        showUntilClosed: async function showUntilClosed(firstControl) {
+            const closed = new Promise(
+                function observeDismissal(resolve) {
+                    host.addEventListener('modal-closed', resolve, {once: true});
+                }
+            );
+            await show(firstControl);
+            await closed;
+        },
         close: function closeDialog() {
             return host.close();
         }
@@ -64,47 +73,57 @@ export async function showError(title, error, trigger) {
         dialog.body.append(text);
         dialog.footer.append(dismiss);
 
-        const closed = new Promise(
-            function observeDismissal(resolve) {
-                dialog.host.addEventListener('modal-closed', resolve, {once: true});
-            }
-        );
-        await dialog.show(dismiss);
-        await closed;
+        await dialog.showUntilClosed(dismiss);
     } catch (componentError) {
         window.alert(`${title}\n\n${message}\n\n${componentError.message}`);
     }
 }
 
+export function holdDialog(dialog) {
+    const buttons = dialog.footer.querySelectorAll('button:enabled');
+    dialog.host.configure({dismissible: false});
+    dialog.body.inert = true;
+    for (const control of buttons) {
+        control.disabled = true;
+    }
+
+    return function releaseDialog() {
+        dialog.host.configure({dismissible: true});
+        dialog.body.inert = false;
+        for (const control of buttons) {
+            control.disabled = false;
+        }
+    };
+}
+
 export function addSaveActions(dialog, label, commit, errorTitle) {
-    let saving = false;
-    const cancel = button('Cancel', dialog.close);
+    const cancel = button(
+        'Cancel',
+        function cancelDraft() {
+            if (!dialog.body.inert) {
+                return dialog.close();
+            }
+        }
+    );
     const save = button(label, saveDraft, 'oc-button oc-primary');
     dialog.footer.append(cancel, save);
 
     async function saveDraft() {
-        if (saving) {
+        if (dialog.body.inert) {
             return;
         }
 
-        saving = true;
-        dialog.host.configure({dismissible: false});
-        dialog.body.inert = true;
-        save.disabled = true;
-        cancel.disabled = true;
-
+        const release = holdDialog(dialog);
         try {
             await commit();
         } catch (error) {
             // The parent stays locked while Arcane loads, shows and dismisses the error.
-            await showError(errorTitle, error);
-
-            saving = false;
-            dialog.host.configure({dismissible: true});
-            dialog.body.inert = false;
-            save.disabled = false;
-            cancel.disabled = false;
-            save.focus({preventScroll: true});
+            try {
+                await showError(errorTitle, error);
+            } finally {
+                release();
+                save.focus({preventScroll: true});
+            }
             return;
         }
 
