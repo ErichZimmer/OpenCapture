@@ -1,0 +1,151 @@
+{% macro icon(name, css='') -%}
+<svg class="ws-icon {{ css }}" aria-hidden="true" viewBox="0 0 24 24"><use href="#icon-{{ name }}"></use></svg>
+{%- endmacro %}
+{% macro menu(label, items) -%}
+<div class="ws-menu">
+    <button class="ws-menu-toggle" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-{{ label | lower }}">
+        {{ label }} {{ icon('down') }}
+    </button>
+    <div class="ws-menu-list" id="menu-{{ label | lower }}" role="menu" aria-label="{{ label }}" hidden>
+        {% for key, title, hint in items %}
+        <button type="button" role="{{ 'menuitemcheckbox' if key == 'frame-label' else 'menuitem' }}"
+                {% if key == 'frame-label' %}aria-checked="true"{% endif %}
+                {% if hint %}aria-disabled="true"{% else %}data-command="{{ key }}"{% endif %}>
+            <span>{{ title }}</span>
+            {% if hint %}<small>{{ hint }}</small>{% endif %}
+            {% if key == 'frame-label' %}{{ icon('check') }}{% endif %}
+        </button>
+        {% endfor %}
+    </div>
+</div>
+{%- endmacro %}
+{% macro number_field(name, label, value='', minimum=0, maximum='', step=1, hint='') -%}
+<label class="ws-field">
+    <span id="{{ name }}-label">{{ label }}</span>
+    <input id="{{ name }}" name="{{ name }}" type="number" value="{{ value }}" min="{{ minimum }}"
+           {% if maximum != '' %}max="{{ maximum }}"{% endif %} {% if value != '' %}required{% endif %}
+           step="{{ step }}" placeholder="—" {% if hint %}title="{{ hint }}"{% endif %}>
+</label>
+{%- endmacro %}
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>OpenCapture</title>
+    <link rel="icon" href="{{ url_for('static', filename='mark.svg') }}" type="image/svg+xml">
+    <link rel="stylesheet" href="{{ url_for('static', filename='workspace.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='dialogs.css') }}">
+    {% include 'arcane-imports.html' %}
+    <script type="module" src="{{ url_for('static', filename='src/app.js') }}"></script>
+</head>
+<body>
+    <svg class="ws-symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <defs>
+            <symbol id="icon-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+            <symbol id="icon-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+            <symbol id="icon-check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+            <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M2.5 6.5a1 1 0 0 1 1-1h6l2 2h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1h-17a1 1 0 0 1-1-1Z"/></symbol>
+            <symbol id="icon-file" viewBox="0 0 24 24"><path d="M5 2.8h8l5.8 5.8v12.5H5Z"/><path d="M13 3v6h5.5"/></symbol>
+            <symbol id="icon-camera" viewBox="0 0 24 24"><rect x="2" y="5" width="14" height="14" rx="1.6"/><path d="m16 10 6-4v12l-6-4"/><circle class="ws-camera-dot" cx="8.8" cy="12" r="2"/></symbol>
+            <symbol id="icon-sync" viewBox="0 0 24 24"><rect x="9" y="2.5" width="6" height="5" rx=".7"/><path d="M12 8v4.5M4.5 16v-3.5h15V16"/><rect x="1.5" y="16" width="6" height="5" rx=".7"/><rect x="16.5" y="16" width="6" height="5" rx=".7"/></symbol>
+            <symbol id="icon-frame" viewBox="0 0 24 24"><path d="M9 3H3v6M15 3h6v6M21 15v6h-6M9 21H3v-6"/><circle cx="12" cy="12" r="2"/></symbol>
+            <symbol id="icon-panel" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="M9 4v16"/></symbol>
+        </defs>
+    </svg>
+    <div id="workspace">
+        <header class="ws-header">
+            <div class="ws-brand">
+                <img src="{{ url_for('static', filename='mark.svg') }}" width="30" height="30" alt="">
+                <span>OpenCapture</span>
+            </div>
+            <nav class="ws-menubar" aria-label="Workspace menus">
+                {{ menu('Projects', [('create','Create Project…',''), ('load','Load Project…',''), ('settings','Project Settings…','')]) }}
+                {{ menu('Devices', [('cameras','Assign Cameras…',''), ('synchronizer','Assign Synchronizers…','')]) }}
+                {{ menu('Profiles', [('camera-profiles','Camera Profiles…',''), ('sync-profiles','Synchronizer Profiles…',''), ('flashlamp-profiles','Flashlamp Laser Profiles…',''), ('diode-profiles','Diode Laser Profiles…','')]) }}
+                {{ menu('Adapters', [('camera-profiles','Camera adapter profiles…',''), ('sync-profiles','Synchronizer adapter profiles…','')]) }}
+                {{ menu('Utilities', [('sharpness','Sharpness','Requires a connected camera'), ('sample-result','View sample result…','')]) }}
+                {{ menu('Preferences', [('frame-label','Show frame filename',''), ('about','About OpenCapture…','')]) }}
+            </nav>
+            <span class="ws-status" role="status"><span class="ws-status-dot"></span><span id="workspace-status">Opening project</span></span>
+        </header>
+        <main class="ws-layout">
+            <section class="ws-tree-panel" aria-labelledby="project-heading">
+                <h1 id="project-heading">Project</h1>
+                <div id="project-tree" class="ws-tree"></div>
+            </section>
+            <section class="ws-devices-panel" aria-labelledby="devices-heading">
+                <div class="ws-section-title">
+                    <h2 id="devices-heading">Assigned Devices</h2>
+                    <span class="ws-sample-label">Sample</span>
+                </div>
+                <div id="assigned-devices" class="ws-device-list"></div>
+            </section>
+            <section class="ws-preview-panel" aria-labelledby="preview-heading">
+                <header class="ws-preview-toolbar">
+                    <button class="ws-project-toggle" type="button" aria-label="Project panel" aria-expanded="false" aria-controls="project-tree assigned-devices">{{ icon('panel') }}</button>
+                    <h2 id="preview-heading">Live Preview</h2>
+                    <span class="ws-preview-source">{{ icon('frame') }} Sample frame</span>
+                    <label class="ws-camera-select"><span class="ws-visually-hidden">Preview camera</span><select id="preview-camera"></select></label>
+                </header>
+                <figure class="ws-preview">
+                    <canvas id="preview-frame" width="1024" height="464" aria-label="Illustrative particle image from a simulated camera">
+                        Synthetic grayscale particle image.
+                    </canvas>
+                    <figcaption class="ws-frame-name" id="frame-name" hidden></figcaption>
+                    <div class="ws-preview-empty" id="preview-empty" hidden>
+                        {{ icon('camera') }}
+                        <strong>No camera assigned</strong>
+                        <button class="ws-secondary" type="button" data-command="cameras">Assign cameras…</button>
+                    </div>
+                </figure>
+            </section>
+            <form class="ws-capture" id="sample-capture">
+                <section class="ws-card ws-camera-fields" aria-labelledby="camera-heading">
+                    <div class="ws-card-title"><h2 id="camera-heading">Camera</h2><span>Sample settings</span></div>
+                    <div class="ws-camera-grid">
+                        {{ number_field('exposure', 'Exposure (µs)', 300, 1, 1000000) }}
+                        {{ number_field('spacing', 'Programmed A–B time (µs)', 60, 1, 1000000) }}
+                        {{ number_field('energy', 'Pulse energy (%)', 25, 0, 100) }}
+                        {{ number_field('samples', 'Samples', 100, 1, 1000000) }}
+                    </div>
+                </section>
+                <div class="ws-trigger-grid">
+                    <section class="ws-card ws-trigger-mode" aria-labelledby="free-run-label">
+                        <label class="ws-radio-heading" id="free-run-label"><input type="radio" name="trigger-mode" value="free" checked> Free Run</label>
+                        {{ number_field('frequency', 'Rep. frequency (Hz)', '', 0.001, '', 'any') }}
+                    </section>
+                    <section class="ws-card ws-trigger-mode" aria-labelledby="triggered-label">
+                        <label class="ws-radio-heading" id="triggered-label"><input type="radio" name="trigger-mode" value="triggered"> Triggered</label>
+                        <div class="ws-trigger-fields">
+                            {{ number_field('skips', 'Trigger skips') }}
+                            {{ number_field('delay', 'Trigger delay (µs)', '', 0, '', 'any') }}
+                        </div>
+                    </section>
+                </div>
+                <div class="ws-card ws-mode-row">
+                    <label class="ws-inline-field">Warm-up triggers <input name="warm-up" type="number" min="0" step="1" placeholder="—"></label>
+                    <label class="ws-inline-field ws-mode-field">Acquisition mode
+                        <select name="mode">
+                            <option value="single_exposure">Single exposure</option>
+                            <option value="double_exposure_ab" selected>Double exposure (A/B)</option>
+                            <option value="autocorrelation">Autocorrelation (single exposure, double pulse)</option>
+                        </select>
+                    </label>
+                </div>
+                <footer class="ws-capture-footer">
+                    <div class="ws-output-options" title="File writing and live streaming require hardware acquisition.">
+                        <label><input type="checkbox" checked disabled> Save TIFFs</label>
+                        <label><input type="checkbox" disabled> Send live</label>
+                    </div>
+                    <div class="ws-capture-actions">
+                        <button class="ws-secondary" type="reset">Reset</button>
+                        <button class="ws-primary" type="submit" id="sample-result-button">Preview capture</button>
+                    </div>
+                </footer>
+            </form>
+        </main>
+    </div>
+    <noscript>Enable JavaScript to open projects and edit assignments.</noscript>
+</body>
+</html>

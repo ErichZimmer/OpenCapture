@@ -1,0 +1,490 @@
+<link rel="stylesheet" href="./arcane/css/layout.css" />
+<style>
+    :host{
+        --modal-surface:var(--modal-background,var(--background,#fff));
+        --modal-border:var(--border-color,rgba(127,127,127,.35));
+        --modal-shadow:0 .5em 2em var(--shadow-color,rgba(0,0,0,.28));
+        --modal-backdrop:rgba(0,0,0,.55);
+        --modal-width:min(35em,calc(100vw - 2em));
+        --modal-max-height:min(80vh,calc(100vh - 2em));
+        --modal-radius:.65em;
+        --modal-padding:3em;
+        display:contents;
+    }
+
+    dialog.modal{
+        box-sizing:border-box;
+        width:var(--modal-width);
+        max-width:var(--modal-width);
+        max-height:var(--modal-max-height);
+        margin:auto;
+        padding:0;
+        overflow:hidden;
+        border:1px solid var(--modal-border);
+        border-radius:var(--modal-radius);
+        color:var(--text-color,CanvasText);
+        background:var(--modal-surface);
+        box-shadow:var(--modal-shadow);
+    }
+
+    dialog.modal::backdrop{
+        background:var(--modal-backdrop);
+        backdrop-filter:blur(var(--modal-backdrop-blur,0));
+    }
+
+    .modal-shell{
+        position:relative;
+        display:grid;
+        grid-template-rows:auto auto minmax(0,1fr) auto;
+        max-height:var(--modal-max-height);
+        overflow:hidden;
+    }
+
+    .modal-header:empty,
+    .modal-footer:empty{
+        display:none;
+    }
+
+    .modal-header,
+    .modal-footer{
+        padding:var(--modal-region-padding,1em var(--modal-padding));
+    }
+
+    .modal-header{
+        border-bottom:1px solid var(--modal-border);
+    }
+
+    .modal-footer{
+        border-top:1px solid var(--modal-border);
+    }
+
+    .modal-content{
+        box-sizing:border-box;
+        min-height:0;
+        padding:var(--modal-padding);
+        overflow:auto;
+        overscroll-behavior:contain;
+    }
+
+    .modal-search{
+        box-sizing:border-box;
+        width:auto;
+        margin:1em var(--modal-padding) 0;
+        padding:.65em .75em;
+        border:1px solid var(--modal-border);
+        border-radius:.4em;
+        color:inherit;
+        background:var(--input-background,var(--modal-surface));
+    }
+
+    .modal>.modal-shell>.modal-button{
+        position:absolute;
+        top:.5em;
+        right:.5em;
+        z-index:2;
+        min-width:2.25em;
+        min-height:2.25em;
+        margin:0;
+        padding:.35em;
+        border:0;
+        border-radius:.4em;
+        color:inherit;
+        background:transparent;
+        box-shadow:none;
+        cursor:pointer;
+        opacity:.55;
+    }
+
+    .modal-button:hover,
+    .modal-button:focus-visible{
+        background:var(--secondary-color,rgba(127,127,127,.18));
+        opacity:1;
+    }
+
+    .modal-content input,
+    .modal-content textarea{
+        box-sizing:border-box;
+        width:100%;
+        max-width:100%;
+    }
+
+    .modal-content h1{
+        overflow-wrap:anywhere;
+    }
+
+    .report-progress-list{
+        list-style:none;
+        margin:2em 0 0;
+        padding:0;
+    }
+
+    .report-progress-list li{
+        display:flex;
+        align-items:center;
+        justify-content:space-between;
+        gap:2em;
+        padding:.75em 0;
+        border-bottom:1px solid var(--modal-border);
+    }
+
+    .report-progress-status{white-space:nowrap}
+    .report-progress-list li[data-status="complete"] .report-progress-status{color:var(--success-color,green)}
+    .report-progress-list li[data-status="failed"] .report-progress-status{color:var(--danger-color,#b00020)}
+    .hidden{display:none!important}
+
+    @media(max-width:36em){
+        :host{
+            --modal-width:calc(100vw - 1em);
+            --modal-max-height:calc(100vh - 1em);
+            --modal-padding:1em;
+        }
+    }
+
+    @media(prefers-reduced-motion:reduce){
+        dialog.modal{scroll-behavior:auto}
+    }
+</style>
+
+<dialog id="modal" class="modal" part="surface" aria-label="Dialog">
+    <div class="modal-shell" part="shell">
+        <button id="close" class="modal-button" part="close" type="button" aria-label="Close" title="Close">&#10005;</button>
+        <header id="modal-header" class="modal-header" part="header" hidden><slot id="header-slot" name="header"></slot></header>
+        <input type="search" id="modal-search" class="modal-search hidden" part="search" placeholder="Search..." aria-label="Search modal content">
+        <div id="modal-content" class="modal-content" part="body" tabindex="-1"><slot name="body"></slot></div>
+        <footer id="modal-footer" class="modal-footer" part="footer" hidden><slot id="footer-slot" name="footer"></slot></footer>
+    </div>
+</dialog>
+
+<script type="module">
+    const {default:Is}=await import('strong-type');
+    const is=new Is(false);
+
+    const {arcaneLogging}=await import('arcane-os/logging');
+
+    const host=this;
+    const shadowRoot=host.shadowRoot;
+    const {createArcaneEventSource,projectArcaneDOMEvent}=await import('arcane-os/event-manager');
+    const events=createArcaneEventSource(host,{source:'arcane.component.modal',eventTypes:['modal-action','modal-opened','modal-closed','modal-ready']});
+    const dialog=shadowRoot.querySelector('#modal');
+    const modalContent=shadowRoot.querySelector('#modal-content');
+    const modalSearch=shadowRoot.querySelector('#modal-search');
+    const closeButton=shadowRoot.querySelector('#close');
+    const headerSlot=shadowRoot.querySelector('#header-slot');
+    const footerSlot=shadowRoot.querySelector('#footer-slot');
+    const modalStack=window.modalStack=window.modalStack||[];
+
+    let running=false;
+    let dismissible = true;
+    let disposed=false;
+    let activeRun=Promise.resolve([]);
+    let returnFocus=null;
+
+    host.ready=false;
+    host.configure = configure;
+    host.populate=populate;
+    host.open=open;
+    host.close=close;
+    host.destroy=dispose;
+    host.runTasks=runTasks;
+
+    function emit(type,detail={},publicDetail={}){
+        const publication=events.dispatch(type,detail,{publicDetail});
+        return projectArcaneDOMEvent(host,publication.occurrence);
+    }
+
+    Object.defineProperties(host,{
+        running:{get:function getRunningState(){return running;}},
+        opened:{get:function getOpenedState(){return dialog.open;}}
+    });
+
+    dialog.addEventListener(
+        'cancel',
+        function handleDialogCancellation(event) {
+            event.preventDefault();
+            if (dismissible) {
+                close(event);
+            }
+        }
+    );
+
+    dialog.addEventListener('click',function closeFromDialogBackdrop(event){
+        if (event.target !== dialog || running || !dismissible) {
+            return;
+        }
+        const bounds=dialog.getBoundingClientRect();
+        const inside=event.clientX>=bounds.left
+            &&event.clientX<=bounds.right
+            &&event.clientY>=bounds.top
+            &&event.clientY<=bounds.bottom;
+        if(!inside){
+            close(event);
+        }
+    });
+
+    closeButton.addEventListener(
+        'click',
+        function closeFromButton(event) {
+            if (dismissible) {
+                close(event);
+            }
+        }
+    );
+
+    function configure(input = {}) {
+        if (disposed) return false;
+        if (input === null || !is.object(input) || is.array(input)) {
+            throw new TypeError('Modal configuration must be an object.');
+        }
+        if (input.dismissible !== undefined) {
+            if (!is.boolean(input.dismissible)) {
+                throw new TypeError('Modal dismissible must be a boolean.');
+            }
+            dismissible = input.dismissible;
+        }
+        const closeButtonFocused = shadowRoot.activeElement === closeButton;
+        updateCloseButton();
+        if (dialog.open && !dismissible && closeButtonFocused) {
+            focusOpenedModal();
+        }
+        return {dismissible};
+    }
+
+    function updateCloseButton() {
+        closeButton.classList.toggle('hidden', running || !dismissible);
+    }
+
+    function focusOpenedModal() {
+        const focusTarget = modalContent.querySelector('[autofocus],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),button:not([disabled]),a[href]')
+            || (running || !dismissible ? modalContent : closeButton);
+        focusTarget.focus(
+            {preventScroll: true}
+        );
+    }
+
+    for(const slot of [headerSlot,footerSlot]){
+        const region=slot.parentElement;
+        function updateSlotVisibility(){region.hidden=slot.assignedNodes({flatten:true}).length===0;}
+        slot.addEventListener('slotchange',updateSlotVisibility);
+        updateSlotVisibility();
+    }
+
+    modalContent.addEventListener('click',function dispatchModalAction(event){
+        const action=event.target.closest('[data-modal-action]');
+        if(!action){
+            return;
+        }
+        const detail={...action.dataset};
+        detail.action=detail.modalAction;
+        delete detail.modalAction;
+        emit('modal-action',detail,{action:String(detail.action||'')});
+    });
+
+    async function open(){
+        if(disposed){
+            return false;
+        }
+
+        const wasOpen=dialog.open;
+        const stackIndex=modalStack.indexOf(host);
+        if(stackIndex>-1){
+            modalStack.splice(stackIndex,1);
+        }
+        modalStack.push(host);
+
+        if(!wasOpen){
+            let focusedElement = document.activeElement;
+            while (focusedElement?.shadowRoot?.activeElement) {
+                focusedElement = focusedElement.shadowRoot.activeElement;
+            }
+            returnFocus = focusedElement instanceof HTMLElement
+                ? focusedElement
+                : null;
+            dialog.showModal();
+            queueMicrotask(focusOpenedModal);
+            emit('modal-opened',{}, {opened:true});
+        }
+        return true;
+    }
+
+    async function close(_event,force=false){
+        if(disposed){
+            return false;
+        }
+        if(running&&!force){
+            return true;
+        }
+
+        const wasOpen=dialog.open;
+        if(wasOpen){
+            dialog.close();
+        }
+        updateCloseButton();
+
+        const stackIndex=modalStack.indexOf(host);
+        if(stackIndex>-1){
+            modalStack.splice(stackIndex,1);
+        }
+
+        if(wasOpen){
+            emit('modal-closed',{}, {opened:false});
+            const target=returnFocus;
+            returnFocus=null;
+            queueMicrotask(function restoreModalReturnFocus(){
+                if(target?.isConnected && !dialog.open){
+                    target.focus({preventScroll:true});
+                }
+            });
+        }
+
+        if(host.hasAttribute('data-once')){
+            dispose();
+        }
+        return true;
+    }
+
+    function dispose(){
+        if(disposed){
+            return false;
+        }
+        disposed=true;
+        host.ready=false;
+        const stackIndex=modalStack.indexOf(host);
+        if(stackIndex>-1){
+            modalStack.splice(stackIndex,1);
+        }
+        if(dialog.open){
+            dialog.close();
+        }
+        events.dispose();
+        host.remove();
+        return true;
+    }
+
+    async function populate(content='<p>Content goes here</p>',search=false){
+        updateCloseButton();
+        modalSearch.classList.toggle('hidden',!search);
+        if(content instanceof Node){
+            modalContent.replaceChildren(content);
+        }else{
+            modalContent.innerHTML=content;
+        }
+        const heading=modalContent.querySelector('h1,h2,h3');
+        if(heading){
+            heading.id=heading.id||`modal-title-${Math.random().toString(36).slice(2)}`;
+            dialog.setAttribute('aria-labelledby',heading.id);
+            dialog.removeAttribute('aria-label');
+        }else{
+            dialog.removeAttribute('aria-labelledby');
+            dialog.setAttribute('aria-label',host.dataset.label||'Dialog');
+        }
+        return modalContent;
+    }
+
+    async function runTasks(title='Stand By While Reports Are Generated',jobs=[]){
+        if(running){
+            return activeRun;
+        }
+
+        const tasks=jobs.filter(function isRunnableTask(job){
+            return job&&is.string(job.name)&&is.function(job.task);
+        });
+        if(!tasks.length){
+            return [];
+        }
+
+        running=true;
+        updateCloseButton();
+        modalSearch.classList.add('hidden');
+        modalContent.replaceChildren();
+
+        const heading=document.createElement('h2');
+        heading.id='modal-title';
+        heading.innerText=title;
+        dialog.setAttribute('aria-labelledby',heading.id);
+        dialog.removeAttribute('aria-label');
+        const message=document.createElement('p');
+        message.innerText='Please keep this window open until every task is complete.';
+        const list=document.createElement('ul');
+        list.className='report-progress-list';
+        list.setAttribute('aria-live','polite');
+
+        const rows=tasks.map(function createTaskProgressRow(job){
+            const row=document.createElement('li');
+            const name=document.createElement('span');
+            const status=document.createElement('span');
+            row.dataset.status='pending';
+            name.innerText=job.name;
+            status.className='report-progress-status';
+            status.innerText='Working...';
+            row.append(name,status);
+            list.append(row);
+            return {row,status};
+        });
+
+        modalContent.append(heading,message,list);
+        await open();
+
+        activeRun=Promise.allSettled(tasks.map(async function runProgressTask(job,index){
+            let settled = false;
+            function displayTaskProgress(message, state) {
+                if (disposed) {
+                    return false;
+                }
+                try {
+                    if (state) {
+                        rows[index].row.dataset.status = state;
+                    }
+                    rows[index].status.innerText = message;
+                    return true;
+                } catch (error) {
+                    arcaneLogging.error(`Unable to display progress for ${job.name}:`, error);
+                    return false;
+                }
+            }
+            function reportProgress(message) {
+                if (settled || !is.string(message)) {
+                    return false;
+                }
+                return displayTaskProgress(message);
+            }
+            try{
+                const result=await job.task(reportProgress);
+                displayTaskProgress('Complete', 'complete');
+                return result;
+            }catch(error){
+                displayTaskProgress('Unable to complete', 'failed');
+                arcaneLogging.error(`Unable to complete ${job.name}:`,error);
+                throw error;
+            } finally {
+                settled = true;
+            }
+        }));
+
+        const results=await activeRun;
+        const failed=results.some(function taskWasRejected(result){
+            return result.status==='rejected';
+        });
+        running=false;
+        if (disposed) {
+            return results;
+        }
+        updateCloseButton();
+
+        if(failed){
+            heading.innerText='Some Tasks Could Not Be Completed';
+            message.innerText = dismissible
+                ? 'You may close this message and try again.'
+                : 'Review the failed tasks and try again.';
+            return results;
+        }
+
+        heading.innerText='All Tasks Complete';
+        message.innerText = dismissible
+            ? 'Every task completed. You may close this message.'
+            : 'Every task completed.';
+        return results;
+    }
+
+    host.ready=true;
+    emit('modal-ready',{}, {ready:true});
+</script>

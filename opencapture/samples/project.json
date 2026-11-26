@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "id": "jet-experiment",
+  "revision": 1,
+  "name": "Jet experiment",
+  "projectType": "Planar",
+  "imageLayout": "Single folder",
+  "timeZone": "America/Chicago",
+  "experimentId": "",
+  "operator": "",
+  "notes": "",
+  "sampleFrames": true,
+  "cameras": [
+    {
+      "deviceId": "camera-device-01",
+      "profileId": "camera-ace2",
+      "slot": "cam0"
+    }
+  ],
+  "synchronizer": {
+    "deviceId": "sync-main",
+    "profileId": "sync-standard",
+    "laserProfileId": "laser-evergreen",
+    "outputs": [
+      "flashlamp-1",
+      "q-switch-1",
+      "flashlamp-2",
+      "q-switch-2",
+      "camera-0",
+      "unassigned",
+      "unassigned",
+      "unassigned"
+    ],
+    "trigger": "disabled",
+    "gate": "disabled",
+    "registrations": [
+      {
+        "deviceId": "sync-main",
+        "profileId": "sync-standard"
+      },
+      {
+        "deviceId": "sync-spare",
+        "profileId": "sync-lab"
+      }
+    ]
+  }
+}

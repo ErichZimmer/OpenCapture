@@ -1,0 +1,320 @@
+{
+  "schemaVersion": 1,
+  "devices": [
+    {
+      "id": "sync-main",
+      "name": "OpenSync",
+      "port": "COM7"
+    },
+    {
+      "id": "sync-spare",
+      "name": "OpenSync spare",
+      "port": "COM9"
+    },
+    {
+      "id": "sync-port-3",
+      "name": "Sample synchronizer",
+      "port": "COM3"
+    },
+    {
+      "id": "sync-port-8",
+      "name": "Sample synchronizer",
+      "port": "COM8"
+    }
+  ],
+  "profiles": [
+    {
+      "id": "sync-standard",
+      "name": "OpenSync",
+      "adapter": "OpenSync",
+      "outputChannels": 8,
+      "triggerChannels": 1,
+      "gateChannels": 1
+    },
+    {
+      "id": "sync-lab",
+      "name": "OpenSync lab",
+      "adapter": "OpenSync",
+      "outputChannels": 8,
+      "triggerChannels": 1,
+      "gateChannels": 1
+    }
+  ],
+  "laserProfiles": [
+    {
+      "id": "laser-evergreen",
+      "name": "EverGreen 200",
+      "kind": "flashlamp",
+      "minSeparationUs": 10,
+      "maxSeparationUs": null,
+      "oscillators": [
+        {
+          "flashlampWidthUs": 30,
+          "qSwitchWidthUs": 30,
+          "fullPowerDelayUs": 135,
+          "lowPowerDelayUs": 350
+        },
+        {
+          "flashlampWidthUs": 30,
+          "qSwitchWidthUs": 30,
+          "fullPowerDelayUs": 135,
+          "lowPowerDelayUs": 350
+        }
+      ],
+      "minFrequencyHz": 1,
+      "fundamentalFrequencyHz": 15
+    },
+    {
+      "id": "laser-openlds",
+      "name": "OpenLDS",
+      "kind": "diode",
+      "minSeparationUs": 1,
+      "maxSeparationUs": null,
+      "minDurationUs": null,
+      "maxDurationUs": null,
+      "minFrequencyHz": null,
+      "maxFrequencyHz": null
+    }
+  ],
+  "cameraDevices": [
+    {
+      "id": "camera-device-01",
+      "name": "Basler a2a1920-160um",
+      "serial": "40192001",
+      "connection": "USB3",
+      "port": "Port 7",
+      "defaultProfileId": "camera-ace2"
+    },
+    {
+      "id": "camera-device-02",
+      "name": "Basler a2a1920-160um",
+      "serial": "40192002",
+      "connection": "USB3",
+      "port": "Port 8",
+      "defaultProfileId": "camera-ace2"
+    },
+    {
+      "id": "camera-device-03",
+      "name": "Basler a2a1920-160um",
+      "serial": "40192003",
+      "connection": "USB3",
+      "port": "Port 9",
+      "defaultProfileId": "camera-ace2"
+    },
+    {
+      "id": "camera-device-04",
+      "name": "Basler a2a1920-160um",
+      "serial": "40192004",
+      "connection": "USB3",
+      "port": "Port 10",
+      "defaultProfileId": "camera-ace2"
+    },
+    {
+      "id": "camera-device-05",
+      "name": "Basler a2a1920-160um",
+      "serial": "40192005",
+      "connection": "USB3",
+      "port": "Port 11",
+      "defaultProfileId": "camera-ace2"
+    },
+    {
+      "id": "camera-device-06",
+      "name": "Basler a2a1920-160um",
+      "serial": "40192006",
+      "connection": "USB3",
+      "port": "Port 12",
+      "defaultProfileId": "camera-ace2"
+    },
+    {
+      "id": "camera-device-07",
+      "name": "Basler a2a1920-160um",
+      "serial": "40192007",
+      "connection": "USB3",
+      "port": "Port 13",
+      "defaultProfileId": "camera-ace2"
+    },
+    {
+      "id": "camera-device-08",
+      "name": "Basler a2a1920-160um",
+      "serial": "40192008",
+      "connection": "USB3",
+      "port": "Port 14",
+      "defaultProfileId": "camera-ace2"
+    },
+    {
+      "id": "camera-device-09",
+      "name": "Basler a2a1920-160um",
+      "serial": "40192009",
+      "connection": "USB3",
+      "port": "Port 15",
+      "defaultProfileId": "camera-ace2"
+    },
+    {
+      "id": "camera-device-10",
+      "name": "Basler a2a1920-160um",
+      "serial": "40192010",
+      "connection": "USB3",
+      "port": "Port 16",
+      "defaultProfileId": "camera-ace2"
+    },
+    {
+      "id": "camera-device-11",
+      "name": "Basler a2a1920-160um",
+      "serial": "40192011",
+      "connection": "USB3",
+      "port": "Port 17",
+      "defaultProfileId": "camera-ace2"
+    },
+    {
+      "id": "camera-device-12",
+      "name": "Basler a2a1920-160um",
+      "serial": "40192012",
+      "connection": "USB3",
+      "port": "Port 18",
+      "defaultProfileId": "camera-ace2"
+    }
+  ],
+  "cameraProfiles": [
+    {
+      "id": "camera-ace2",
+      "name": "a2a1920-160um",
+      "adapter": "GenICam",
+      "triggerDelayUs": null,
+      "triggerJitterUs": null,
+      "exposureJitterUs": null,
+      "blindTimeUs": null,
+      "minInterframeUs": null,
+      "minExposureUs": null,
+      "maxExposureUs": null,
+      "maxFrameRateHz": null
+    },
+    {
+      "id": "camera-ace",
+      "name": "acA1920-155um",
+      "adapter": "GenICam",
+      "triggerDelayUs": null,
+      "triggerJitterUs": null,
+      "exposureJitterUs": null,
+      "blindTimeUs": null,
+      "minInterframeUs": null,
+      "minExposureUs": null,
+      "maxExposureUs": null,
+      "maxFrameRateHz": null
+    },
+    {
+      "id": "camera-ace2000",
+      "name": "acA2000-165um",
+      "adapter": "GenICam",
+      "triggerDelayUs": null,
+      "triggerJitterUs": null,
+      "exposureJitterUs": null,
+      "blindTimeUs": null,
+      "minInterframeUs": null,
+      "minExposureUs": null,
+      "maxExposureUs": null,
+      "maxFrameRateHz": null
+    }
+  ],
+  "outputFunctions": [
+    {
+      "id": "unassigned",
+      "name": "Unassigned"
+    },
+    {
+      "id": "flashlamp-1",
+      "name": "Flashlamp 1"
+    },
+    {
+      "id": "q-switch-1",
+      "name": "Q-switch 1"
+    },
+    {
+      "id": "flashlamp-2",
+      "name": "Flashlamp 2"
+    },
+    {
+      "id": "q-switch-2",
+      "name": "Q-switch 2"
+    },
+    {
+      "id": "diode-1",
+      "name": "Diode pulse"
+    },
+    {
+      "id": "camera-0",
+      "name": "cam0"
+    },
+    {
+      "id": "camera-1",
+      "name": "cam1"
+    },
+    {
+      "id": "camera-2",
+      "name": "cam2"
+    },
+    {
+      "id": "camera-3",
+      "name": "cam3"
+    },
+    {
+      "id": "camera-4",
+      "name": "cam4"
+    },
+    {
+      "id": "camera-5",
+      "name": "cam5"
+    },
+    {
+      "id": "camera-6",
+      "name": "cam6"
+    },
+    {
+      "id": "camera-7",
+      "name": "cam7"
+    },
+    {
+      "id": "camera-8",
+      "name": "cam8"
+    },
+    {
+      "id": "camera-9",
+      "name": "cam9"
+    },
+    {
+      "id": "camera-10",
+      "name": "cam10"
+    },
+    {
+      "id": "camera-11",
+      "name": "cam11"
+    }
+  ],
+  "triggerFunctions": [
+    {
+      "id": "disabled",
+      "name": "Disabled"
+    },
+    {
+      "id": "rising",
+      "name": "Rising edge"
+    },
+    {
+      "id": "falling",
+      "name": "Falling edge"
+    }
+  ],
+  "gateFunctions": [
+    {
+      "id": "disabled",
+      "name": "Disabled"
+    },
+    {
+      "id": "active-high",
+      "name": "Active high"
+    },
+    {
+      "id": "active-low",
+      "name": "Active low"
+    }
+  ]
+}

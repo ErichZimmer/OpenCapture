@@ -1,0 +1,196 @@
+"""Capture-host project files. Each mutation is an atomic, revision-checked write."""
+
+import json
+import math
+import os
+import re
+import tempfile
+import uuid
+from pathlib import Path
+
+from filelock import FileLock
+
+from .validation import (
+    SETTINGS, ProjectError, catalog_index, object_fields, settings_changes,
+    validate_cameras, validate_synchronizer,
+)
+
+
+SAMPLES = Path(__file__).parent / "samples"
+ROOT = {"id": "projects", "name": "Capture projects"}
+DEFAULT_PROJECT = "jet-experiment"
+
+
+def valid_folder_id(value):
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,79}", value):
+        return False
+    return not re.fullmatch(r"(?:aux|con|nul|prn|com[1-9]|lpt[1-9])", value)
+
+
+def contained_path(parent, name):
+    path = parent / name
+    if path.is_symlink() or path.resolve() != path:
+        raise ProjectError("The selected entry is outside the managed project folder.", 403)
+    return path
+
+
+def finite_number(text):
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("Project numbers must be finite.")
+    return value
+
+
+def read_record(path):
+    try:
+        with path.open("rb") as source:
+            contents = source.read(1024 * 1024 + 1)
+    except FileNotFoundError as exc:
+        raise ProjectError(f"The project is missing {path.name}.", 409) from exc
+    if len(contents) > 1024 * 1024:
+        raise ProjectError(f"{path.name} exceeds the project file size limit.", 409)
+
+    try:
+        return json.loads(contents.decode("utf-8-sig"), parse_float=finite_number, parse_constant=finite_number)
+    except (UnicodeError, ValueError, RecursionError) as exc:
+        raise ProjectError(f"Cannot read {path.name} as JSON.", 409) from exc
+
+
+def write_record(path, value):
+    encoded = json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+    staged = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", dir=path.parent, prefix=".write-", encoding="utf-8", newline="\n", delete=False
+        ) as target:
+            staged = Path(target.name)
+            target.write(encoded)
+            target.flush()
+            os.fsync(target.fileno())
+
+        os.replace(staged, path)
+    finally:
+        if staged is not None:
+            staged.unlink(missing_ok=True)
+
+
+class ProjectStore:
+    def __init__(self, root):
+        self.root = Path(root).expanduser().resolve()
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.lock = FileLock(contained_path(self.root, ".opencapture.lock"), timeout=5)
+
+        with self.lock:
+            for identifier, name in ((DEFAULT_PROJECT, "Jet experiment"), ("wake-experiment", "Wake experiment")):
+                folder = self.root / identifier
+                if not folder.exists() and not folder.is_symlink():
+                    self._create(identifier, {"name": name}, sample_frames=True)
+
+    def _folder(self, identifier):
+        if not valid_folder_id(identifier):
+            raise ProjectError("Unknown project.", 404)
+        folder = contained_path(self.root, identifier)
+        if not folder.is_dir():
+            raise ProjectError("Unknown project.", 404)
+        return folder
+
+    def list_projects(self):
+        projects = []
+        for folder in self.root.iterdir():
+            if not valid_folder_id(folder.name) or not folder.is_dir():
+                continue
+
+            try:
+                folder = self._folder(folder.name)
+                project_path = contained_path(folder, "project.json")
+                if not project_path.is_file():
+                    continue
+                project = read_record(project_path)
+                name = project.get("name") if isinstance(project, dict) else None
+            except ProjectError as error:
+                if error.status == 403:
+                    continue
+                name = None
+
+            projects.append({"id": folder.name, "name": name if isinstance(name, str) else folder.name})
+
+        return {"projects": sorted(projects, key=lambda item: item["name"].casefold()),
+                "defaultId": DEFAULT_PROJECT, "root": ROOT}
+
+    def _records(self, identifier):
+        folder = self._folder(identifier)
+        project = read_record(contained_path(folder, "project.json"))
+        definitions = read_record(contained_path(folder, "opensync.json"))
+        ids = catalog_index(definitions)
+        if (
+            not isinstance(project, dict) or type(project.get("schemaVersion")) is not int
+            or project["schemaVersion"] != 1
+            or project.get("id") != identifier or type(project.get("revision")) is not int
+            or project["revision"] < 1 or type(project.get("sampleFrames")) is not bool
+        ):
+            raise ProjectError("Unsupported or inconsistent project.json.", 409)
+
+        try:
+            settings_changes({key: project[key] for key in SETTINGS})
+            validate_synchronizer(project["synchronizer"], ids)
+            validate_cameras(project["cameras"], ids)
+        except (ProjectError, KeyError) as exc:
+            raise ProjectError(f"Invalid project.json: {exc}", 409) from exc
+
+        return {"project": project, "opensync": definitions}, ids
+
+    def load(self, identifier):
+        workspace, _ = self._records(identifier)
+        return workspace
+
+    def _create(self, identifier, settings, sample_frames=False):
+        project = read_record(SAMPLES / "project.json")
+        definitions = read_record(SAMPLES / "opensync.json")
+        project.update(settings)
+        project.update(id=identifier, revision=1, sampleFrames=sample_frames)
+
+        # Publish the pair together so a project is never visible with one missing file.
+        with tempfile.TemporaryDirectory(dir=self.root, prefix=".create-") as staging:
+            stage = Path(staging)
+            write_record(stage / "project.json", project)
+            write_record(stage / "opensync.json", definitions)
+            stage.rename(self.root / identifier)
+        return {"project": project, "opensync": definitions}
+
+    def create(self, body):
+        object_fields(body, (*SETTINGS, "rootId"), ("name",))
+        if body.get("rootId", ROOT["id"]) != ROOT["id"]:
+            raise ProjectError("Choose the capture host's project root.")
+
+        changes = settings_changes({key: body[key] for key in SETTINGS if key in body})
+        with self.lock:
+            identifier = "p-" + uuid.uuid4().hex
+            return self._create(identifier, changes)
+
+    def update(self, identifier, section, body):
+        if section not in ("settings", "synchronizer", "cameras"):
+            raise ProjectError("Unknown project operation.", 404)
+        object_fields(body, ("revision", section), ("revision", section))
+        if type(body["revision"]) is not int or body["revision"] < 1:
+            raise ProjectError("A valid project revision is required.")
+
+        with self.lock:
+            workspace, ids = self._records(identifier)
+            project = workspace["project"]
+            if body["revision"] != project["revision"]:
+                raise ProjectError("Another save changed this project. Reopen it to load the latest revision.", 409)
+
+            changes = body[section]
+            if section == "settings":
+                project.update(settings_changes(changes))
+            else:
+                if section == "synchronizer":
+                    validate_synchronizer(changes, ids)
+                else:
+                    validate_cameras(changes, ids)
+                project[section] = changes
+
+            project["revision"] += 1
+            path = contained_path(self._folder(identifier), "project.json")
+            write_record(path, project)
+            return workspace
