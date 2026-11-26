@@ -1,4 +1,4 @@
-import {splitDevices} from '../entities/assignment.js';
+import {assignedChannels, cameraSlots, channelDraft, includeProfileChannels, splitDevices} from '../entities/assignment.js';
 import {button, element, field, region, select} from './controls.js';
 import {addSaveActions, createDialog} from './dialog.js';
 
@@ -25,7 +25,7 @@ function registeredProfile(draft, deviceId) {
     );
 }
 
-function addDeviceSelection(parent, draft, catalog) {
+function addDeviceSelection(parent, draft, catalog, showProfile) {
     const columns = element('div', 'oc-two-columns oc-device-columns');
     const availablePanel = region('Unregistered devices');
     const registeredPanel = region('Registered devices');
@@ -35,48 +35,74 @@ function addDeviceSelection(parent, draft, catalog) {
     const activeProfile = select(catalog.profiles, draft.profileId, 'Assigned device profile');
     let availableId;
 
+    function chooseDevice(deviceId, profileId) {
+        draft.deviceId = deviceId;
+        draft.profileId = profileId;
+        activeProfile.value = profileId;
+        showProfile(profileId);
+    }
+
     function drawDevices() {
         const groups = splitDevices(catalog.devices, draft.registrations);
         availableId = groups.available[0]?.id ?? null;
         availableList.replaceChildren();
         for (const device of groups.available) {
-            const row = deviceRow(device, 'available-device', availableId, device.port, function selectAvailable() {
-                availableId = device.id;
-            });
+            const row = deviceRow(
+                device,
+                'available-device',
+                availableId,
+                device.port,
+                function selectAvailable() {
+                    availableId = device.id;
+                }
+            );
             availableList.append(row);
         }
+
         if (!groups.available.length) {
             availableList.append(element('p', 'oc-empty', 'All sample devices are registered.'));
         }
+
         register.disabled = !availableId;
         newProfile.disabled = !availableId;
 
         registeredList.replaceChildren();
         for (const device of groups.registered) {
-            const row = deviceRow(device, 'selected-device', draft.deviceId, device.port, function selectRegistered() {
-                draft.deviceId = device.id;
-                draft.profileId = registeredProfile(draft, device.id).profileId;
-                activeProfile.value = draft.profileId;
-            });
+            const row = deviceRow(
+                device,
+                'selected-device',
+                draft.deviceId,
+                device.port,
+                function selectRegistered() {
+                    const registration = registeredProfile(draft, device.id);
+                    chooseDevice(device.id, registration.profileId);
+                }
+            );
             registeredList.append(row);
         }
-        activeProfile.value = draft.profileId;
     }
 
-    const register = button('Register', function registerSample() {
-        draft.registrations.push({
-            deviceId: availableId,
-            profileId: newProfile.value
-        });
-        draft.deviceId = availableId;
-        draft.profileId = newProfile.value;
-        drawDevices();
-        registeredList.querySelector('input:checked')?.focus();
-    });
-    activeProfile.addEventListener('change', function assignProfile() {
-        draft.profileId = activeProfile.value;
-        registeredProfile(draft, draft.deviceId).profileId = activeProfile.value;
-    });
+    const register = button(
+        'Register',
+        function registerSample() {
+            draft.registrations.push(
+                {
+                    deviceId: availableId,
+                    profileId: newProfile.value
+                }
+            );
+            chooseDevice(availableId, newProfile.value);
+            drawDevices();
+            registeredList.querySelector('input:checked')?.focus();
+        }
+    );
+    activeProfile.addEventListener(
+        'change',
+        function assignProfile() {
+            registeredProfile(draft, draft.deviceId).profileId = activeProfile.value;
+            chooseDevice(draft.deviceId, activeProfile.value);
+        }
+    );
 
     const registration = element('div', 'oc-registration');
     registration.append(field('Device profile', newProfile), register);
@@ -87,8 +113,7 @@ function addDeviceSelection(parent, draft, catalog) {
     drawDevices();
 }
 
-function outputAssignments(draft, catalog) {
-    const section = region('Output assignments');
+function outputRows(section) {
     const table = element('table', 'oc-outputs');
     const head = table.createTHead().insertRow();
     for (const title of ['Channel', 'Function']) {
@@ -97,59 +122,104 @@ function outputAssignments(draft, catalog) {
         head.append(th);
     }
 
-    const rows = table.createTBody();
-    for (const [index, id] of draft.outputs.entries()) {
+    section.append(table);
+    return table.createTBody();
+}
+
+function channelControl(functions, values, index, label) {
+    const control = select(functions, values[index], label);
+    if (values[index] === '') {
+        const choose = new Option('Choose a function…', '', true, true);
+        choose.disabled = true;
+        control.prepend(choose);
+    }
+
+    control.addEventListener(
+        'change',
+        function updateChannel() {
+            values[index] = control.value;
+        }
+    );
+    return control;
+}
+
+function showOutputs(rows, values, count, functions) {
+    rows.replaceChildren();
+    for (let index = 0; index < count; index++) {
         const row = rows.insertRow();
         const label = `Channel ${index + 1}`;
         const th = element('th', '', label);
         th.scope = 'row';
         row.append(th);
 
-        const control = select(catalog.outputFunctions, id, `${label} function`);
-        control.addEventListener('change', function chooseFunction() {
-            draft.outputs[index] = control.value;
-        });
+        const control = channelControl(functions, values, index, `${label} function`);
         row.insertCell().append(control);
     }
+}
 
-    section.append(table);
-    return section;
+function addInputs(grid, type, values, count, functions) {
+    for (let index = 0; index < count; index++) {
+        const label = `${type} channel ${index + 1}`;
+        const control = channelControl(functions, values, index, label);
+        grid.append(field(label, control));
+    }
 }
 
 export async function showSynchronizer(snapshot, save, trigger) {
     const dialog = await createDialog('Assign Synchronizer', 'sync', trigger);
     const catalog = snapshot.opensync;
     const draft = structuredClone(snapshot.project.synchronizer);
+    const profiles = new Map();
+    for (const profile of catalog.profiles) {
+        profiles.set(profile.id, profile);
+    }
+
+    let profile = profiles.get(draft.profileId);
+    const channels = channelDraft(draft, profile);
+    const outputs = region('Output assignments');
+    const rows = outputRows(outputs);
+    const inputs = region('Input assignments');
+    const inputGrid = element('div', 'oc-two-columns');
+    inputs.append(inputGrid);
+
+    function showProfile(profileId) {
+        profile = profiles.get(profileId);
+        includeProfileChannels(channels, profile, catalog);
+        showOutputs(rows, channels.outputs, profile.outputChannels, catalog.outputFunctions);
+
+        inputGrid.replaceChildren();
+        addInputs(inputGrid, 'Trigger', channels.trigger, profile.triggerChannels, catalog.triggerFunctions);
+        addInputs(inputGrid, 'Gate', channels.gate, profile.gateChannels, catalog.gateFunctions);
+        if (profile.triggerChannels === 0 && profile.gateChannels === 0) {
+            inputGrid.append(element('p', 'oc-empty', 'This profile has no input channels.'));
+        }
+    }
+
     dialog.body.append(element('p', 'oc-context-note', 'Sample device inventory'));
-    addDeviceSelection(dialog.body, draft, catalog);
+    addDeviceSelection(dialog.body, draft, catalog, showProfile);
 
     const laserPanel = element('div', 'oc-laser-row');
     const laser = select(catalog.laserProfiles, draft.laserProfileId, 'Laser profile');
     laserPanel.append(field('Laser profile', laser), element('small', '', 'Pulse widths from profile'));
-    const inputs = region('Input assignments');
-    const inputGrid = element('div', 'oc-two-columns');
-    const triggerInput = select(catalog.triggerFunctions, draft.trigger, 'Trigger channel 1');
-    const gateInput = select(catalog.gateFunctions, draft.gate, 'Gate channel 1');
-    inputGrid.append(field('Trigger channel 1', triggerInput), field('Gate channel 1', gateInput));
-    inputs.append(inputGrid);
-    dialog.body.append(laserPanel, outputAssignments(draft, catalog), inputs);
+    dialog.body.append(laserPanel, outputs, inputs);
+    showProfile(draft.profileId);
 
-    addSaveActions(dialog, 'Save Assignment', async function saveAssignment() {
-        draft.laserProfileId = laser.value;
-        draft.trigger = triggerInput.value;
-        draft.gate = gateInput.value;
-        await save('synchronizer', draft);
-    }, 'Assignment could not be saved');
+    addSaveActions(
+        dialog,
+        'Save Assignment',
+        async function saveAssignment() {
+            await save(
+                'synchronizer',
+                {
+                    ...draft,
+                    ...assignedChannels(channels, profile),
+                    laserProfileId: laser.value
+                }
+            );
+        },
+        'Assignment could not be saved'
+    );
     await dialog.show(dialog.body.querySelector('[name="selected-device"]:checked'));
-}
-
-function cameraSlots(count) {
-    const slots = [{id: '', name: 'Unassigned'}];
-    for (let index = 0; index < count; index++) {
-        const id = `cam${index}`;
-        slots.push({id, name: id});
-    }
-    return slots;
 }
 
 export async function showCameras(snapshot, save, trigger) {
@@ -166,7 +236,7 @@ export async function showCameras(snapshot, save, trigger) {
     }
 
     const rows = table.createTBody();
-    const slots = cameraSlots(catalog.cameraDevices.length);
+    const slots = cameraSlots();
     const controls = [];
     for (const device of catalog.cameraDevices) {
         const assignment = snapshot.project.cameras.find(
@@ -183,27 +253,37 @@ export async function showCameras(snapshot, save, trigger) {
         const slot = select(slots, assignment?.slot ?? '', `Project slot for ${device.serial}`);
         row.insertCell().append(profile);
         row.insertCell().append(slot);
-        controls.push({
-            deviceId: device.id,
-            profile,
-            slot
-        });
+        controls.push(
+            {
+                deviceId: device.id,
+                profile,
+                slot
+            }
+        );
     }
 
     scroller.append(table);
     dialog.body.append(title, scroller);
-    addSaveActions(dialog, 'Save Assignments', async function saveAssignments() {
-        const cameras = [];
-        for (const {deviceId, profile, slot} of controls) {
-            if (slot.value) {
-                cameras.push({
-                    deviceId,
-                    profileId: profile.value,
-                    slot: slot.value
-                });
+    addSaveActions(
+        dialog,
+        'Save Assignments',
+        async function saveAssignments() {
+            const cameras = [];
+            for (const {deviceId, profile, slot} of controls) {
+                if (slot.value) {
+                    cameras.push(
+                        {
+                            deviceId,
+                            profileId: profile.value,
+                            slot: slot.value
+                        }
+                    );
+                }
             }
-        }
-        await save('cameras', cameras);
-    }, 'Camera assignments could not be saved');
+
+            await save('cameras', cameras);
+        },
+        'Camera assignments could not be saved'
+    );
     await dialog.show(dialog.body.querySelector('select'));
 }

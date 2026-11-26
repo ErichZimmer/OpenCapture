@@ -20,18 +20,28 @@ function details(title, fields, profile, className = 'oc-two-columns') {
 function cameraDetails(profile) {
     return [
         detail('Adapter', profile.adapter),
-        details('Measured timing', [
-            ['triggerDelayUs', 'Trigger-to-exposure delay (µs)'],
-            ['triggerJitterUs', 'Trigger jitter (µs)'],
-            ['exposureJitterUs', 'Exposure jitter (µs)'],
-            ['blindTimeUs', 'Blind time (µs)'],
-            ['minInterframeUs', 'Minimum interframe time (µs)']
-        ], profile, 'oc-timing-list'),
-        details('Camera limits', [
-            ['minExposureUs', 'Minimum exposure (µs)'],
-            ['maxExposureUs', 'Maximum exposure (µs)'],
-            ['maxFrameRateHz', 'Maximum frame rate (fps)']
-        ], profile, 'oc-three-columns')
+        details(
+            'Measured timing',
+            [
+                ['triggerDelayUs', 'Trigger-to-exposure delay (µs)'],
+                ['triggerJitterUs', 'Trigger jitter (µs)'],
+                ['exposureJitterUs', 'Exposure jitter (µs)'],
+                ['blindTimeUs', 'Blind time (µs)'],
+                ['minInterframeUs', 'Minimum interframe time (µs)']
+            ],
+            profile,
+            'oc-timing-list'
+        ),
+        details(
+            'Camera limits',
+            [
+                ['minExposureUs', 'Minimum exposure (µs)'],
+                ['maxExposureUs', 'Maximum exposure (µs)'],
+                ['maxFrameRateHz', 'Maximum frame rate (fps)']
+            ],
+            profile,
+            'oc-three-columns'
+        )
     ];
 }
 
@@ -65,28 +75,44 @@ function laserDetails(profile) {
     const kind = isFlashlamp ? 'Flashlamp' : 'Diode';
     const sections = [
         detail('Laser type', kind),
-        details('Pulse separation', [
-            ['minSeparationUs', 'Minimum separation (µs)'],
-            ['maxSeparationUs', 'Maximum separation (µs)']
-        ], profile)
+        details(
+            'Pulse separation',
+            [
+                ['minSeparationUs', 'Minimum separation (µs)'],
+                ['maxSeparationUs', 'Maximum separation (µs)']
+            ],
+            profile
+        )
     ];
 
     if (isFlashlamp) {
         sections.push(oscillatorTable(profile.oscillators));
     } else {
-        sections.push(details('Pulse duration', [
-            ['minDurationUs', 'Minimum duration (µs)'],
-            ['maxDurationUs', 'Maximum duration (µs)']
-        ], profile));
+        sections.push(
+            details(
+                'Pulse duration',
+                [
+                    ['minDurationUs', 'Minimum duration (µs)'],
+                    ['maxDurationUs', 'Maximum duration (µs)']
+                ],
+                profile
+            )
+        );
     }
 
     const upperFrequency = isFlashlamp
         ? ['fundamentalFrequencyHz', 'Fundamental frequency (Hz)']
         : ['maxFrequencyHz', 'Maximum frequency (Hz)'];
-    sections.push(details('Repetition frequency', [
-        ['minFrequencyHz', 'Minimum frequency (Hz)'],
-        upperFrequency
-    ], profile));
+    sections.push(
+        details(
+            'Repetition frequency',
+            [
+                ['minFrequencyHz', 'Minimum frequency (Hz)'],
+                upperFrequency
+            ],
+            profile
+        )
+    );
     return sections;
 }
 
@@ -94,10 +120,14 @@ function syncDetails(profile) {
     return [
         detail('Adapter', profile.adapter),
         detail('Output channels', profile.outputChannels),
-        details('Input channels', [
-            ['triggerChannels', 'Trigger channels'],
-            ['gateChannels', 'Gate channels']
-        ], profile)
+        details(
+            'Input channels',
+            [
+                ['triggerChannels', 'Trigger channels'],
+                ['gateChannels', 'Gate channels']
+            ],
+            profile
+        )
     ];
 }
 
@@ -119,9 +149,11 @@ export async function showProfiles(kind, snapshot, trigger) {
         initial = snapshot.project.synchronizer.profileId;
     } else {
         const laserKind = kind === 'diode-profiles' ? 'diode' : 'flashlamp';
-        initial = records.find(function matchesType(profile) {
-            return profile.kind === laserKind;
-        })?.id;
+        initial = records.find(
+            function matchesType(profile) {
+                return profile.kind === laserKind;
+            }
+        )?.id;
     }
 
     const dialog = await createDialog(title, 'profiles', trigger);
@@ -130,6 +162,7 @@ export async function showProfiles(kind, snapshot, trigger) {
     const items = element('div', 'oc-profile-list');
     items.setAttribute('aria-label', 'Available profiles');
     const form = element('section', 'oc-profile-form');
+
     function selectProfile(profile) {
         for (const item of items.children) {
             item.setAttribute('aria-pressed', String(item.dataset.profile === profile.id));
@@ -138,15 +171,22 @@ export async function showProfiles(kind, snapshot, trigger) {
     }
 
     for (const record of records) {
-        const item = button(record.name, function inspectProfile() {
-            selectProfile(record);
-        }, 'oc-profile-item');
+        const item = button(
+            record.name,
+            function inspectProfile() {
+                selectProfile(record);
+            },
+            'oc-profile-item'
+        );
         item.dataset.profile = record.id;
         items.append(item);
     }
-    const selected = records.find(function isInitial(record) {
-        return record.id === initial;
-    }) ?? records[0];
+
+    const selected = records.find(
+        function isInitial(record) {
+            return record.id === initial;
+        }
+    ) ?? records[0];
     if (selected) {
         selectProfile(selected);
     } else {

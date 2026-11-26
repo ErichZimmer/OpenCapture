@@ -2,7 +2,7 @@
     "name": "opencapture-browser-checks",
     "private": true,
     "scripts": {
-        "test:browser": "node --test tests/browser.cjs"
+        "test:browser": "node --test tests/browser.cjs tests/assignment-catalog.cjs"
     },
     "devDependencies": {
         "playwright": "1.62.1"

@@ -21,16 +21,21 @@ export async function createDialog(title, variant, trigger) {
     const ready = new Promise(
         function loadModal(resolve, reject) {
             host.addEventListener('html-import-ready', resolve, {once: true});
-            host.addEventListener('html-import-error', function componentFailed() {
-                host.remove();
-                reject(new Error('The local Arcane dialog component could not be loaded.'));
-            }, {once: true});
+            host.addEventListener(
+                'html-import-error',
+                function componentFailed() {
+                    host.remove();
+                    reject(new Error('The local Arcane dialog component could not be loaded.'));
+                },
+                {once: true}
+            );
         }
     );
     document.body.append(host);
     await ready;
 
     host.shadowRoot.querySelector('dialog').setAttribute('aria-label', title);
+
     async function show(firstControl) {
         if (trigger?.isConnected) {
             trigger.focus({preventScroll: true});
@@ -58,7 +63,14 @@ export async function showError(title, error, trigger) {
         const dismiss = button('OK', dialog.close, 'oc-button oc-primary');
         dialog.body.append(text);
         dialog.footer.append(dismiss);
+
+        const closed = new Promise(
+            function observeDismissal(resolve) {
+                dialog.host.addEventListener('modal-closed', resolve, {once: true});
+            }
+        );
         await dialog.show(dismiss);
+        await closed;
     } catch (componentError) {
         window.alert(`${title}\n\n${message}\n\n${componentError.message}`);
     }
@@ -80,23 +92,22 @@ export function addSaveActions(dialog, label, commit, errorTitle) {
         dialog.body.inert = true;
         save.disabled = true;
         cancel.disabled = true;
-        let failure;
+
         try {
             await commit();
         } catch (error) {
-            failure = error;
-        } finally {
+            // The parent stays locked while Arcane loads, shows and dismisses the error.
+            await showError(errorTitle, error);
+
             saving = false;
             dialog.host.configure({dismissible: true});
             dialog.body.inert = false;
             save.disabled = false;
             cancel.disabled = false;
+            save.focus({preventScroll: true});
+            return;
         }
 
-        if (failure) {
-            await showError(errorTitle, failure, save);
-        } else {
-            await dialog.close();
-        }
+        await dialog.close();
     }
 }

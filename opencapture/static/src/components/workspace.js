@@ -239,35 +239,44 @@ export function mountWorkspace(element, actions) {
     }
 
     bindWorkspaceMenus(nav, activate);
-    layout.addEventListener('click', function activateWorkspaceControl(event) {
-        const button = event.target.closest('button');
-        if (!button) {
-            return;
-        }
+    layout.addEventListener(
+        'click',
+        function activateWorkspaceControl(event) {
+            const button = event.target.closest('button');
+            if (!button) {
+                return;
+            }
 
-        if (button.dataset.command) {
-            activate(button.dataset.command, button);
-        } else if (button.dataset.frame !== undefined && snapshot) {
-            activeFrame = Number(button.dataset.frame);
-            updateFrame();
-        } else if (button === panelToggle) {
-            const open = layout.classList.toggle('is-panel-open');
-            panelToggle.setAttribute('aria-expanded', String(open));
-            if (open) {
-                tree.querySelector('summary')?.focus();
+            if (button.dataset.command) {
+                activate(button.dataset.command, button);
+            } else if (button.dataset.frame !== undefined && snapshot) {
+                activeFrame = Number(button.dataset.frame);
+                updateFrame();
+            } else if (button === panelToggle) {
+                const open = layout.classList.toggle('is-panel-open');
+                panelToggle.setAttribute('aria-expanded', String(open));
+                if (open) {
+                    tree.querySelector('summary')?.focus();
+                }
             }
         }
-    });
+    );
 
     camera.addEventListener('change', updateFrame);
     form.addEventListener('input', syncCaptureControls);
-    form.addEventListener('reset', function refreshDefaults() {
-        requestAnimationFrame(syncCaptureControls);
-    });
-    form.addEventListener('submit', function previewCapture(event) {
-        event.preventDefault();
-        showSampleResult(submit);
-    });
+    form.addEventListener(
+        'reset',
+        function refreshDefaults() {
+            requestAnimationFrame(syncCaptureControls);
+        }
+    );
+    form.addEventListener(
+        'submit',
+        function previewCapture(event) {
+            event.preventDefault();
+            showSampleResult(submit);
+        }
+    );
 
     syncCaptureControls();
     return function renderWorkspace(next) {

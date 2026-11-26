@@ -4,7 +4,10 @@ import {addSaveActions, createDialog} from './dialog.js';
 function choices(values) {
     return values.map(
         function namedChoice(value) {
-            return {id: value, name: value};
+            return {
+                id: value,
+                name: value
+            };
         }
     );
 }
@@ -15,6 +18,7 @@ function addTabs(parent, properties, notes) {
     bar.setAttribute('aria-label', 'Project information');
     const panels = [properties, notes];
     const tabs = [];
+
     function activate(index) {
         for (const [position, tab] of tabs.entries()) {
             const active = position === index;
@@ -25,9 +29,13 @@ function addTabs(parent, properties, notes) {
     }
 
     for (const [index, label] of ['Properties', 'Notes'].entries()) {
-        const tab = button(label, function chooseTab() {
-            activate(index);
-        }, 'oc-tab');
+        const tab = button(
+            label,
+            function chooseTab() {
+                activate(index);
+            },
+            'oc-tab'
+        );
         tab.id = `project-tab-${index}`;
         tab.setAttribute('role', 'tab');
         const panel = panels[index];
@@ -36,21 +44,25 @@ function addTabs(parent, properties, notes) {
         panel.setAttribute('aria-labelledby', tab.id);
         tab.setAttribute('aria-controls', panel.id);
 
-        tab.addEventListener('keydown', function navigateTabs(event) {
-            const targets = {
-                ArrowLeft: 1 - index,
-                ArrowRight: 1 - index,
-                Home: 0,
-                End: 1
-            };
-            const target = targets[event.key];
-            if (target === undefined) {
-                return;
+        tab.addEventListener(
+            'keydown',
+            function navigateTabs(event) {
+                const targets = {
+                    ArrowLeft: 1 - index,
+                    ArrowRight: 1 - index,
+                    Home: 0,
+                    End: 1
+                };
+                const target = targets[event.key];
+                if (target === undefined) {
+                    return;
+                }
+
+                event.preventDefault();
+                activate(target);
+                tabs[target].focus();
             }
-            event.preventDefault();
-            activate(target);
-            tabs[target].focus();
-        });
+        );
         tabs.push(tab);
         bar.append(tab);
     }
@@ -83,12 +95,16 @@ export async function showProjectEditor(project, root, commit, trigger) {
         const folder = element('div', 'oc-folder-field');
         const path = input(root.name);
         path.readOnly = true;
-        const browse = button('Browse…', async function browseRoots() {
-            await chooseRoot(root, browse);
-        });
+        const browse = button(
+            'Browse…',
+            async function browseRoots() {
+                await chooseRoot(root, browse);
+            }
+        );
         folder.append(field('Parent folder', path), browse);
         properties.append(folder);
     }
+
     const pathRow = element('p', 'oc-path-row');
     const pathValue = creating ? `${root.name} / assigned on creation` : `${root.name} / ${project.id}`;
     pathRow.append(element('strong', '', 'Project path'), element('span', '', pathValue));
@@ -98,6 +114,7 @@ export async function showProjectEditor(project, root, commit, trigger) {
     const layout = select(choices(['Single folder', 'Per camera']), project?.imageLayout ?? 'Single folder', 'Image layout');
     const layoutRow = element('div', 'oc-two-columns');
     layoutRow.append(field('Project type', type), field('Image layout', layout));
+
     const zone = input(project?.timeZone ?? 'America/Chicago');
     zone.setAttribute('list', 'capture-time-zones');
     const zones = element('datalist');
@@ -119,21 +136,27 @@ export async function showProjectEditor(project, root, commit, trigger) {
     notes.value = project?.notes ?? '';
     notesPanel.append(field('Project notes', notes));
     addTabs(dialog.body, properties, notesPanel);
-    addSaveActions(dialog, creating ? 'Create Project' : 'Save Changes', async function saveProperties() {
-        const values = {
-            name: name.value,
-            projectType: type.value,
-            imageLayout: layout.value,
-            timeZone: zone.value,
-            experimentId: experimentId.value,
-            operator: operator.value,
-            notes: notes.value
-        };
-        if (creating) {
-            values.rootId = root.id;
-        }
-        await commit(values);
-    }, creating ? 'Project could not be created' : 'Project settings could not be saved');
+    addSaveActions(
+        dialog,
+        creating ? 'Create Project' : 'Save Changes',
+        async function saveProperties() {
+            const values = {
+                name: name.value,
+                projectType: type.value,
+                imageLayout: layout.value,
+                timeZone: zone.value,
+                experimentId: experimentId.value,
+                operator: operator.value,
+                notes: notes.value
+            };
+            if (creating) {
+                values.rootId = root.id;
+            }
+
+            await commit(values);
+        },
+        creating ? 'Project could not be created' : 'Project settings could not be saved'
+    );
     await dialog.show(name);
 }
 
@@ -160,10 +183,13 @@ export async function showProjectList(library, currentId, openProject, trigger) 
         if (radio.checked) {
             folder.value = project.name;
         }
-        radio.addEventListener('change', function chooseFolder() {
-            selected = project.id;
-            folder.value = project.name;
-        });
+        radio.addEventListener(
+            'change',
+            function chooseFolder() {
+                selected = project.id;
+                folder.value = project.name;
+            }
+        );
 
         const icon = element('span', 'oc-folder-icon');
         icon.setAttribute('aria-hidden', 'true');
@@ -174,11 +200,16 @@ export async function showProjectList(library, currentId, openProject, trigger) 
     pane.append(nav, list);
     dialog.body.append(location, pane);
     dialog.footer.append(field('Folder', folder));
-    addSaveActions(dialog, 'Select Folder', async function loadSelected() {
-        if (!selected) {
-            throw new Error('Select a project folder.');
-        }
-        await openProject(selected);
-    }, 'Project could not be opened');
+    addSaveActions(
+        dialog,
+        'Select Folder',
+        async function loadSelected() {
+            if (!selected) {
+                throw new Error('Select a project folder.');
+            }
+            await openProject(selected);
+        },
+        'Project could not be opened'
+    );
     await dialog.show(list.querySelector('input:checked') ?? list.querySelector('input'));
 }

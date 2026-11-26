@@ -1,0 +1,197 @@
+const assert = require('node:assert/strict');
+const {mkdtemp, readFile, rm, writeFile} = require('node:fs/promises');
+const {tmpdir} = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const {chromium} = require('playwright');
+const {openMenuCommand, startHost} = require('./browser-host.cjs');
+
+async function readRecord(file) {
+    return JSON.parse(await readFile(file, 'utf8'));
+}
+
+async function configureSmallCatalog(folder) {
+    const catalogPath = path.join(folder, 'opensync.json');
+    const catalog = await readRecord(catalogPath);
+    catalog.cameraDevices = catalog.cameraDevices.slice(0, 2);
+    catalog.devices = catalog.devices.slice(0, 2);
+    const smallProfile = catalog.profiles[1];
+    smallProfile.outputChannels = 4;
+    smallProfile.triggerChannels = 0;
+    smallProfile.gateChannels = 2;
+
+    // A newly exposed channel must pick the inactive function by ID, independent of catalog order.
+    catalog.outputFunctions.reverse();
+    catalog.triggerFunctions.reverse();
+    catalog.gateFunctions.reverse();
+    await writeFile(catalogPath, JSON.stringify(catalog), 'utf8');
+
+    const projectPath = path.join(folder, 'project.json');
+    const project = await readRecord(projectPath);
+    project.cameras[0].slot = 'cam8';
+    project.cameras.push(
+        {
+            deviceId: catalog.cameraDevices[1].id,
+            profileId: catalog.cameraDevices[1].defaultProfileId,
+            slot: 'cam7'
+        }
+    );
+
+    const assignment = project.synchronizer;
+    assignment.registrations = [
+        {
+            deviceId: assignment.deviceId,
+            profileId: smallProfile.id
+        }
+    ];
+    assignment.profileId = smallProfile.id;
+    assignment.outputs = assignment.outputs.slice(0, smallProfile.outputChannels);
+    assignment.trigger = 'falling';
+    assignment.gate = 'active-high';
+    await writeFile(projectPath, JSON.stringify(project), 'utf8');
+    return project;
+}
+
+async function saveAndClose(dialog, label) {
+    await dialog.getByRole('button', {name: label}).click();
+    await dialog.waitFor({state: 'detached'});
+}
+
+async function verifyAssignmentCatalog(t) {
+    const root = await mkdtemp(path.join(tmpdir(), 'opencapture-catalog-'));
+    let host;
+    let browser;
+    t.after(
+        async function closeFixture() {
+            await browser?.close();
+            await host?.stop();
+            await rm(
+                root,
+                {
+                    recursive: true,
+                    force: true
+                }
+            );
+        }
+    );
+
+    host = await startHost(root);
+    const folder = path.join(root, 'jet-experiment');
+    const projectFile = path.join(folder, 'project.json');
+    const original = await configureSmallCatalog(folder);
+    browser = await chromium.launch(
+        {
+            executablePath: process.env.OPENCAPTURE_BROWSER_EXECUTABLE,
+            headless: true
+        }
+    );
+    const page = await browser.newPage();
+    page.setDefaultTimeout(8000);
+    const errors = [];
+    page.on(
+        'pageerror',
+        function recordError(error) {
+            errors.push(error.message);
+        }
+    );
+
+    await page.goto(host.url);
+    await openMenuCommand(page, 'Devices', 'Assign Cameras…');
+    const cameras = page.locator('html-import.oc-cameras');
+    const firstSlot = cameras.getByLabel('Project slot for 40192001');
+    await firstSlot.waitFor();
+    assert.equal(await firstSlot.locator('option').count(), 13);
+    assert.equal(await firstSlot.inputValue(), 'cam8');
+    assert.equal(await cameras.getByLabel('Project slot for 40192002').inputValue(), 'cam7');
+    await saveAndClose(cameras, 'Save Assignments');
+    assert.deepEqual((await readRecord(projectFile)).cameras, original.cameras);
+
+    await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
+    const assignment = page.locator('html-import.oc-sync');
+    const profile = assignment.getByLabel('Assigned device profile');
+    const registered = assignment.locator('input[name="selected-device"]');
+    const rows = assignment.locator('.oc-outputs tbody tr');
+    const trigger = assignment.getByLabel('Trigger channel 1');
+    const gate1 = assignment.getByLabel('Gate channel 1');
+    const gate2 = assignment.getByLabel('Gate channel 2');
+    await profile.waitFor();
+    assert.equal(await rows.count(), 4);
+    assert.equal(await trigger.count(), 0);
+    assert.equal(await gate1.inputValue(), 'active-high');
+    assert.equal(await gate2.inputValue(), 'disabled');
+    await saveAndClose(assignment, 'Save Assignment');
+
+    const normalized = (await readRecord(projectFile)).synchronizer;
+    assert.deepEqual(normalized.outputs, original.synchronizer.outputs);
+    assert.deepEqual(normalized.trigger, []);
+    assert.deepEqual(normalized.gate, ['active-high', 'disabled']);
+
+    await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
+    await profile.selectOption('sync-standard');
+    assert.equal(await rows.count(), 8);
+    assert.equal(await trigger.inputValue(), 'disabled');
+    assert.equal(await gate2.count(), 0);
+    for (let channel = 5; channel <= 8; channel++) {
+        assert.equal(await assignment.getByLabel(`Channel ${channel} function`).inputValue(), 'unassigned');
+    }
+
+    const second = assignment.getByLabel('Channel 2 function');
+    const eighth = assignment.getByLabel('Channel 8 function');
+    await second.selectOption('diode-1');
+    await eighth.selectOption('camera-8');
+    await trigger.selectOption('rising');
+    await profile.selectOption('sync-lab');
+    assert.equal(await rows.count(), 4);
+    assert.equal(await second.inputValue(), 'diode-1');
+    await gate2.selectOption('active-low');
+    await profile.selectOption('sync-standard');
+    assert.equal(await eighth.inputValue(), 'camera-8');
+    assert.equal(await trigger.inputValue(), 'rising');
+
+    await assignment.getByLabel('Registration profile').selectOption('sync-lab');
+    await assignment.getByRole('button', {name: 'Register'}).click();
+    assert.equal(await registered.count(), 2);
+    assert.equal(await rows.count(), 4);
+    assert.equal(await trigger.count(), 0);
+    assert.equal(await gate2.inputValue(), 'active-low');
+
+    const mainDevice = assignment.locator('[name="selected-device"][value="sync-main"]');
+    const spare = assignment.locator('[name="selected-device"][value="sync-spare"]');
+    assert.ok(await spare.isChecked());
+    await mainDevice.check();
+    assert.equal(await profile.inputValue(), 'sync-standard');
+    assert.equal(await eighth.inputValue(), 'camera-8');
+    await spare.check();
+    assert.equal(await rows.count(), 4);
+    await saveAndClose(assignment, 'Save Assignment');
+
+    const compact = (await readRecord(projectFile)).synchronizer;
+    assert.equal(compact.deviceId, 'sync-spare');
+    assert.equal(compact.profileId, 'sync-lab');
+    assert.equal(compact.outputs.length, 4);
+    assert.equal(compact.outputs[1], 'diode-1');
+    assert.deepEqual(compact.trigger, []);
+    assert.deepEqual(compact.gate, ['active-high', 'active-low']);
+
+    await page.reload();
+    await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
+    assert.equal(await gate2.inputValue(), 'active-low');
+    await mainDevice.check();
+    assert.equal(await eighth.inputValue(), 'unassigned');
+    assert.equal(await trigger.inputValue(), 'disabled');
+    assert.equal(await gate1.inputValue(), 'active-high');
+    assert.equal(await gate2.count(), 0);
+    await eighth.selectOption('camera-7');
+    await saveAndClose(assignment, 'Save Assignment');
+
+    const expanded = (await readRecord(projectFile)).synchronizer;
+    assert.equal(expanded.deviceId, 'sync-main');
+    assert.equal(expanded.profileId, 'sync-standard');
+    assert.equal(expanded.outputs.length, 8);
+    assert.equal(expanded.outputs[7], 'camera-7');
+    assert.equal(expanded.trigger, 'disabled');
+    assert.equal(expanded.gate, 'active-high');
+    assert.deepEqual(errors, []);
+}
+
+test('camera slots and synchronizer channels follow the project and selected profile', verifyAssignmentCatalog);

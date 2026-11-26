@@ -19,6 +19,7 @@ from .validation import (
 SAMPLES = Path(__file__).parent / "samples"
 ROOT = {"id": "projects", "name": "Capture projects"}
 DEFAULT_PROJECT = "jet-experiment"
+MAX_RECORD_BYTES = 1024 * 1024
 
 
 def valid_folder_id(value):
@@ -44,10 +45,10 @@ def finite_number(text):
 def read_record(path):
     try:
         with path.open("rb") as source:
-            contents = source.read(1024 * 1024 + 1)
+            contents = source.read(MAX_RECORD_BYTES + 1)
     except FileNotFoundError as exc:
         raise ProjectError(f"The project is missing {path.name}.", 409) from exc
-    if len(contents) > 1024 * 1024:
+    if len(contents) > MAX_RECORD_BYTES:
         raise ProjectError(f"{path.name} exceeds the project file size limit.", 409)
 
     try:
@@ -57,11 +58,18 @@ def read_record(path):
 
 
 def write_record(path, value):
-    encoded = json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+    text = json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+    try:
+        encoded = text.encode("utf-8")
+    except UnicodeError as exc:
+        raise ProjectError(f"{path.name} contains text that cannot be stored as UTF-8.") from exc
+    if len(encoded) > MAX_RECORD_BYTES:
+        raise ProjectError(f"Saving these changes would exceed the 1 MiB limit for {path.name}.")
+
     staged = None
     try:
         with tempfile.NamedTemporaryFile(
-            "w", dir=path.parent, prefix=".write-", encoding="utf-8", newline="\n", delete=False
+            "wb", dir=path.parent, prefix=".write-", delete=False
         ) as target:
             staged = Path(target.name)
             target.write(encoded)
@@ -97,11 +105,13 @@ class ProjectStore:
     def list_projects(self):
         projects = []
         for folder in self.root.iterdir():
-            if not valid_folder_id(folder.name) or not folder.is_dir():
+            if not valid_folder_id(folder.name):
                 continue
 
             try:
-                folder = self._folder(folder.name)
+                folder = contained_path(self.root, folder.name)
+                if not folder.is_dir():
+                    continue
                 project_path = contained_path(folder, "project.json")
                 if not project_path.is_file():
                     continue
@@ -110,6 +120,9 @@ class ProjectStore:
             except ProjectError as error:
                 if error.status == 403:
                     continue
+                name = None
+            except OSError:
+                # Preserve access to other projects; opening this entry reports its storage error.
                 name = None
 
             projects.append({"id": folder.name, "name": name if isinstance(name, str) else folder.name})
@@ -132,7 +145,7 @@ class ProjectStore:
 
         try:
             settings_changes({key: project[key] for key in SETTINGS})
-            validate_synchronizer(project["synchronizer"], ids)
+            validate_synchronizer(project["synchronizer"], ids, allow_legacy_inputs=True)
             validate_cameras(project["cameras"], ids)
         except (ProjectError, KeyError) as exc:
             raise ProjectError(f"Invalid project.json: {exc}", 409) from exc

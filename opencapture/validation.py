@@ -24,6 +24,9 @@ CATALOGS = (
     "outputFunctions", "triggerFunctions", "gateFunctions",
 )
 
+# Bound the number of input controls a catalog can ask the prototype to render.
+MAX_PROFILE_CHANNELS = 256
+
 
 def object_fields(value, allowed, required=()):
     if not isinstance(value, dict):
@@ -90,6 +93,8 @@ def catalog_index(definitions):
         counts = [profile.get(key) for key in ("outputChannels", "triggerChannels", "gateChannels")]
         if any(type(count) is not int or count < 0 for count in counts) or counts[0] == 0:
             raise ProjectError("Invalid synchronizer profile channel counts in opensync.json.", 409)
+        if any(count > MAX_PROFILE_CHANNELS for count in counts):
+            raise ProjectError(f"The prototype editor supports up to {MAX_PROFILE_CHANNELS} channels per kind.", 409)
 
     for profile in definitions["laserProfiles"]:
         if profile.get("kind") not in ("flashlamp", "diode"):
@@ -114,7 +119,19 @@ def existing_id(value, choices, label):
         raise ProjectError(f"Choose an existing {label}.")
 
 
-def validate_synchronizer(value, ids):
+def validate_input_channels(value, count, functions, label, allow_legacy):
+    # V1 files originally stored one scalar per input kind, regardless of profile size.
+    if count == 1 or (allow_legacy and isinstance(value, str)):
+        existing_id(value, functions, f"{label} input")
+        return
+
+    if not isinstance(value, list) or len(value) != count:
+        raise ProjectError(f"Set {count} {label} input assignments for the selected profile.")
+    for function in value:
+        existing_id(function, functions, f"{label} input")
+
+
+def validate_synchronizer(value, ids, *, allow_legacy_inputs=False):
     fields = ("deviceId", "profileId", "laserProfileId", "outputs", "trigger", "gate", "registrations")
     object_fields(value, fields, fields)
     existing_id(value["deviceId"], ids["devices"], "synchronizer")
@@ -140,13 +157,17 @@ def validate_synchronizer(value, ids):
         raise ProjectError("Register the selected synchronizer with its selected profile.")
 
     outputs = value["outputs"]
-    channel_count = ids["profiles"][value["profileId"]]["outputChannels"]
+    profile = ids["profiles"][value["profileId"]]
+    channel_count = profile["outputChannels"]
     if not isinstance(outputs, list) or len(outputs) != channel_count:
         raise ProjectError(f"Set a function for each of the {channel_count} output channels.")
     for output in outputs:
         existing_id(output, ids["outputFunctions"], "output function")
-    existing_id(value["trigger"], ids["triggerFunctions"], "trigger input")
-    existing_id(value["gate"], ids["gateFunctions"], "gate input")
+
+    for kind in ("trigger", "gate"):
+        validate_input_channels(
+            value[kind], profile[f"{kind}Channels"], ids[f"{kind}Functions"], kind, allow_legacy_inputs
+        )
 
 
 def validate_cameras(value, ids):

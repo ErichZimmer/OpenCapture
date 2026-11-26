@@ -17,6 +17,7 @@ const render = mountWorkspace(workspaceElement, {open: openDialog});
 function displayProject(workspace) {
     render(workspace);
     snapshot = workspace;
+
     const url = new URL(window.location.href);
     url.searchParams.set('project', workspace.project.id);
     history.replaceState(null, '', url);
@@ -30,7 +31,9 @@ async function selectProject(id) {
 
 async function showAbout(trigger) {
     const dialog = await createDialog('About OpenCapture', 'message', trigger);
-    dialog.body.append(element('p', 'oc-message', 'OpenCapture is the acquisition workspace for OpenPIV. This prototype saves project settings and assignments on the capture host and displays a sample device inventory.'));
+    const description = 'OpenCapture is the acquisition workspace for OpenPIV. '
+        + 'This prototype saves project settings and assignments on the capture host and displays a sample device inventory.';
+    dialog.body.append(element('p', 'oc-message', description));
     const close = button('Close', dialog.close, 'oc-button oc-primary');
     dialog.footer.append(close);
     await dialog.show(close);
@@ -40,6 +43,7 @@ async function openDialog(name, trigger, summary) {
     if (opening) {
         return;
     }
+
     opening = true;
     try {
         if (name === 'about') {
@@ -58,9 +62,14 @@ async function openDialog(name, trigger, summary) {
             return;
         }
         if (name === 'create') {
-            await showProjectEditor(null, library.root, async function create(properties) {
-                displayProject(await createProject(properties));
-            }, trigger);
+            await showProjectEditor(
+                null,
+                library.root,
+                async function create(properties) {
+                    displayProject(await createProject(properties));
+                },
+                trigger
+            );
             return;
         }
         if (!snapshot) {
@@ -71,15 +80,21 @@ async function openDialog(name, trigger, summary) {
         if (current.project.revision !== snapshot.project.revision) {
             displayProject(current);
         }
+
         async function save(section, draft) {
             const saved = await saveProjectSection(current.project, section, draft);
             displayProject(saved);
         }
 
         if (name === 'settings') {
-            await showProjectEditor(current.project, library.root, async function saveSettings(settings) {
-                await save('settings', settings);
-            }, trigger);
+            await showProjectEditor(
+                current.project,
+                library.root,
+                async function saveSettings(settings) {
+                    await save('settings', settings);
+                },
+                trigger
+            );
         } else if (name === 'cameras') {
             await showCameras(current, save, trigger);
         } else if (name === 'synchronizer') {

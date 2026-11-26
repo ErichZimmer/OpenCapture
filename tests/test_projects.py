@@ -97,6 +97,10 @@ class ProjectAPITests(unittest.TestCase):
         original_project = (self.folder / "project.json").read_bytes()
         original_catalog = path.read_bytes()
 
+        listing = self.client.get("/api/projects")
+        self.assertEqual(listing.status_code, 200)
+        self.assertIn("wake-experiment", {item["id"] for item in listing.get_json()["projects"]})
+        self.assertEqual(self.client.get("/api/projects/wake-experiment").status_code, 200)
         read = self.client.get(self.url)
         self.assertEqual(read.status_code, 409)
         self.assertIn("oscillator", read.get_json()["error"])
@@ -104,6 +108,100 @@ class ProjectAPITests(unittest.TestCase):
         self.assertEqual(write.status_code, 409)
         self.assertEqual((self.folder / "project.json").read_bytes(), original_project)
         self.assertEqual(path.read_bytes(), original_catalog)
+
+    def test_one_unreadable_project_does_not_hide_the_other_projects(self):
+        broken = self.folder / "project.json"
+        original_open = Path.open
+
+        def open_readable_files(path, *args, **kwargs):
+            if path == broken:
+                raise PermissionError("test read denied for one project")
+            return original_open(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "open", open_readable_files):
+            response = self.client.get("/api/projects")
+            self.assertEqual(response.status_code, 200)
+            projects = {project["id"]: project["name"] for project in response.get_json()["projects"]}
+            self.assertEqual(projects["jet-experiment"], "jet-experiment")
+            self.assertEqual(projects["wake-experiment"], "Wake experiment")
+            self.assertEqual(self.client.get("/api/projects/wake-experiment").status_code, 200)
+
+            with self.assertLogs(self.app.logger, "ERROR"):
+                error = self.client.get(self.url)
+            self.assertEqual(error.status_code, 500)
+            self.assertIn("storage", error.get_json()["error"])
+
+    def test_full_record_byte_limit_rejects_update_and_accepts_exact_limit(self):
+        path = self.folder / "project.json"
+        project = json.loads(path.read_text("utf-8"))
+        project["extension"] = ""
+        base = json.dumps(project, ensure_ascii=False, indent=2) + "\n"
+        limit = 1024 * 1024
+        project["extension"] = "x" * (limit - 40 - len(base.encode("utf-8")))
+        original = (json.dumps(project, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        path.write_bytes(original)
+        self.assertEqual(len(original), limit - 40)
+
+        # Thirty characters add sixty UTF-8 bytes, crossing the on-disk size limit.
+        body = {"revision": project["revision"], "settings": {"notes": "é" * 30}}
+        rejected = self.client.put(self.url + "/settings", json=body)
+        self.assertEqual(rejected.status_code, 422)
+        self.assertIn("1 MiB", rejected.get_json()["error"])
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(self.client.get(self.url).get_json()["project"]["revision"], project["revision"])
+
+        body["settings"]["notes"] = "é" * 20
+        saved = self.client.put(self.url + "/settings", json=body)
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(path.stat().st_size, limit)
+        self.assertEqual(self.client.get(self.url).get_json()["project"], saved.get_json()["project"])
+
+    def test_profile_channel_counts_validate_assignments_and_preserve_legacy_inputs(self):
+        path = self.folder / "opensync.json"
+        catalog = json.loads(path.read_text("utf-8"))
+        catalog["profiles"][0].update(triggerChannels=0, gateChannels=2)
+        path.write_text(json.dumps(catalog), encoding="utf-8")
+
+        loaded = self.client.get(self.url)
+        self.assertEqual(loaded.status_code, 200)
+        project = loaded.get_json()["project"]
+        legacy = project["synchronizer"]
+        edited = self.client.put(self.url + "/settings", json={"revision": project["revision"], "settings": {"notes": "edit"}})
+        self.assertEqual(edited.status_code, 200)
+        self.assertEqual(edited.get_json()["project"]["synchronizer"], legacy)
+        revision = edited.get_json()["project"]["revision"]
+
+        for trigger, gate in (("disabled", ["active-high", "disabled"]), ([], "disabled"),
+                              (["rising"], ["active-high", "disabled"]), ([], ["active-high"]),
+                              ([], ["active-high", "unrecognized"])):
+            with self.subTest(trigger=trigger, gate=gate):
+                assignment = {**legacy, "trigger": trigger, "gate": gate}
+                bad = self.client.put(self.url + "/synchronizer", json={"revision": revision, "synchronizer": assignment})
+                self.assertEqual(bad.status_code, 422)
+
+        assignment = {**legacy, "trigger": [], "gate": ["active-low", "disabled"]}
+        saved = self.client.put(self.url + "/synchronizer", json={"revision": revision, "synchronizer": assignment})
+        self.assertEqual(saved.status_code, 200)
+        reopened = create_app(self.root).test_client().get(self.url)
+        self.assertEqual(reopened.get_json()["project"]["synchronizer"], assignment)
+
+    def test_catalog_channel_counts_are_bounded_before_the_dialog_renders(self):
+        path = self.folder / "opensync.json"
+        catalog = json.loads(path.read_text("utf-8"))
+        for key in ("outputChannels", "triggerChannels", "gateChannels"):
+            with self.subTest(key=key):
+                profile = catalog["profiles"][1]
+                original = profile[key]
+                profile[key] = 256
+                path.write_text(json.dumps(catalog), encoding="utf-8")
+                self.assertEqual(self.client.get(self.url).status_code, 200)
+
+                profile[key] = 257
+                path.write_text(json.dumps(catalog), encoding="utf-8")
+                response = self.client.get(self.url)
+                self.assertEqual(response.status_code, 409)
+                self.assertIn("256", response.get_json()["error"])
+                profile[key] = original
 
     def test_concurrent_edits_across_instances_require_current_revision(self):
         other = create_app(self.root)

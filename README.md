@@ -25,6 +25,8 @@ The capture root defaults to `.opencapture/projects/` under the directory where 
 - `project.json` holds editable properties, notes, a revision and assignments by device and profile ID. A project's folder ID stays the same when its display name changes.
 - `opensync.json` holds the sample device catalog, stable profile IDs, channel functions and profile parameters for that project.
 
+The prototype editor supports up to 256 outputs, 256 triggers and 256 gates per profile. Each assignment stores the output function IDs in channel order. A single trigger or gate uses one function ID. Zero or multiple inputs use an array in channel order. Older scalar assignments remain readable when a profile's channel count changes.
+
 The server validates each save against the project's catalog under a capture-root file lock, checks the revision, and replaces `project.json` atomically. A stale edit or storage failure leaves the draft in the open assignment dialog. For a stale edit, copy any desired changes before reopening the project to load its newer revision.
 
 ## Verification
