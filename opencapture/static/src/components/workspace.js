@@ -191,9 +191,7 @@ export function mountWorkspace(element, actions) {
     function syncCaptureControls() {
         const mode = controls.namedItem('mode').value;
         const timing = controls.namedItem('spacing');
-        const paired = mode === 'double_exposure_ab';
         timing.disabled = mode === 'single_exposure';
-        element.querySelector('#spacing-label').textContent = paired ? 'Programmed A–B time (µs)' : 'Programmed pulse spacing (µs)';
 
         const triggered = controls.namedItem('trigger-mode').value === 'triggered';
         controls.namedItem('frequency').disabled = triggered;

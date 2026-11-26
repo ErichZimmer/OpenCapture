@@ -15,6 +15,33 @@ async function screenshot(page, name) {
     }
 }
 
+async function verifyInterframeControl(page) {
+    const mode = page.locator('select[name="mode"]');
+    const interframe = page.getByRole(
+        'spinbutton',
+        {
+            name: 'Interframe time (µs)',
+            exact: true
+        }
+    );
+    assert.equal(await interframe.inputValue(), '60');
+    await interframe.fill('75');
+
+    for (const [label, disabled] of [
+        ['Single exposure', true],
+        ['Autocorrelation (single exposure, double pulse)', false],
+        ['Double exposure (A/B)', false]
+    ]) {
+        await mode.selectOption({label});
+        assert.equal(await page.locator('#spacing-label').innerText(), 'Interframe time (µs)');
+        assert.equal(await interframe.isDisabled(), disabled);
+        assert.equal(await interframe.inputValue(), '75');
+    }
+
+    await page.getByRole('button', {name: 'Reset'}).click();
+    assert.equal(await interframe.inputValue(), '60');
+}
+
 async function verifyWorkspace(t) {
     const projectRoot = await mkdtemp(path.join(tmpdir(), 'opencapture-browser-'));
     t.after(
@@ -80,6 +107,7 @@ async function verifyWorkspace(t) {
         }
     );
     await screenshot(page, 'workspace');
+    await verifyInterframeControl(page);
     await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
     const assignment = page.locator('html-import.oc-sync');
     const laser = assignment.getByLabel('Laser profile', {exact: true});
