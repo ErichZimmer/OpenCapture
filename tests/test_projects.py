@@ -251,6 +251,48 @@ class ProjectAPITests(unittest.TestCase):
                 self.assertIn("256", response.get_json()["error"])
                 profile[key] = original
 
+    def test_large_valid_assignment_round_trips_and_oversized_http_body_is_rejected(self):
+        project_path = self.folder / "project.json"
+        catalog_path = self.folder / "opensync.json"
+        project = json.loads(project_path.read_text("utf-8"))
+        catalog = json.loads(catalog_path.read_text("utf-8"))
+        profile = next(item for item in catalog["profiles"] if item["id"] == project["synchronizer"]["profileId"])
+        profile.update(outputChannels=256, triggerChannels=256, gateChannels=256)
+        for kind, field in (("output", "outputs"), ("trigger", "trigger"), ("gate", "gate")):
+            identifier = "lab.example/" + "namespaced-channel/" * 10 + kind
+            catalog[kind + "Functions"].append({"id": identifier, "name": "Lab " + kind})
+            project["synchronizer"][field] = [identifier] * 256
+        catalog_path.write_text(json.dumps(catalog, indent=2), encoding="utf-8")
+        project_path.write_text(json.dumps(project, indent=2), encoding="utf-8")
+
+        loaded = self.client.get(self.url)
+        self.assertEqual(loaded.status_code, 200)
+        assignment = loaded.get_json()["project"]["synchronizer"]
+        assignment["outputs"][-1] = "unassigned"
+        payload = {"revision": project["revision"], "synchronizer": assignment}
+        wire = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        self.assertGreater(len(wire), 128 * 1024)
+        self.assertLess(len(wire), 1024 * 1024)
+        result = self.client.put(self.url + "/synchronizer", data=wire, content_type="application/json")
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.get_json()["project"]["synchronizer"], assignment)
+
+        restarted = create_app(self.root).test_client()
+        persisted = restarted.get(self.url).get_json()["project"]
+        self.assertEqual(persisted["synchronizer"], assignment)
+        wire = json.dumps({"revision": persisted["revision"], "synchronizer": assignment}).encode("utf-8")
+        at_limit = restarted.put(
+            self.url + "/synchronizer", data=wire.ljust(1024 * 1024, b" "), content_type="application/json"
+        )
+        self.assertEqual(at_limit.status_code, 200)
+
+        original = project_path.read_bytes()
+        oversized = wire.ljust(1024 * 1024 + 1, b" ")
+        rejected = restarted.put(self.url + "/synchronizer", data=oversized, content_type="application/json")
+        self.assertEqual(rejected.status_code, 413)
+        self.assertIn("error", rejected.get_json())
+        self.assertEqual(project_path.read_bytes(), original)
+
     def test_concurrent_edits_across_instances_require_current_revision(self):
         other = create_app(self.root)
         revision = self.client.get(self.url).get_json()["project"]["revision"]

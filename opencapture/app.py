@@ -7,7 +7,7 @@ from filelock import Timeout
 from flask import Flask, jsonify, render_template, request
 from werkzeug.exceptions import HTTPException
 
-from .store import ProjectStore
+from .store import MAX_RECORD_BYTES, ProjectStore
 from .validation import ProjectError
 
 
@@ -23,7 +23,7 @@ BROWSER_TYPES = {
 def create_app(project_root=None):
     app = Flask(__name__)
     app.config.update(
-        MAX_CONTENT_LENGTH=128 * 1024,
+        MAX_CONTENT_LENGTH=MAX_RECORD_BYTES,
         TRUSTED_HOSTS=["localhost", "127.0.0.1", "[::1]"],
     )
     root = project_root or os.environ.get("OPENCAPTURE_PROJECT_ROOT") or Path.cwd() / ".opencapture" / "projects"

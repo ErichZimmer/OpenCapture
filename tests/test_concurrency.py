@@ -1,11 +1,15 @@
+import os
+import stat
 import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from opencapture.app import create_app
+from opencapture.validation import ProjectError
 
 
 class ProjectReadWriteTests(unittest.TestCase):
@@ -76,3 +80,102 @@ class ProjectReadWriteTests(unittest.TestCase):
 
     def test_save_waits_for_a_project_listing(self):
         self.check_read_during_save("/api/projects")
+
+
+class ProjectStartupTests(unittest.TestCase):
+    def test_new_instances_can_open_the_root_during_live_requests(self):
+        with tempfile.TemporaryDirectory() as directory:
+            active = create_app(directory)
+            started = threading.Event()
+            stop = threading.Event()
+
+            def list_live_projects():
+                client = active.test_client()
+                count = 0
+                while not stop.is_set():
+                    result = client.get("/api/projects")
+                    self.assertEqual(result.status_code, 200)
+                    self.assertEqual(len(result.get_json()["projects"]), 2)
+                    count += 1
+                    started.set()
+                return count
+
+            startup_errors = []
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                requests = pool.submit(list_live_projects)
+                try:
+                    self.assertTrue(started.wait(3))
+                    for _ in range(160):
+                        try:
+                            create_app(directory)
+                        except (OSError, ProjectError) as error:
+                            startup_errors.append(str(error))
+                finally:
+                    stop.set()
+                self.assertGreater(requests.result(timeout=5), 1)
+
+            self.assertFalse(startup_errors, f"{len(startup_errors)} startup failures: {startup_errors[:1]}")
+
+    @unittest.skipUnless(os.name == "nt", "Windows owns lock-file cleanup on release")
+    def test_windows_lock_identity_survives_release_and_reopen(self):
+        with tempfile.TemporaryDirectory() as directory:
+            lock_file = Path(directory) / ".opencapture.lock"
+            client = create_app(directory).test_client()
+            original = lock_file.lstat()
+            self.assertEqual(client.get("/api/projects").status_code, 200)
+            create_app(directory)
+            self.assertTrue(os.path.samestat(original, lock_file.lstat()))
+
+    def test_root_lock_rejects_a_directory_link(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "projects"
+            root.mkdir()
+            outside = Path(directory) / "outside"
+            outside.mkdir()
+            lock_file = root / ".opencapture.lock"
+            if os.name == "nt":
+                import _winapi
+                try:
+                    _winapi.CreateJunction(str(outside), str(lock_file))
+                except PermissionError as error:
+                    self.skipTest(f"Windows policy prevents the temporary junction: {error}")
+            else:
+                lock_file.symlink_to(outside, target_is_directory=True)
+
+            with self.assertRaises(ProjectError) as error:
+                create_app(root)
+            self.assertEqual(error.exception.status, 403)
+            self.assertEqual(list(outside.iterdir()), [])
+
+    def test_lock_metadata_permission_errors_are_preserved(self):
+        with tempfile.TemporaryDirectory() as directory:
+            lock_file = Path(directory) / ".opencapture.lock"
+            original_lstat = Path.lstat
+
+            def deny_lock_metadata(path):
+                if path == lock_file:
+                    raise PermissionError("test metadata access denied")
+                return original_lstat(path)
+
+            with mock.patch.object(Path, "lstat", deny_lock_metadata):
+                with self.assertRaisesRegex(PermissionError, "metadata access denied"):
+                    create_app(directory)
+
+    def test_regular_mode_cannot_mask_a_reparse_attribute(self):
+        with tempfile.TemporaryDirectory() as directory:
+            lock_file = Path(directory) / ".opencapture.lock"
+            original_lstat = Path.lstat
+
+            def reparse_metadata(path):
+                if path == lock_file:
+                    return SimpleNamespace(
+                        st_mode=stat.S_IFREG | 0o600,
+                        st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT,
+                    )
+                return original_lstat(path)
+
+            with mock.patch.object(Path, "lstat", reparse_metadata):
+                with self.assertRaises(ProjectError) as error:
+                    create_app(directory)
+            self.assertEqual(error.exception.status, 403)
+            self.assertFalse(lock_file.exists())

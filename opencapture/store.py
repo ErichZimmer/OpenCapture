@@ -5,6 +5,7 @@ import json
 import math
 import os
 import re
+import stat
 import tempfile
 import uuid
 from pathlib import Path
@@ -35,6 +36,22 @@ def contained_path(parent, name):
     if path.is_symlink() or path.resolve() != path:
         raise ProjectError("The selected entry is outside the managed project folder.", 403)
     return path
+
+
+def project_lock(root):
+    path = root / ".opencapture.lock"
+    try:
+        metadata = path.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        attributes = getattr(metadata, "st_file_attributes", 0)
+        if not stat.S_ISREG(metadata.st_mode) or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ProjectError("The capture-root lock must be a regular file.", 403)
+
+    # The parent is canonical. Keep the Windows lock file in place across unlocks
+    # so an instance starting concurrently never has to resolve a delete-pending name.
+    return FileLock(path, timeout=5, preserve_lock_file=os.name == "nt")
 
 
 def finite_number(text):
@@ -88,7 +105,7 @@ class ProjectStore:
     def __init__(self, root):
         self.root = Path(root).expanduser().resolve()
         self.root.mkdir(parents=True, exist_ok=True)
-        self.lock = FileLock(contained_path(self.root, ".opencapture.lock"), timeout=5)
+        self.lock = project_lock(self.root)
 
         with self.lock:
             for identifier, name in ((DEFAULT_PROJECT, "Jet experiment"), ("wake-experiment", "Wake experiment")):
