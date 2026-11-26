@@ -1,29 +1,14 @@
 import { sampleCaptureSummary } from '../entities/capture.js';
-import { element as htmlElement } from './controls.js';
+import {element as htmlElement, icon} from './controls.js';
 import { bindWorkspaceMenus } from './menus.js';
 import { drawSampleFrame } from './sample-preview.js';
 
 const sampleFiles = [
-    'pair_000001_a.tif',
-    'pair_000001_b.tif',
-    'pair_000002_a.tif',
-    'pair_000002_b.tif'
+    'cam0_img_00000a.tiff',
+    'cam0_img_00000b.tiff',
+    'cam0_img_00001a.tiff',
+    'cam0_img_00001b.tiff'
 ];
-
-function icon(name, extraClass) {
-    const image = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    image.classList.add('ws-icon');
-    if (extraClass) {
-        image.classList.add(extraClass);
-    }
-
-    image.setAttribute('viewBox', '0 0 24 24');
-    image.setAttribute('aria-hidden', 'true');
-    const symbol = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-    symbol.setAttribute('href', `#icon-${name}`);
-    image.append(symbol);
-    return image;
-}
 
 function treeFolder(list, title, expanded) {
     const folder = document.createElement('details');
@@ -51,12 +36,28 @@ function treeFile(list, label, command) {
     return button;
 }
 
+function renderCameraFiles(list, cameras) {
+    const existing = new Map();
+    for (const item of list.children) {
+        existing.set(item.dataset.slot, item);
+    }
+    const files = [];
+    for (const {slot} of cameras) {
+        const item = existing.get(slot) ?? treeFile(list, `${slot}.json`, 'cameras');
+        item.dataset.slot = slot;
+        item.title = 'View the camera assignment stored in project.json';
+        files.push(item);
+    }
+    list.replaceChildren(...files);
+}
+
 function renderTree(container, project) {
     container.replaceChildren();
     const contents = treeFolder(container, project.name, true);
-    const frames = treeFolder(contents, 'Sample frames', true);
+    const frames = treeFolder(contents, 'images', true);
     if (project.sampleFrames) {
-        const run = treeFolder(frames, 'run_sample_001', true);
+        const run = treeFolder(frames, 'run_date_261123_time_093012', true);
+        run.parentElement.title = 'Illustrative sample dataset';
         for (const [index, name] of sampleFiles.entries()) {
             const button = treeFile(run, name);
             button.dataset.frame = String(index);
@@ -66,13 +67,14 @@ function renderTree(container, project) {
         frames.append(empty);
     }
 
-    const profiles = treeFolder(contents, 'Device profiles', false);
-    treeFile(profiles, 'Camera profiles', 'camera-profiles');
-    treeFile(profiles, 'Synchronizer profiles', 'sync-profiles');
-    treeFile(profiles, 'Flashlamp laser profiles', 'flashlamp-profiles');
-    treeFile(profiles, 'Diode laser profiles', 'diode-profiles');
-    treeFile(contents, 'opensync.json', 'synchronizer');
+    const calibration = treeFolder(contents, 'calibration', false);
+    calibration.append(htmlElement('p', 'ws-tree-empty', 'No calibration files'));
+    const devices = treeFolder(contents, 'devices', true);
+    const cameraFiles = htmlElement('div', 'ws-camera-files');
+    devices.append(cameraFiles);
+    treeFile(devices, 'opensync.json', 'synchronizer');
     treeFile(contents, 'project.json', 'settings');
+    treeFile(contents, 'notes.md', 'notes').title = 'Edit the notes stored in project.json';
 }
 
 function findDevice(records, id) {
@@ -105,7 +107,8 @@ function renderDevices(container, project, definitions) {
         const meta = htmlElement('span', 'ws-device-meta');
         meta.append(`${device.connection} · `);
 
-        const status = htmlElement('span', 'ws-assigned', 'Profile assigned');
+        const match = assignment.profileId === device.defaultProfileId;
+        const status = htmlElement('span', 'ws-assigned', match ? 'Profile matched' : 'Profile assigned');
         meta.append(status);
         card.querySelector('.ws-device-copy').append(meta);
         cards.push(card);
@@ -116,9 +119,13 @@ function renderDevices(container, project, definitions) {
     }
 
     const synchronizer = findDevice(definitions.devices, project.synchronizer?.deviceId);
-    const description = synchronizer ? `${synchronizer.name} · ${synchronizer.port}` : 'No sample synchronizer assigned';
+    const description = synchronizer ? 'Connected' : 'No sample synchronizer assigned';
     const title = synchronizer ? 'Synchronizer' : 'Assign synchronizer…';
-    cards.push(deviceCard('synchronizer', 'synchronizer', 'sync', title, description));
+    const syncCard = deviceCard('synchronizer', 'synchronizer', 'sync', title, description);
+    if (synchronizer) {
+        syncCard.title = `Sample connection: ${synchronizer.name} · ${synchronizer.port}`;
+    }
+    cards.push(syncCard);
 
     // Keep the original button as the return-focus target when a dialog saves.
     const existing = new Map();
@@ -131,6 +138,7 @@ function renderDevices(container, project, definitions) {
         const previous = existing.get(card.dataset.deviceKey);
         if (previous) {
             previous.replaceChildren(...card.childNodes);
+            previous.title = card.title;
             updated.push(previous);
         } else {
             updated.push(card);
@@ -157,7 +165,7 @@ export function mountWorkspace(element, actions) {
     let snapshot = null;
     let activeFrame = 0;
     let drawnFrame = '';
-    let showFilename = true;
+    let showFilename = false;
 
     function updateFrame() {
         const hasCamera = Boolean(camera.value);
@@ -192,12 +200,15 @@ export function mountWorkspace(element, actions) {
         const mode = controls.namedItem('mode').value;
         const timing = controls.namedItem('spacing');
         timing.disabled = mode === 'single_exposure';
+        element.querySelector('#samples-label').textContent = mode === 'double_exposure_ab' ? 'Pair count' : 'Samples';
 
         const triggered = controls.namedItem('trigger-mode').value === 'triggered';
         controls.namedItem('frequency').disabled = triggered;
         controls.namedItem('skips').disabled = !triggered;
         controls.namedItem('delay').disabled = !triggered;
+    }
 
+    function applySampleSettings() {
         const exposure = controls.namedItem('exposure').valueAsNumber;
         const energy = controls.namedItem('energy').valueAsNumber;
         if (Number.isFinite(exposure) && exposure > 0 && Number.isFinite(energy) && energy >= 0) {
@@ -211,6 +222,7 @@ export function mountWorkspace(element, actions) {
             return;
         }
 
+        applySampleSettings();
         const mode = controls.namedItem('mode').value;
         const samples = controls.namedItem('samples').valueAsNumber;
         const summary = sampleCaptureSummary(mode, samples, snapshot.project.cameras);
@@ -219,6 +231,14 @@ export function mountWorkspace(element, actions) {
     }
 
     function activate(command, trigger) {
+        if (command === 'send-settings') {
+            if (form.reportValidity()) {
+                applySampleSettings();
+                element.querySelector('#workspace-status').textContent = 'Sample settings applied';
+            }
+            return;
+        }
+
         if (command === 'frame-label') {
             showFilename = !showFilename;
             nav.querySelector('[data-command="frame-label"]').setAttribute('aria-checked', String(showFilename));
@@ -292,10 +312,12 @@ export function mountWorkspace(element, actions) {
             activeFrame = 0;
             drawnFrame = '';
             form.reset();
+            applySampleSettings();
             renderTree(tree, next.project);
         } else if (renamed) {
             tree.querySelector('summary span').textContent = next.project.name;
         }
+        renderCameraFiles(tree.querySelector('.ws-camera-files'), next.project.cameras);
 
         const previousCamera = camera.value;
         const options = [];
@@ -325,7 +347,7 @@ export function mountWorkspace(element, actions) {
 
         renderDevices(devices, next.project, next.opensync);
         updateFrame();
-        element.querySelector('#workspace-status').textContent = 'Project loaded';
+        element.querySelector('#workspace-status').textContent = 'Ready';
         element.querySelector('.ws-status').classList.add('is-loaded');
     };
 }

@@ -81,12 +81,12 @@ async function checkFolderDialog(t) {
     await library.getByText('Jet experiment', {exact: true}).click();
     await library.getByRole('button', {name: 'Select Folder'}).click();
     await library.waitFor({state: 'detached'});
-    assert.equal(await page.locator('#workspace-status').textContent(), 'Project loaded');
+    assert.equal(await page.locator('#workspace-status').textContent(), 'Ready');
     assert.equal(new URL(page.url()).searchParams.get('project'), 'jet-experiment');
 
     await openMenuCommand(page, 'Projects', 'Create Project…');
     const editor = page.locator('html-import.oc-project');
-    const browse = editor.locator('button').filter({hasText: 'Browse…'});
+    const browse = editor.locator('button').filter({hasText: 'Browse...'});
     const cancel = editor.getByRole('button', {name: 'Cancel'});
     const create = editor.getByRole('button', {name: 'Create Project'});
     const chooser = page.locator('html-import[data-label="Choose Parent Folder"]');

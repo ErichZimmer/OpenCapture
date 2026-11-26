@@ -1,0 +1,499 @@
+.oc-dialog.oc-profiles {
+    --modal-width: min(1146px, calc(100vw - 40px));
+    --modal-max-height: calc(100dvh - 28px);
+    --profile-height: min(782px, calc(100dvh - 40px));
+    --profile-label: clamp(15px, 1.3vw, 20px);
+    --profile-value: clamp(16px, 1.5vw, 23px);
+    --profile-control: clamp(35px, 4vh, 41px);
+}
+
+.oc-dialog.oc-profiles[data-profile-dialog='sync-profiles'] {
+    --modal-width: min(934px, calc(100vw - 40px));
+    --profile-height: min(496px, calc(100dvh - 40px));
+    --profile-control: clamp(32px, 3.6vh, 37px);
+}
+
+.oc-profiles::part(surface) {
+    height: var(--profile-height);
+}
+
+.oc-profiles::part(shell) {
+    height: 100%;
+}
+
+.oc-profiles::part(body) {
+    min-height: 0;
+}
+
+.oc-profiles .oc-dialog-title {
+    display: flex;
+    align-items: center;
+    min-height: 63px;
+    margin: 0;
+    padding: 9px 65px 10px 22px;
+    font-size: clamp(24px, 2.1vw, 33px);
+    font-weight: 700;
+    line-height: 1.18;
+}
+
+.oc-profiles::part(close) {
+    top: 12px;
+    right: 17px;
+    width: 38px;
+    height: 38px;
+    font-size: 24px;
+}
+
+.oc-profiles .oc-dialog-body,
+.oc-profiles .oc-profile-split {
+    height: 100%;
+    min-height: 0;
+    padding: 0;
+}
+
+.oc-profiles .oc-profile-split {
+    display: grid;
+    grid-template-columns: 25% minmax(0, 1fr);
+}
+
+.oc-profiles[data-profile-dialog='sync-profiles'] .oc-profile-split {
+    grid-template-columns: 30% minmax(0, 1fr);
+}
+
+.oc-profiles .oc-profiles-side {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-height: 0;
+    padding: 17px 16px 17px 18px;
+    border-right: 1px solid #bdcadb;
+    background: #f7f9fc;
+}
+
+.oc-profiles .oc-profile-list {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    border: 1px solid #bdcadb;
+    border-radius: 8px;
+    background: #fff;
+}
+
+.oc-profiles .oc-profile-item {
+    min-height: 50px;
+    padding: 7px 17px;
+    border-bottom: 1px solid #dce3ec;
+    color: #17212d;
+    font-size: var(--profile-value);
+    font-weight: 550;
+    text-align: left;
+}
+
+.oc-profiles .oc-profile-item[aria-pressed='true'] {
+    color: #152639;
+    background: #c9e2fc;
+    font-weight: 650;
+}
+
+.oc-profiles .oc-profile-form {
+    display: flex;
+    flex-direction: column;
+    gap: 13px;
+    min-width: 0;
+    min-height: 0;
+    overflow: auto;
+    padding: 18px 19px;
+}
+
+.oc-profiles .oc-field {
+    min-width: 0;
+    gap: 5px;
+}
+
+.oc-profiles .oc-field-label {
+    color: #202b37;
+    font-size: var(--profile-label);
+    font-weight: 630;
+    line-height: 1.24;
+}
+
+.oc-profiles input:not([type='radio']),
+.oc-profiles select:disabled {
+    width: 100%;
+    min-width: 0;
+    height: var(--profile-control);
+    min-height: var(--profile-control);
+    padding: 2px 10px;
+    border: 1px solid #b0bfd1;
+    border-radius: 7px;
+    color: #202c3b;
+    background-color: #fcfdff;
+    font-size: var(--profile-value);
+    line-height: 1.18;
+    opacity: 1;
+}
+
+.oc-profiles input::placeholder {
+    color: #566577;
+    opacity: 1;
+}
+
+.oc-profiles input[type='number']::-webkit-inner-spin-button {
+    opacity: 1;
+}
+
+.oc-profiles .oc-profile-form > .oc-field:first-child .oc-field-label {
+    font-size: calc(var(--profile-label) + 1px);
+    font-weight: 680;
+}
+
+.oc-profiles .oc-profile-form > .oc-field:first-child input {
+    font-weight: 570;
+}
+
+.oc-profiles .oc-region {
+    flex: 1 0 auto;
+    min-width: 0;
+    padding: 12px 0 0;
+    border: 0;
+    border-top: 1px solid #c4d0dd;
+    border-radius: 0;
+}
+
+.oc-profiles .oc-region > h3 {
+    margin: 0 0 10px;
+    color: #1d2835;
+    font-size: clamp(20px, 1.7vw, 27px);
+    line-height: 1.15;
+}
+
+.oc-profiles .oc-region .oc-field-label {
+    font-weight: 540;
+}
+
+.oc-profiles .oc-region > .oc-two-columns,
+.oc-profiles .oc-region > .oc-three-columns {
+    padding-inline: 9px;
+}
+
+.oc-profiles .oc-region > .oc-two-columns {
+    gap: 12px clamp(18px, 4.4vw, 68px);
+}
+
+.oc-profiles .oc-region > .oc-three-columns {
+    gap: 12px clamp(10px, 1.5vw, 24px);
+}
+
+.oc-profiles .oc-profile-form[data-kind='camera-profiles'] .oc-profile-adapter {
+    display: grid;
+    grid-template-columns: 18% minmax(0, 1fr);
+    align-items: center;
+}
+
+.oc-profiles .oc-timing-list {
+    display: grid;
+    gap: 6px;
+    padding-inline: 10px;
+}
+
+.oc-profiles .oc-timing-list .oc-field {
+    display: grid;
+    grid-template-columns: 1fr minmax(0, 1.04fr);
+    align-items: center;
+    gap: 12px;
+}
+
+.oc-profiles .oc-profile-laser-type {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: clamp(20px, 4.5vw, 68px);
+    min-height: 38px;
+    padding-inline: 3px;
+}
+
+.oc-profiles .oc-profile-laser-type label {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-size: var(--profile-label);
+    font-weight: 550;
+}
+
+.oc-profiles .oc-profile-laser-type input {
+    display: grid;
+    place-content: center;
+    width: 25px;
+    height: 25px;
+    margin: 0;
+    appearance: none;
+    border: 1.5px solid #758599;
+    border-radius: 50%;
+    background: #fff;
+}
+
+.oc-profiles .oc-profile-laser-type input:checked {
+    border-color: #0876d4;
+}
+
+.oc-profiles .oc-profile-laser-type input:checked::before {
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: #0876d4;
+    content: '';
+}
+
+.oc-profiles .oc-profile-table-scroll {
+    flex: 0 0 auto;
+    overflow-x: auto;
+}
+
+.oc-profiles .oc-oscillators {
+    border: 1px solid #bac9d9;
+    border-radius: 7px;
+    overflow: hidden;
+}
+
+.oc-profiles .oc-oscillators thead th {
+    text-align: center;
+}
+
+.oc-profiles .oc-oscillators thead td,
+.oc-profiles .oc-oscillators thead th {
+    padding: 6px;
+    background: #e5eef8;
+}
+
+.oc-profiles .oc-oscillators td,
+.oc-profiles .oc-oscillators th {
+    font-size: clamp(14px, 1.2vw, 19px);
+    line-height: 1.2;
+}
+
+.oc-profiles .oc-oscillators tbody th {
+    width: 47%;
+    padding: 4px 10px;
+    text-align: left;
+}
+
+.oc-profiles .oc-oscillators tbody td {
+    min-width: 85px;
+    padding: 3px 8px;
+}
+
+.oc-profiles .oc-oscillators input {
+    height: 31px;
+    min-height: 31px;
+    padding-block: 1px;
+}
+
+.oc-profiles .oc-profile-form[data-kind='diode'] .oc-region {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 4px;
+}
+
+.oc-profiles .oc-dialog-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 14px;
+    min-height: 88px;
+    padding: 12px 18px;
+}
+
+.oc-profiles .oc-button {
+    min-height: 48px;
+    padding: 6px 23px;
+    border-radius: 7px;
+    font-size: var(--profile-label);
+    font-weight: 570;
+}
+
+.oc-profiles .oc-button:disabled {
+    cursor: default;
+    opacity: 1;
+}
+
+.oc-profiles .oc-profile-new:disabled {
+    min-height: 49px;
+    flex: none;
+    width: 100%;
+    border-color: #a4b4c7;
+    color: #48586c;
+    background: #f4f7fb;
+    font-weight: 650;
+}
+
+.oc-profiles .oc-profile-delete:disabled {
+    min-width: 185px;
+    color: #a44341;
+    border-color: #c98782;
+    background: #fff9f8;
+}
+
+.oc-profiles .oc-dialog-actions .oc-button:not(:disabled) {
+    min-width: 128px;
+}
+
+.oc-profiles .oc-dialog-actions .oc-primary:disabled {
+    min-width: 186px;
+    color: white;
+    background: #427bad;
+    border-color: #427bad;
+}
+
+.oc-profiles .oc-profile-note {
+    margin-right: auto;
+    color: #536174;
+    font-size: 13px;
+}
+
+.oc-profiles[data-profile-dialog='sync-profiles'] .oc-dialog-title {
+    min-height: 59px;
+    font-size: clamp(23px, 2vw, 31px);
+}
+
+.oc-profiles[data-profile-dialog='sync-profiles'] .oc-profiles-side {
+    gap: 13px;
+    padding-block: 14px;
+}
+
+.oc-profiles[data-profile-dialog='sync-profiles'] .oc-profile-item,
+.oc-profiles[data-profile-dialog='sync-profiles'] .oc-button {
+    min-height: 43px;
+}
+
+.oc-profiles[data-profile-dialog='sync-profiles'] .oc-dialog-actions {
+    min-height: 74px;
+}
+
+.oc-profiles[data-profile-dialog='sync-profiles'] .oc-profile-form {
+    justify-content: space-between;
+}
+
+@media (min-width: 1230px) and (min-height: 850px) {
+    .oc-profiles:not([data-profile-dialog='sync-profiles'])::part(surface) {
+        transform: translateX(1.1vw);
+    }
+
+    .oc-profiles[data-profile-dialog='sync-profiles']::part(surface) {
+        transform: translateY(-6.25vh);
+    }
+}
+
+@media (max-width: 800px) {
+    .oc-dialog.oc-profiles,
+    .oc-dialog.oc-profiles[data-profile-dialog='sync-profiles'] {
+        --modal-width: calc(100vw - 18px);
+        --profile-height: min(740px, calc(100dvh - 28px));
+    }
+
+    .oc-profiles .oc-dialog-title,
+    .oc-profiles[data-profile-dialog='sync-profiles'] .oc-dialog-title {
+        min-height: 48px;
+    }
+
+    .oc-profiles::part(close) {
+        top: 4px;
+        right: 8px;
+    }
+
+    .oc-profiles .oc-profile-split,
+    .oc-profiles[data-profile-dialog='sync-profiles'] .oc-profile-split {
+        grid-template-columns: minmax(135px, 24%) minmax(0, 1fr);
+    }
+
+    .oc-profiles .oc-profiles-side,
+    .oc-profiles .oc-profile-form {
+        padding: 12px;
+    }
+
+    .oc-profiles .oc-profile-item {
+        min-height: 39px;
+        padding-inline: 8px;
+    }
+
+    .oc-profiles .oc-dialog-actions,
+    .oc-profiles[data-profile-dialog='sync-profiles'] .oc-dialog-actions {
+        flex-wrap: wrap;
+        gap: 6px 10px;
+        min-height: 62px;
+        padding: 8px 12px;
+    }
+
+    .oc-profiles .oc-button,
+    .oc-profiles .oc-profile-new:disabled,
+    .oc-profiles .oc-profile-delete:disabled,
+    .oc-profiles .oc-dialog-actions .oc-button:not(:disabled),
+    .oc-profiles .oc-dialog-actions .oc-primary:disabled {
+        min-width: 0;
+        min-height: 36px;
+        padding: 4px 10px;
+    }
+}
+
+@media (max-width: 600px) {
+    .oc-profiles .oc-profile-split,
+    .oc-profiles[data-profile-dialog='sync-profiles'] .oc-profile-split {
+        display: flex;
+        flex-direction: column;
+    }
+
+    .oc-profiles .oc-profiles-side {
+        flex: none;
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        gap: 8px;
+        align-items: center;
+        border-right: 0;
+        border-bottom: 1px solid #c5d1df;
+    }
+
+    .oc-profiles .oc-profile-list {
+        display: flex;
+        overflow-x: auto;
+        max-height: 76px;
+    }
+
+    .oc-profiles .oc-profile-item {
+        flex: none;
+        width: auto;
+        border: 0;
+        white-space: nowrap;
+    }
+
+    .oc-profiles .oc-profile-form {
+        flex: 1;
+    }
+
+    .oc-profiles .oc-region > .oc-two-columns,
+    .oc-profiles .oc-region > .oc-three-columns {
+        grid-template-columns: minmax(0, 1fr);
+        padding-inline: 0;
+    }
+
+    .oc-profiles .oc-timing-list {
+        padding-inline: 0;
+    }
+
+    .oc-profiles .oc-timing-list .oc-field {
+        grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+    }
+
+    .oc-profiles .oc-oscillators {
+        min-width: 470px;
+    }
+
+    .oc-profiles .oc-profile-note {
+        order: 4;
+        flex: 1 0 100%;
+        max-width: 100%;
+    }
+
+    .oc-profiles .oc-profile-delete {
+        margin-right: auto;
+    }
+}

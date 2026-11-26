@@ -2,7 +2,7 @@ import {assignedChannels, cameraSlots, channelDraft, includeProfileChannels, spl
 import {button, element, field, region, select} from './controls.js';
 import {addSaveActions, createDialog} from './dialog.js';
 
-function deviceRow(device, group, selectedId, detail, onChange) {
+function deviceRow(device, group, selectedId, name, detail, onChange) {
     const row = element('label', 'oc-device-row');
     const radio = document.createElement('input');
     radio.type = 'radio';
@@ -12,7 +12,7 @@ function deviceRow(device, group, selectedId, detail, onChange) {
     radio.addEventListener('change', onChange);
 
     const text = element('span', 'oc-row-description');
-    text.append(element('strong', '', device.name), element('small', '', detail));
+    text.append(element('strong', '', name), element('small', '', detail));
     row.append(radio, text);
     return row;
 }
@@ -27,8 +27,8 @@ function registeredProfile(draft, deviceId) {
 
 function addDeviceSelection(parent, draft, catalog, showProfile) {
     const columns = element('div', 'oc-two-columns oc-device-columns');
-    const availablePanel = region('Unregistered devices');
-    const registeredPanel = region('Registered devices');
+    const availablePanel = region('Unregistered Devices');
+    const registeredPanel = region('Registered Devices');
     const availableList = element('div', 'oc-device-list');
     const registeredList = element('div', 'oc-device-list');
     const newProfile = select(catalog.profiles, catalog.profiles[0].id, 'Registration profile');
@@ -52,6 +52,7 @@ function addDeviceSelection(parent, draft, catalog, showProfile) {
                 'available-device',
                 availableId,
                 device.port,
+                device.name,
                 function selectAvailable() {
                     availableId = device.id;
                 }
@@ -72,6 +73,7 @@ function addDeviceSelection(parent, draft, catalog, showProfile) {
                 device,
                 'selected-device',
                 draft.deviceId,
+                device.name,
                 device.port,
                 function selectRegistered() {
                     const registration = registeredProfile(draft, device.id);
@@ -195,12 +197,12 @@ export async function showSynchronizer(snapshot, save, trigger) {
         }
     }
 
-    dialog.body.append(element('p', 'oc-context-note', 'Sample device inventory'));
+    dialog.host.querySelector('.oc-dialog-title').append(element('small', 'oc-sample-tag', 'Sample inventory'));
     addDeviceSelection(dialog.body, draft, catalog, showProfile);
 
     const laserPanel = element('div', 'oc-laser-row');
     const laser = select(catalog.laserProfiles, draft.laserProfileId, 'Laser profile');
-    laserPanel.append(field('Laser profile', laser), element('small', '', 'Pulse widths from profile'));
+    laserPanel.append(field('Laser profile', laser), element('small', '', 'TTL widths applied from profile'));
     dialog.body.append(laserPanel, outputs, inputs);
     showProfile(draft.profileId);
 
@@ -225,7 +227,14 @@ export async function showSynchronizer(snapshot, save, trigger) {
 export async function showCameras(snapshot, save, trigger) {
     const dialog = await createDialog('Assign Cameras', 'cameras', trigger);
     const catalog = snapshot.opensync;
-    const title = element('p', 'oc-inventory-count', `${catalog.cameraDevices.length} sample cameras`);
+    dialog.host.querySelector('.oc-dialog-title').append(element('small', 'oc-sample-tag', 'Sample inventory'));
+    const inventory = element('div', 'oc-inventory-toolbar');
+    const title = element('p', 'oc-inventory-count', `${catalog.cameraDevices.length} devices detected`);
+    const refresh = element('button', 'oc-button', 'Refresh');
+    refresh.type = 'button';
+    refresh.disabled = true;
+    refresh.title = 'Hardware discovery is unavailable for this sample inventory';
+    inventory.append(title, refresh);
     const scroller = element('div', 'oc-camera-scroll');
     const table = element('table', 'oc-cameras-table');
     const heading = table.createTHead().insertRow();
@@ -263,7 +272,7 @@ export async function showCameras(snapshot, save, trigger) {
     }
 
     scroller.append(table);
-    dialog.body.append(title, scroller);
+    dialog.body.append(inventory, scroller);
     addSaveActions(
         dialog,
         'Save Assignments',

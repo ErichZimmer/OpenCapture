@@ -30,16 +30,23 @@ async function verifyInterframeControl(page) {
     for (const [label, disabled] of [
         ['Single exposure', true],
         ['Autocorrelation (single exposure, double pulse)', false],
-        ['Double exposure (A/B)', false]
+        ['Double Pulse', false]
     ]) {
         await mode.selectOption({label});
         assert.equal(await page.locator('#spacing-label').innerText(), 'Interframe time (µs)');
         assert.equal(await interframe.isDisabled(), disabled);
         assert.equal(await interframe.inputValue(), '75');
+        assert.equal(await page.locator('#samples-label').innerText(), label === 'Double Pulse' ? 'Pair count' : 'Samples');
     }
 
-    await page.getByRole('button', {name: 'Reset'}).click();
-    assert.equal(await interframe.inputValue(), '60');
+    await page.getByRole('button', {name: 'Send', exact: true}).click();
+    assert.equal(await interframe.inputValue(), '75');
+    assert.equal(await page.locator('#workspace-status').innerText(), 'Sample settings applied');
+    await page.getByRole('button', {name: 'Start Capture'}).click();
+    const result = page.locator('html-import.oc-result');
+    assert.equal(await result.locator('dd').last().innerText(), '200');
+    await result.getByRole('button', {name: 'Close'}).last().click();
+    await result.waitFor({state: 'detached'});
 }
 
 async function verifyWorkspace(t) {
@@ -107,7 +114,25 @@ async function verifyWorkspace(t) {
         }
     );
     await screenshot(page, 'workspace');
+    await page.getByRole('button', {name: 'notes.md'}).click();
+    const projectEditor = page.locator('html-import.oc-project');
+    await projectEditor.getByLabel('Project notes').waitFor();
+    assert.equal(await projectEditor.getByRole('tab', {name: 'Notes'}).getAttribute('aria-selected'), 'true');
+    await projectEditor.getByRole('tab', {name: 'Properties'}).click();
+    await screenshot(page, 'project-settings');
+    await projectEditor.getByRole('button', {name: 'Cancel'}).click();
+
+    await openMenuCommand(page, 'Projects', 'Load Project…');
+    const chooser = page.locator('html-import.oc-library');
+    await chooser.getByRole('radio', {name: 'Jet experiment'}).waitFor();
+    await screenshot(page, 'load-project');
+    await chooser.getByRole('button', {name: 'Up one folder'}).click();
+    assert.ok(await chooser.getByRole('button', {name: 'Select Folder'}).isDisabled());
+    await chooser.getByRole('button', {name: 'Back'}).click();
+    assert.ok(await chooser.getByRole('radio', {name: 'Jet experiment'}).isChecked());
+    await chooser.getByRole('button', {name: 'Cancel'}).click();
     await verifyInterframeControl(page);
+    await page.reload();
     await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
     const assignment = page.locator('html-import.oc-sync');
     const laser = assignment.getByLabel('Laser profile', {exact: true});
@@ -274,14 +299,12 @@ async function verifyWorkspace(t) {
 
     await openMenuCommand(page, 'Projects', 'Project Settings…');
     assert.equal(await editor.getByLabel('Project name').inputValue(), 'Browser fixture');
-    await screenshot(page, 'project-settings');
     await editor.getByRole('tab', {name: 'Notes'}).click();
     assert.equal(await editor.getByLabel('Project notes').inputValue(), 'Notes from the sample workspace');
     await editor.getByRole('button', {name: 'Cancel'}).click();
     await openMenuCommand(page, 'Projects', 'Load Project…');
     const list = page.locator('html-import.oc-library');
     await list.getByText('Jet experiment', {exact: true}).waitFor();
-    await screenshot(page, 'load-project');
     await list.getByText('Jet experiment', {exact: true}).click();
     await list.getByRole('button', {name: 'Select Folder'}).click();
     await list.waitFor({state: 'detached'});
@@ -297,10 +320,13 @@ async function verifyWorkspace(t) {
         const profiles = page.locator('html-import.oc-profiles');
         assert.equal(await profiles.getByLabel('Profile name').inputValue(), profile);
         await screenshot(page, filename);
+        for (const action of ['New Profile', 'Delete Profile...', 'Save Changes']) {
+            assert.ok(await profiles.getByRole('button', {name: action}).isDisabled());
+        }
         await profiles.getByRole(
             'button',
             {
-                name: 'Close',
+                name: 'Cancel',
                 exact: true
             }
         ).last().click();

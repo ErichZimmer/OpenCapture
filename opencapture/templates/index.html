@@ -9,7 +9,7 @@
     <div class="ws-menu-list" id="menu-{{ label | lower }}" role="menu" aria-label="{{ label }}" hidden>
         {% for key, title, hint in items %}
         <button type="button" role="{{ 'menuitemcheckbox' if key == 'frame-label' else 'menuitem' }}"
-                {% if key == 'frame-label' %}aria-checked="true"{% endif %}
+                {% if key == 'frame-label' %}aria-checked="false"{% endif %}
                 {% if hint %}aria-disabled="true"{% else %}data-command="{{ key }}"{% endif %}>
             <span>{{ title }}</span>
             {% if hint %}<small>{{ hint }}</small>{% endif %}
@@ -36,6 +36,7 @@
     <link rel="icon" href="{{ url_for('static', filename='mark.svg') }}" type="image/svg+xml">
     <link rel="stylesheet" href="{{ url_for('static', filename='workspace.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='dialogs.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='profiles.css') }}">
     {% include 'arcane-imports.html' %}
     <script type="module" src="{{ url_for('static', filename='src/app.js') }}"></script>
 </head>
@@ -51,6 +52,10 @@
             <symbol id="icon-sync" viewBox="0 0 24 24"><rect x="9" y="2.5" width="6" height="5" rx=".7"/><path d="M12 8v4.5M4.5 16v-3.5h15V16"/><rect x="1.5" y="16" width="6" height="5" rx=".7"/><rect x="16.5" y="16" width="6" height="5" rx=".7"/></symbol>
             <symbol id="icon-frame" viewBox="0 0 24 24"><path d="M9 3H3v6M15 3h6v6M21 15v6h-6M9 21H3v-6"/><circle cx="12" cy="12" r="2"/></symbol>
             <symbol id="icon-panel" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="M9 4v16"/></symbol>
+            <symbol id="icon-home" viewBox="0 0 24 24"><path d="m2 11 10-9 10 9M5 10v12h5v-8h4v8h5V10"/></symbol>
+            <symbol id="icon-monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="15" rx="1"/><path d="M12 18v4m-5 0h10"/></symbol>
+            <symbol id="icon-up" viewBox="0 0 24 24"><path d="M12 21V3m-7 7 7-7 7 7"/></symbol>
+            <symbol id="icon-back" viewBox="0 0 24 24"><path d="M21 12H3m7-7-7 7 7 7"/></symbol>
         </defs>
     </svg>
     <div id="workspace">
@@ -102,12 +107,12 @@
             </section>
             <form class="ws-capture" id="sample-capture">
                 <section class="ws-card ws-camera-fields" aria-labelledby="camera-heading">
-                    <div class="ws-card-title"><h2 id="camera-heading">Camera</h2><span>Sample settings</span></div>
+                    <div class="ws-card-title"><h2 id="camera-heading">Camera</h2></div>
                     <div class="ws-camera-grid">
                         {{ number_field('exposure', 'Exposure (µs)', 300, 1, 1000000) }}
                         {{ number_field('spacing', 'Interframe time (µs)', 60, 1, 1000000) }}
                         {{ number_field('energy', 'Pulse energy (%)', 25, 0, 100) }}
-                        {{ number_field('samples', 'Samples', 100, 1, 1000000) }}
+                        {{ number_field('samples', 'Pair count', 100, 1, 1000000) }}
                     </div>
                 </section>
                 <div class="ws-trigger-grid">
@@ -125,13 +130,14 @@
                 </div>
                 <div class="ws-card ws-mode-row">
                     <label class="ws-inline-field">Warm-up triggers <input name="warm-up" type="number" min="0" step="1" placeholder="—"></label>
-                    <label class="ws-inline-field ws-mode-field">Acquisition mode
-                        <select name="mode">
+                    <label class="ws-inline-field ws-mode-field">Acquisition Mode
+                        <select name="mode" aria-describedby="mode-description">
                             <option value="single_exposure">Single exposure</option>
-                            <option value="double_exposure_ab" selected>Double exposure (A/B)</option>
+                            <option value="double_exposure_ab" selected>Double Pulse</option>
                             <option value="autocorrelation">Autocorrelation (single exposure, double pulse)</option>
                         </select>
                     </label>
+                    <span class="ws-visually-hidden" id="mode-description">Double Pulse uses two separate exposures, A and B, per pair. Autocorrelation records both pulses in one exposure.</span>
                 </div>
                 <footer class="ws-capture-footer">
                     <div class="ws-output-options" title="File writing and live streaming require hardware acquisition.">
@@ -139,8 +145,8 @@
                         <label><input type="checkbox" disabled> Send live</label>
                     </div>
                     <div class="ws-capture-actions">
-                        <button class="ws-secondary" type="reset">Reset</button>
-                        <button class="ws-primary" type="submit" id="sample-result-button">Preview capture</button>
+                        <button class="ws-secondary" type="button" data-command="send-settings" title="Apply these settings to the sample preview">Send</button>
+                        <button class="ws-primary" type="submit" id="sample-result-button">Start Capture</button>
                     </div>
                 </footer>
             </form>

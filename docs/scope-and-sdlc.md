@@ -49,7 +49,7 @@ The experiment YAML is the source of truth. It describes the cameras, capture mo
 | `double_exposure_ab` | Two distinct images, exposure A followed by exposure B | 2N |
 | `autocorrelation` | One exposure containing two illumination pulses and one image | N |
 
-Use **Single exposure**, **Double exposure (A/B)**, and **Autocorrelation (single exposure, double pulse)** in the UI. The camera control is labeled **Interframe time (µs)** in all three modes. An autocorrelation image contains both illuminated particle positions in one frame. Record the programmed inter-pulse time in the effective sequence metadata and expose it to downstream analysis. For A/B, record the programmed A-to-B timing. Identify these metadata values as programmed and include their units. Measured timing can be reported separately when available.
+The UI labels the A/B selection **Double Pulse**, as shown in the workspace reference. This selects `double_exposure_ab` and uses **Pair count**. The other modes are **Single exposure** and **Autocorrelation (single exposure, double pulse)**. The camera control is labeled **Interframe time (µs)** in all three modes. An autocorrelation image contains both illuminated particle positions in one frame. Record the programmed inter-pulse time in the effective sequence metadata and expose it to downstream analysis. For A/B, record the programmed A-to-B timing. Identify these metadata values as programmed and include their units. Measured timing can be reported separately when available.
 
 The first schema should cover these fields. The names below are proposed contracts for the harness to align with the existing project, if there is one.
 

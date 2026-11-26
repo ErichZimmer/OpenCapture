@@ -13,12 +13,12 @@
     },
     {
       "id": "sync-port-3",
-      "name": "Sample synchronizer",
+      "name": "Unknown device",
       "port": "COM3"
     },
     {
       "id": "sync-port-8",
-      "name": "Sample synchronizer",
+      "name": "Unknown device",
       "port": "COM8"
     }
   ],

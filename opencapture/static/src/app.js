@@ -92,14 +92,15 @@ async function openDialog(name, trigger, summary) {
             displayProject(saved);
         }
 
-        if (name === 'settings') {
+        if (name === 'settings' || name === 'notes') {
             await showProjectEditor(
                 current.project,
                 library.root,
                 async function saveSettings(settings) {
                     await save('settings', settings);
                 },
-                trigger
+                trigger,
+                name === 'notes'
             );
         } else if (name === 'cameras') {
             await showCameras(current, save, trigger);

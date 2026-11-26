@@ -1,26 +1,48 @@
 import {button, element, field, input, region} from './controls.js';
 import {createDialog} from './dialog.js';
 
-function detail(label, value) {
-    const control = input(value ?? '—');
+function profileName(label, value) {
+    const control = input(value);
     control.readOnly = true;
     return field(label, control);
 }
 
-function details(title, fields, profile, className = 'oc-two-columns') {
-    const section = region(title);
+function numericControl(value, placeholder = '—') {
+    const control = input(value ?? '', 'number');
+    control.readOnly = true;
+    control.placeholder = placeholder;
+    return control;
+}
+
+function adapterField(adapter) {
+    const control = document.createElement('select');
+    control.add(new Option(adapter, adapter));
+    control.disabled = true;
+    const group = field('Adapters', control);
+    group.classList.add('oc-profile-adapter');
+    return group;
+}
+
+function numericFields(fields, profile, className) {
     const group = element('div', className);
-    for (const [key, label] of fields) {
-        group.append(detail(label, profile[key]));
+    for (const [key, label, placeholder] of fields) {
+        const control = numericControl(profile[key], placeholder);
+        group.append(field(label, control));
     }
-    section.append(group);
-    return section;
+
+    return group;
+}
+
+function section(title, fields, profile, className = 'oc-two-columns') {
+    const block = region(title);
+    block.append(numericFields(fields, profile, className));
+    return block;
 }
 
 function cameraDetails(profile) {
     return [
-        detail('Adapter', profile.adapter),
-        details(
+        adapterField(profile.adapter),
+        section(
             'Measured timing',
             [
                 ['triggerDelayUs', 'Trigger-to-exposure delay (µs)'],
@@ -32,7 +54,7 @@ function cameraDetails(profile) {
             profile,
             'oc-timing-list'
         ),
-        details(
+        section(
             'Camera limits',
             [
                 ['minExposureUs', 'Minimum exposure (µs)'],
@@ -46,40 +68,67 @@ function cameraDetails(profile) {
 }
 
 function oscillatorTable(oscillators) {
+    const scroller = element('div', 'oc-profile-table-scroll');
     const table = element('table', 'oc-oscillators');
+    table.setAttribute('aria-label', 'Oscillator timing');
     const header = table.createTHead().insertRow();
-    header.append(element('th', '', 'Timing (µs)'));
+    header.insertCell();
     for (const [index] of oscillators.entries()) {
-        header.append(element('th', '', `Oscillator ${index + 1}`));
+        const heading = element('th', '', `Oscillator ${index + 1}`);
+        heading.scope = 'col';
+        header.append(heading);
     }
 
     const rows = table.createTBody();
     const fields = [
-        ['flashlampWidthUs', 'Flashlamp TTL pulse width'],
-        ['qSwitchWidthUs', 'Q-switch TTL pulse width'],
-        ['fullPowerDelayUs', 'Lamp-to-Q-switch delay at full output'],
-        ['lowPowerDelayUs', 'Lamp-to-Q-switch delay at low output']
+        ['flashlampWidthUs', 'Flashlamp TTL pulse width (µs)'],
+        ['qSwitchWidthUs', 'Q-switch TTL pulse width (µs)'],
+        ['fullPowerDelayUs', 'Lamp-to-Q-switch delay at full output (µs)'],
+        ['lowPowerDelayUs', 'Lamp-to-Q-switch delay at low output (µs)']
     ];
     for (const [key, label] of fields) {
         const row = rows.insertRow();
-        row.append(element('th', '', label));
-        for (const oscillator of oscillators) {
-            row.insertCell().textContent = oscillator[key] ?? '—';
+        const heading = element('th', '', label);
+        heading.scope = 'row';
+        row.append(heading);
+        for (const [index, oscillator] of oscillators.entries()) {
+            const control = numericControl(oscillator[key]);
+            control.setAttribute('aria-label', `Oscillator ${index + 1}, ${label}`);
+            row.insertCell().append(control);
         }
     }
-    return table;
+
+    scroller.append(table);
+    return scroller;
+}
+
+function laserType(kind) {
+    const group = element('div', 'oc-profile-laser-type');
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', 'Laser type');
+    for (const [value, label] of [['flashlamp', 'Flashlamp'], ['diode', 'Diode']]) {
+        const radio = input(value, 'radio');
+        radio.name = 'profile-laser-type';
+        radio.checked = kind === value;
+        radio.disabled = true;
+
+        const choice = element('label');
+        choice.append(radio, element('span', '', label));
+        group.append(choice);
+    }
+
+    return group;
 }
 
 function laserDetails(profile) {
     const isFlashlamp = profile.kind === 'flashlamp';
-    const kind = isFlashlamp ? 'Flashlamp' : 'Diode';
     const sections = [
-        detail('Laser type', kind),
-        details(
+        laserType(profile.kind),
+        section(
             'Pulse separation',
             [
                 ['minSeparationUs', 'Minimum separation (µs)'],
-                ['maxSeparationUs', 'Maximum separation (µs)']
+                ['maxSeparationUs', 'Maximum separation (µs)', isFlashlamp ? 'Automatic' : '—']
             ],
             profile
         )
@@ -89,7 +138,7 @@ function laserDetails(profile) {
         sections.push(oscillatorTable(profile.oscillators));
     } else {
         sections.push(
-            details(
+            section(
                 'Pulse duration',
                 [
                     ['minDurationUs', 'Minimum duration (µs)'],
@@ -104,7 +153,7 @@ function laserDetails(profile) {
         ? ['fundamentalFrequencyHz', 'Fundamental frequency (Hz)']
         : ['maxFrequencyHz', 'Maximum frequency (Hz)'];
     sections.push(
-        details(
+        section(
             'Repetition frequency',
             [
                 ['minFrequencyHz', 'Minimum frequency (Hz)'],
@@ -113,22 +162,31 @@ function laserDetails(profile) {
             profile
         )
     );
+
     return sections;
 }
 
 function syncDetails(profile) {
     return [
-        detail('Adapter', profile.adapter),
-        detail('Output channels', profile.outputChannels),
-        details(
-            'Input channels',
+        adapterField(profile.adapter),
+        field('Output channels', numericControl(profile.outputChannels)),
+        numericFields(
             [
                 ['triggerChannels', 'Trigger channels'],
                 ['gateChannels', 'Gate channels']
             ],
-            profile
+            profile,
+            'oc-two-columns'
         )
     ];
+}
+
+function unavailableAction(label, className) {
+    const control = element('button', `oc-button ${className}`, label);
+    control.type = 'button';
+    control.disabled = true;
+    control.title = 'Sample profiles are read-only.';
+    return control;
 }
 
 export async function showProfiles(kind, snapshot, trigger) {
@@ -136,7 +194,7 @@ export async function showProfiles(kind, snapshot, trigger) {
     let title = 'Laser Profiles';
     let records = catalog.laserProfiles;
     let showDetails = laserDetails;
-    let initial = snapshot.project.synchronizer.laserProfileId;
+    let initial;
     if (kind === 'camera-profiles') {
         title = 'Camera Profiles';
         records = catalog.cameraProfiles;
@@ -157,9 +215,11 @@ export async function showProfiles(kind, snapshot, trigger) {
     }
 
     const dialog = await createDialog(title, 'profiles', trigger);
+    dialog.host.dataset.profileDialog = kind;
     const split = element('div', 'oc-profile-split');
     const side = element('aside', 'oc-profiles-side');
     const items = element('div', 'oc-profile-list');
+    items.setAttribute('role', 'group');
     items.setAttribute('aria-label', 'Available profiles');
     const form = element('section', 'oc-profile-form');
 
@@ -167,7 +227,10 @@ export async function showProfiles(kind, snapshot, trigger) {
         for (const item of items.children) {
             item.setAttribute('aria-pressed', String(item.dataset.profile === profile.id));
         }
-        form.replaceChildren(detail('Profile name', profile.name), ...showDetails(profile));
+
+        const nameLabel = kind === 'camera-profiles' ? 'Profile Name' : 'Profile name';
+        form.dataset.kind = profile.kind ?? kind;
+        form.replaceChildren(profileName(nameLabel, profile.name), ...showDetails(profile));
     }
 
     for (const record of records) {
@@ -193,10 +256,16 @@ export async function showProfiles(kind, snapshot, trigger) {
         form.append(element('p', 'oc-empty', 'No sample profiles are defined.'));
     }
 
-    side.append(element('h3', '', 'Available profiles'), items);
+    side.append(unavailableAction('New Profile', 'oc-profile-new'), items);
     split.append(side, form);
     dialog.body.append(split);
-    dialog.footer.append(element('small', 'oc-profile-note', 'Read-only sample definitions · opensync.json'));
-    dialog.footer.append(button('Close', dialog.close, 'oc-button oc-primary'));
-    await dialog.show(items.querySelector('[aria-pressed="true"]'));
+
+    const cancel = button('Cancel', dialog.close);
+    dialog.footer.append(
+        unavailableAction('Delete Profile...', 'oc-profile-delete'),
+        element('small', 'oc-profile-note', 'Sample profiles are read-only.'),
+        cancel,
+        unavailableAction('Save Changes', 'oc-primary')
+    );
+    await dialog.show(items.querySelector('[aria-pressed="true"]') ?? cancel);
 }

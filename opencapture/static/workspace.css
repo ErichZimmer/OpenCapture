@@ -444,6 +444,22 @@ input[type='checkbox'] {
     overflow-wrap: anywhere;
 }
 
+.ws-device[data-device-key='synchronizer'] {
+    align-items: center;
+}
+
+.ws-device[data-device-key='synchronizer'] .ws-device-copy {
+    display: flex;
+    flex: 1;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+}
+
+.ws-device[data-device-key='synchronizer'] .ws-device-model {
+    color: #287447;
+}
+
 .ws-assigned {
     color: #287447;
 }
