@@ -65,6 +65,6 @@ class AdapterRegistry:
         source = read_regular_file(path)
         adapter_module(identifier, path, source)
         with self.state.lock:
-            manifest = self.state.manifest()
+            manifest = self.state.manifest_for_update()
             self.state.replace(manifest, manifest["adapters"], identifier, f"adapters/{identifier}.py", source)
             return manifest["adapters"][identifier]

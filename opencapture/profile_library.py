@@ -40,7 +40,7 @@ class ProfileLibrary:
         if type(body["revision"]) is not int or body["revision"] < 1:
             raise ProjectError("A valid profile library revision is required.")
         with self.lock:
-            manifest = self.state.manifest()
+            manifest = self.state.manifest_for_update()
             library = self._records(manifest)
             records = library[category]
             previous = next((item for item in records if item["id"] == identifier), None)

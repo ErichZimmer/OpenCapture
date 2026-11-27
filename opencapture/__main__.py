@@ -36,7 +36,7 @@ def main():
     user_state = None
     registry = None
     try:
-        if not args.demo or args.calibration_hardware or args.install_adapter or args.verify_state:
+        if args.calibration_hardware or args.install_adapter or args.verify_state:
             user_state = UserState(Path.home() / ".opencapture", legacy_profiles=os.environ.get("OPENCAPTURE_PROFILE_ROOT"),
                                    initialize=not args.verify_state)
             registry = AdapterRegistry(user_state)

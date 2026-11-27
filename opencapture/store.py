@@ -86,15 +86,15 @@ def encode_record(value, name, *, limit=MAX_RECORD_BYTES):
     return encoded
 
 
-def write_record(path, value, *, limit=MAX_RECORD_BYTES):
-    write_bytes(path, encode_record(value, path.name, limit=limit))
+def write_record(path, value, *, limit=MAX_RECORD_BYTES, staging_dir=None):
+    write_bytes(path, encode_record(value, path.name, limit=limit), staging_dir=staging_dir)
 
 
-def write_bytes(path, encoded):
+def write_bytes(path, encoded, *, staging_dir=None):
     staged = None
     try:
         with tempfile.NamedTemporaryFile(
-            "wb", dir=path.parent, prefix=".write-", delete=False
+            "wb", dir=staging_dir or path.parent, prefix=".write-", delete=False
         ) as target:
             staged = Path(target.name)
             target.write(encoded)
@@ -111,7 +111,6 @@ class ProjectStore:
     def __init__(self, root, library, inventory=None, *, demo=False, state_root=None):
         self.state_root = state_root
         self.root = outside_state(root, state_root)
-        self.previous_root = state_root / "projects" if state_root is not None and self.root == default_project_root(state_root) else None
         self.root.mkdir(parents=True, exist_ok=True)
         self.lock = project_lock(self.root)
         self.library = library
@@ -153,10 +152,12 @@ class ProjectStore:
             for key, path in locations.items()
         ):
             raise ProjectError("Invalid saved project locations.", 409)
-        if self.previous_root is not None:
+        if self.state_root is not None:
+            previous_root = self.state_root / "projects"
+            relocated_root = default_project_root(self.state_root)
             for key, value in locations.items():
-                if (path := Path(value)).is_relative_to(self.previous_root):
-                    locations[key] = str(self.root / path.relative_to(self.previous_root))
+                if (path := Path(value)).is_relative_to(previous_root):
+                    locations[key] = str(relocated_root / path.relative_to(previous_root))
         return locations
 
     @contextmanager

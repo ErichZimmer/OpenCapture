@@ -57,8 +57,12 @@ def create_app(project_root=None, *, profile_root=None, demo=False, inventory=No
         TRUSTED_HOSTS=["localhost", "127.0.0.1", "[::1]"],
     )
     home_state = user_state.root if user_state is not None else (Path.home() / ".opencapture").resolve()
-    root = outside_state(project_root or os.environ.get("OPENCAPTURE_PROJECT_ROOT") or default_project_root(home_state),
-                         home_state)
+    default_root = home_state.parent / "OpenCapture Demo" if demo else default_project_root(home_state)
+    root = outside_state(project_root or os.environ.get("OPENCAPTURE_PROJECT_ROOT") or default_root, home_state)
+    capture_lock = capture_lock or os.environ.get("OPENCAPTURE_HOST_LOCK") or Path(tempfile.gettempdir()) / "opencapture-acquisition.lock"
+    capture_lock = Path(capture_lock).expanduser().resolve()
+    if capture_lock.is_relative_to(home_state):
+        raise ProjectError("Choose a capture-host lock path outside the OpenCapture app-data folder.", 403)
     profile_root = profile_root or os.environ.get("OPENCAPTURE_PROFILE_ROOT")
     if demo and not profile_root:
         profile_root = Path(root) / ".profiles"
@@ -69,8 +73,11 @@ def create_app(project_root=None, *, profile_root=None, demo=False, inventory=No
         user_state = UserState(home_state, legacy_profiles=profile_root)
     if user_state is not None and not demo:
         user_state.verify()
+    if home_profiles and profile_root is not None and profile_root != home_state / "profiles":
+        previous = user_state.manifest().get("legacyProfileSource")
+        if profile_root.relative_to(home_state).as_posix() != previous:
+            raise ProjectError("Choose a separate profile library outside the OpenCapture app-data folder.", 409)
     profiles = ProfileLibrary(state=user_state) if home_profiles else ProfileLibrary(profile_root)
-    capture_lock = capture_lock or os.environ.get("OPENCAPTURE_HOST_LOCK") or Path(tempfile.gettempdir()) / "opencapture-acquisition.lock"
     if inventory is None:
         inventory = DeviceInventory(capture_lock, AdapterRegistry(user_state) if user_state is not None else None)
     projects = ProjectStore(root, profiles, inventory, demo=demo, state_root=home_state)

@@ -70,6 +70,14 @@ def checked_manifest(path, profile_prefix):
             if not isinstance(file, str) or not re.fullmatch(pattern, file) or file not in files or file in paths:
                 raise ProjectError("Invalid or duplicate file entry in the OpenCapture state manifest.", 409)
             paths.add(file)
+    if "pending" in value:
+        pending = value["pending"]
+        if (not isinstance(pending, dict) or not isinstance(pending.get("file"), str)
+                or not re.fullmatch(rf"(?:{re.escape(profile_prefix)}[a-z0-9][a-z0-9_-]{{0,109}}\.json"
+                                    r"|adapters/[a-z0-9][a-z0-9_-]{0,109}\.py)", pending["file"])
+                or pending["file"] in files or pending["file"] == path.name
+                or not isinstance(pending.get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", pending["sha256"])):
+            raise ProjectError("Invalid pending OpenCapture file update.", 409)
     return value
 
 
@@ -94,13 +102,15 @@ def file_digest(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
-def tree_files(root, manifest_name):
+def tree_files(root, manifest_name, *, skip_directory=None):
     def walk_error(error):
         raise error
 
     result = set()
     for folder, children, files in os.walk(root, onerror=walk_error, followlinks=False):
         directory = Path(folder)
+        if directory == root and skip_directory in children:
+            children.remove(skip_directory)
         for name in children:
             child = contained_path(directory, name)
             metadata = child.lstat()
@@ -122,6 +132,7 @@ class UserState:
         self.root = Path(root).expanduser().resolve()
         self.profile_prefix = "" if profiles_only else "profiles/"
         self.manifest_name = PROFILES_MANIFEST if profiles_only else MANIFEST
+        self.staging_dir = None if profiles_only else self.root.parent
         # Serialization lives outside the hashed tree. The manifest can be replaced atomically.
         lock_key = hashlib.sha256(os.fsencode(os.path.normcase(str(self.root / self.manifest_name)))).hexdigest()
         self.lock = storage_lock(Path(tempfile.gettempdir()) / f"opencapture-state-{lock_key}.lock")
@@ -129,9 +140,9 @@ class UserState:
             self.root.mkdir(parents=True, exist_ok=True)
             with self.lock:
                 if not self._manifest_path().exists():
-                    if not profiles_only:
-                        self._relocate_projects()
                     self._initialize(profiles_only, legacy_profiles)
+                else:
+                    self.finish_pending(self.manifest())
 
     def _manifest_path(self):
         return contained_path(self.root, self.manifest_name)
@@ -139,12 +150,20 @@ class UserState:
     def manifest(self):
         return checked_manifest(self._manifest_path(), self.profile_prefix)
 
+    def manifest_for_update(self):
+        manifest = self.manifest()
+        self.finish_pending(manifest)
+        return manifest
+
     def read(self, manifest, file):
         return verify_bytes(self.root, file, manifest["files"][file])
 
     def verify(self):
         with self.lock:
-            expected = self.manifest()["files"]
+            manifest = self.manifest()
+            if "pending" in manifest:
+                raise ProjectError("An interrupted update needs recovery. Start OpenCapture and verify again.", 409)
+            expected = manifest["files"]
             actual = tree_files(self.root, self.manifest_name)
             if missing := expected.keys() - actual:
                 raise ProjectError(f"Missing OpenCapture file: {min(missing)}.", 409)
@@ -161,7 +180,7 @@ class UserState:
             del manifest["files"][file]
         for file in sorted(added):
             manifest["files"][file] = file_digest(state_path(self.root, file))
-        write_record(self._manifest_path(), manifest, limit=MAX_MANIFEST_BYTES)
+        write_record(self._manifest_path(), manifest, limit=MAX_MANIFEST_BYTES, staging_dir=self.staging_dir)
 
     def profile_file(self, kind, record):
         identifier = re.sub(r"[^a-z0-9_-]+", "-", record["id"].lower())[:24]
@@ -170,6 +189,10 @@ class UserState:
 
     def _relocate_projects(self):
         previous = contained_path(self.root, "projects")
+        other_files = tree_files(self.root, self.manifest_name, skip_directory=previous.name)
+        other = next((self.root / file for file in sorted(other_files) if Path(file).name == "project.json"), None)
+        if other is not None:
+            raise ProjectError(f"Move the project at {other.parent} outside the OpenCapture app-data folder before upgrading.", 409)
         if not previous.exists():
             return
         destination = default_project_root(self.root)
@@ -181,21 +204,32 @@ class UserState:
     def _initialize(self, profiles_only, legacy_profiles):
         starter = checked_manifest(contained_path(STARTER, MANIFEST), "profiles/")
         profiles = self.root if profiles_only else contained_path(self.root, "profiles")
-        profiles.mkdir(exist_ok=True)
-        if not profiles_only:
-            contained_path(self.root, "adapters").mkdir(exist_ok=True)
-
         legacy = contained_path(profiles, "catalog.json")
+        profile_source = None
         if legacy_profiles is not None:
             candidate = Path(legacy_profiles).expanduser().resolve()
             if candidate.is_relative_to(self.root):
+                profile_source = candidate.relative_to(self.root).as_posix()
                 previous = contained_path(candidate, "catalog.json")
                 if previous.exists():
                     legacy = previous
+                elif not (old_projects := self.root / "projects").exists() and candidate.is_relative_to(old_projects):
+                    moved = default_project_root(self.root) / candidate.relative_to(old_projects)
+                    previous = contained_path(moved, "catalog.json")
+                    if previous.exists():
+                        legacy = previous
+        has_catalog = legacy.exists()
+        catalog = decode_record(read_regular_file(legacy), legacy.name) if has_catalog else None
+        if not profiles_only:
+            self._relocate_projects()
+            contained_path(self.root, "adapters").mkdir(exist_ok=True)
+        profiles.mkdir(exist_ok=True)
         manifest = {"schemaVersion": 1, "algorithm": "sha256", "profileRevision": 1,
                     "profiles": {}, "adapters": {}, "files": {}}
-        if legacy.exists():
-            self._migrate_profiles(decode_record(read_regular_file(legacy), legacy.name), manifest)
+        if profile_source not in (None, "profiles"):
+            manifest["legacyProfileSource"] = profile_source
+        if has_catalog:
+            self._migrate_profiles(catalog, manifest)
         else:
             for kind, entries in starter["profiles"].items():
                 manifest["profiles"][kind] = {
@@ -207,7 +241,7 @@ class UserState:
             }
         if profiles_only:
             added = {file for entries in manifest["profiles"].values() for file in entries.values()}
-            if legacy.exists():
+            if has_catalog:
                 added.add(legacy.name)
         else:
             added = tree_files(self.root, self.manifest_name)
@@ -228,57 +262,84 @@ class UserState:
                 if identifier in entries:
                     raise ProjectError("Duplicate profile ID in the legacy library.", 409)
                 file, contents = self.profile_file(kind, record)
-                entries[identifier], _ = self._stage(file, contents)
+                entries[identifier] = self._stage(file, contents)
 
     def _copy_starter(self, starter, file, prefix):
         path, contents = verify_bytes(STARTER, file, starter["files"][file])
         expected = prefix + path.name
         copy = state_path(self.root, expected)
         if not copy.exists():
-            write_bytes(copy, contents)
+            write_bytes(copy, contents, staging_dir=self.staging_dir)
         elif read_regular_file(copy) != contents:
             # Preserve the pre-existing file and index the bundled copy under its content-derived name.
-            expected, _ = self._stage(expected, contents)
+            expected = self._stage(expected, contents)
         return expected
 
-    def _stage(self, file, contents):
+    @staticmethod
+    def _version_path(file, contents):
         stem, suffix = file.rsplit(".", 1)
         digest = hashlib.sha256(contents).hexdigest()
-        relative_file = f"{stem}-{digest}.{suffix}"
+        return f"{stem}-{digest}.{suffix}", digest
+
+    def _stage(self, file, contents):
+        relative_file, _ = self._version_path(file, contents)
         path = state_path(self.root, relative_file)
         if path.exists():
             if read_regular_file(path) != contents:
                 raise ProjectError(f"The existing copy of {relative_file} has unexpected contents.", 409)
-            return relative_file, False
-        write_bytes(path, contents)
-        return relative_file, True
+            return relative_file
+        write_bytes(path, contents, staging_dir=self.staging_dir)
+        return relative_file
 
-    def _remove(self, file):
-        try:
-            state_path(self.root, file).unlink(missing_ok=True)
-        except (OSError, ProjectError) as error:
-            LOG.warning("Could not clear the unindexed OpenCapture file %s: %s", file, error)
+    def finish_pending(self, manifest):
+        pending = manifest.pop("pending", None)
+        if not pending:
+            return
+        file = pending["file"]
+        path = state_path(self.root, file)
+        retained = ()
+        if path.exists():
+            if file_digest(path) != pending["sha256"]:
+                raise ProjectError(f"An interrupted update left a modified file at {file}.", 409)
+            try:
+                path.unlink()
+            except OSError as error:
+                LOG.warning("Retaining %s in the OpenCapture manifest: %s", file, error)
+                retained = (file,)
+        self.update_manifest(manifest, added=retained)
 
     def replace(self, manifest, entries, identifier, file, contents):
         """Publish a single change while the caller holds the state lock."""
         previous = entries.get(identifier)
-        created = False
         updated = None
-        if contents is None:
-            del entries[identifier]
-        else:
-            updated, created = self._stage(file, contents)
-            if updated in manifest["files"] and updated != previous:
-                raise ProjectError(f"The managed file {updated} is already indexed.", 409)
-            entries[identifier] = updated
-
-        retired = (previous,) if previous and previous != updated else ()
-        # The manifest is the commit point. Its previous files remain present if publication fails.
+        prepared = self.manifest()
         try:
+            if contents is None:
+                del entries[identifier]
+            else:
+                updated, digest = self._version_path(file, contents)
+                active_files = [*prepared["adapters"].values(),
+                                *(name for profiles in prepared["profiles"].values() for name in profiles.values())]
+                if updated != previous and updated in active_files:
+                    raise ProjectError(f"The managed file {updated} is already mapped to another entry.", 409)
+                if updated not in prepared["files"]:
+                    if state_path(self.root, updated).exists():
+                        raise ProjectError(f"The managed file {updated} is already present without an index.", 409)
+                    # A restart can discard an orphan staged by this transaction.
+                    prepared["pending"] = {"file": updated, "sha256": digest}
+                    self.update_manifest(prepared)
+                self._stage(file, contents)
+                entries[identifier] = updated
+
+            retired = (previous,) if previous and previous != updated else ()
+            if retired:
+                manifest["pending"] = {"file": previous, "sha256": prepared["files"][previous]}
             self.update_manifest(manifest, added=(updated,) if updated else (), removed=retired)
         except Exception:
-            if created:
-                self._remove(updated)
+            if "pending" in prepared:
+                try:
+                    self.finish_pending(self.manifest())
+                except (OSError, ProjectError):
+                    LOG.warning("An OpenCapture state update will finish on restart.", exc_info=True)
             raise
-        for file in retired:
-            self._remove(file)
+        self.finish_pending(manifest)

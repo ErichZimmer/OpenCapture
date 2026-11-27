@@ -94,12 +94,28 @@ class UserStateTests(unittest.TestCase):
         previous_project = Path(workspace["projectPath"])
         contents = (previous_project / "project.json").read_bytes()
         write_record(previous / ".project-locations.json", {identifier: str(previous_project)})
+        outside = self.home / "alternate-captures"
+        outside.mkdir()
+        write_record(outside / ".project-locations.json", {identifier: str(previous_project)})
+        with patch.object(Path, "home", return_value=self.home):
+            create_app(demo=True)
+        self.assertFalse((self.home / "OpenCapture Projects").exists())
         state = UserState(self.root)
-        app = create_app(user_state=state, profile_root=self.root / "profiles", inventory=inventory)
-        reopened = app.test_client().get(f"/api/projects/{identifier}").get_json()
         relocated = self.home / "OpenCapture Projects" / previous_project.name
-        self.assertEqual(Path(reopened["projectPath"]), relocated)
+        for root in (self.home / "OpenCapture Projects", outside):
+            app = create_app(root, user_state=state, profile_root=self.root / "profiles", inventory=inventory)
+            reopened = app.test_client().get(f"/api/projects/{identifier}").get_json()
+            self.assertEqual(Path(reopened["projectPath"]), relocated)
         self.assertEqual((relocated / "project.json").read_bytes(), contents)
+
+    def test_unexpected_project_location_is_detected_before_state_is_sealed(self):
+        project = self.root / ".archived" / "run" / "project.json"
+        project.parent.mkdir(parents=True)
+        project.write_bytes(b"legacy project record")
+        with self.assertRaisesRegex(ProjectError, "outside the OpenCapture app-data folder before upgrading"):
+            UserState(self.root)
+        self.assertEqual(project.read_bytes(), b"legacy project record")
+        self.assertFalse((self.root / "manifest.json").exists())
 
     def test_internal_legacy_profile_override_migrates_into_the_full_state(self):
         self.root.mkdir()
@@ -192,6 +208,37 @@ class UserStateTests(unittest.TestCase):
             UserState(self.root, initialize=False).verify()
         self.assertFalse(self.root.exists())
 
+    def test_interrupted_write_only_cleans_the_journaled_file(self):
+        state = UserState(self.root)
+        uncommitted = "profiles/camera-staged.json"
+        uncommitted_contents = b"staged data"
+        manifest = state.manifest()
+        manifest["pending"] = {"file": uncommitted, "sha256": hashlib.sha256(uncommitted_contents).hexdigest()}
+        write_record(self.root / "manifest.json", manifest)
+        (self.root / uncommitted).write_bytes(uncommitted_contents)
+        with self.assertRaisesRegex(ProjectError, "interrupted update"):
+            state.verify()
+        self.assertEqual(UserState(self.root).verify(), 9)
+        self.assertFalse((self.root / uncommitted).exists())
+
+    def test_retired_profile_held_open_stays_indexed(self):
+        state = UserState(self.root)
+        library = ProfileLibrary(state=state)
+        manifest = state.manifest()
+        old_file = manifest["profiles"]["laser"]["laser-openlds"]
+        original_unlink = Path.unlink
+
+        def busy_unlink(path, *args, **kwargs):
+            if path == self.root / old_file:
+                raise PermissionError("file still open")
+            return original_unlink(path, *args, **kwargs)
+
+        with patch.object(Path, "unlink", busy_unlink), self.assertLogs("opencapture.user_state", level="WARNING"):
+            library.change("laserProfiles", "laser-openlds", {"revision": 1}, delete=True)
+        updated = state.manifest()
+        self.assertNotIn("laser-openlds", updated["profiles"]["laser"])
+        self.assertTrue(self.file_for(updated, old_file).exists())
+        self.assertEqual(UserState(self.root).verify(), 9)
     def test_adapter_install_updates_discovery_and_rejects_tampered_source(self):
         state = UserState(self.root)
         registry = AdapterRegistry(state)
