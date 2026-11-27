@@ -6,6 +6,7 @@ import {createDialog, showError} from './components/dialog.js';
 import {showProjectEditor, showProjectList} from './components/projects.js';
 import {showProfiles} from './components/profiles.js';
 import {showPreviewResult} from './components/preview-result.js';
+import {showCalibration} from './components/calibration.js';
 
 let library;
 let snapshot;
@@ -102,6 +103,8 @@ async function openDialog(name, trigger, summary) {
                 trigger,
                 name === 'notes'
             );
+        } else if (name === 'calibration') {
+            await showCalibration(current.project.id, trigger, document.querySelector('#preview-camera').value);
         } else if (name === 'cameras') {
             await showCameras(current, save, trigger);
         } else if (name === 'synchronizer') {

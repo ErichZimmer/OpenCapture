@@ -1,0 +1,183 @@
+import io
+import json
+import sqlite3
+import tempfile
+import time
+import unittest
+from contextlib import closing
+from pathlib import Path
+from uuid import uuid4
+from unittest.mock import patch
+
+from PIL import Image
+
+from opencapture.app import create_app
+from opencapture.calibration_dataset import CalibrationDataset
+from opencapture.capture_rig import BaslerOpenSyncRig, FixtureRig, SynchronizationLost
+
+
+class CalibrationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.host_lock = self.root / "host.lock"
+        self.rig = None
+        def factory(workspace):
+            self.rig = FixtureRig(workspace)
+            return self.rig
+        self.client = create_app(self.root / "projects", capture_rig=factory, capture_lock=self.host_lock).test_client()
+        self.folder = self.root / "projects" / "jet-experiment"
+        self.prefix = "/api/projects/jet-experiment/calibration/"
+        self.url = self.prefix + str(uuid4())
+        self.addCleanup(lambda: self.client.post(self.url + "/close", json={}))
+        record = json.loads((self.folder / "project.json").read_text())
+        self.cameras = record["cameras"] + [{"slot": "cam1", "deviceId": "camera-device-02", "profileId": "camera-ace2"}]
+        res = self.client.put("/api/projects/jet-experiment/cameras", json={"revision": record["revision"], "cameras": self.cameras})
+        self.assertEqual(res.status_code, 200, res.json)
+
+    def post(self, action, data=None):
+        return self.client.post(self.url + ("/" + action if action else ""), json=data or {})
+
+    def good(self, action, data=None):
+        response = self.post(action, data)
+        self.assertEqual(response.status_code, 200, response.json)
+        return response.json
+
+    def wait_for(self, predicate):
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            snapshot = self.client.get(self.url).json
+            if predicate(snapshot):
+                return snapshot
+            time.sleep(.015)
+        self.fail(f"Timed out waiting for capture state: {snapshot}")
+
+    def test_trigger_groups_pixels_metadata_persistence_and_non_reuse(self):
+        state = self.good("")
+        original = state["exposures"]
+        exposures = dict(zip(original, [240, 580]))
+        self.good("settings", {"exposures": exposures, "z": -2.25, "units": "mm"})
+        preview = self.client.get(self.url + "/frame/cam1")
+        self.assertEqual((preview.status_code, preview.mimetype), (200, "image/png"))
+        self.assertEqual(self.client.get(self.url).json["groups"], [])
+        self.good("start", {"mode": "triggered", "rate": 1})
+        self.assertEqual(self.client.get(self.url + "/frame/cam0").status_code, 204)
+        self.good("trigger")
+        group = self.wait_for(lambda state: len(state["groups"]) == 1)["groups"][0]
+        self.assertEqual((group["number"], group["z"], group["units"]), (1, -2.25, "mm"))
+        self.assertEqual([frame["slot"] for frame in group["frames"]], ["cam0", "cam1"])
+        for frame in group["frames"]:
+            path = self.folder / frame["path"]
+            self.assertEqual(path.name, frame["slot"] + "_cal_00001.tiff")
+            self.assertEqual(frame["exposureUs"], exposures[frame["deviceId"]])
+            with path.open("rb") as source, Image.open(source) as image:
+                self.assertEqual(image.format, "TIFF")
+                self.assertEqual(image.tobytes(), self.rig._image(frame["deviceId"], group["triggerId"]).tobytes())
+                review = self.client.get(self.url + "/frame/" + frame["slot"] + "?group=1")
+                self.assertEqual(Image.open(io.BytesIO(review.data)).tobytes(), image.tobytes())
+
+        self.good("close")
+        self.assertEqual(self.rig.exposures, original)
+        self.assertEqual(self.good("")["groups"][0], group)
+        self.good("remove", {"number": 1})
+        self.assertTrue(all(not (self.folder / f["path"]).exists() for f in group["frames"]))
+        self.assertEqual(self.client.get(self.url + "/frame/cam0?group=1").status_code, 404)
+        self.good("start", {"mode": "timed", "rate": 12})
+        next_group = self.wait_for(lambda state: state["groups"])["groups"][0]
+        self.assertGreater(next_group["number"], 1)
+        self.assertIsNone(next_group["z"])
+        self.good("stop")
+        count = len(self.client.get(self.url).json["groups"])
+        time.sleep(.17)
+        self.assertEqual(len(self.client.get(self.url).json["groups"]), count)
+
+    def test_physical_events_without_software_trigger_recovery_and_confirmed_stop(self):
+        self.good("")
+        self.rig.supports_trigger = False
+        self.good("start", {"mode": "triggered", "rate": 1})
+        self.assertEqual(self.post("trigger").status_code, 409)
+        self.rig.external_trigger()
+        self.wait_for(lambda state: len(state["groups"]) == 1)
+        original = self.rig.next_group
+        def missed():
+            packet = original()
+            if packet:
+                trigger, frames = packet
+                frames.pop("camera-device-02")
+                return trigger, frames
+        with patch.object(self.rig, "next_group", missed):
+            self.rig.external_trigger()
+            state = self.wait_for(lambda state: state["errorId"] == 1)
+        self.assertEqual(len(state["groups"]), 1)
+        self.assertEqual(state["state"], "triggered")
+        events = [SynchronizationLost("Camera overtrigger")]
+        def overtrigger():
+            if events:
+                raise events.pop()
+            return original()
+        with patch.object(self.rig, "next_group", side_effect=overtrigger):
+            self.wait_for(lambda state: state["errorId"] >= 2)
+        self.rig.external_trigger()
+        self.wait_for(lambda state: len(state["groups"]) == 2)
+        with patch.object(self.rig, "stop", side_effect=RuntimeError("OpenSync stop timeout")):
+            self.assertEqual(self.post("stop").status_code, 503)
+            self.assertEqual(self.post("close").status_code, 503)
+            self.assertEqual(self.client.get(self.url).json["state"], "fault")
+            self.assertEqual(self.client.post(self.prefix + str(uuid4()), json={}).status_code, 409)
+        self.good("close")
+
+    def test_host_ownership_and_invalid_settings(self):
+        state = self.good("")
+        other = create_app(self.root / "other", capture_lock=self.host_lock).test_client()
+        other_url = self.prefix + str(uuid4())
+        self.assertEqual(other.post(other_url, json={}).status_code, 409)
+        self.assertEqual(other.post(other_url + "/close", json={}).status_code, 200)
+        for value in (-1, 0, 1000001, True):
+            invalid = {**state["exposures"], "camera-device-01": value}
+            self.assertEqual(self.post("settings", {"exposures": invalid, "z": None, "units": "mm"}).status_code, 422)
+        self.assertEqual(self.client.get(self.url).json["exposures"], state["exposures"])
+        self.good("close")
+        self.assertEqual(other.post(other_url, json={}).status_code, 200)
+        self.assertEqual(other.post(other_url + "/close", json={}).status_code, 200)
+
+    def test_partial_tiffs_never_publish_and_mono16_outputs_round_trip(self):
+        self.good("")
+        dataset = CalibrationDataset(self.folder / "calibration")
+        frames = {cam["deviceId"]: {"image": Image.new("I;16", (12, 8), 4095), "triggerId": 7,
+                                   "exposureUs": 315} for cam in self.rig.cameras}
+        with patch.object(Image.Image, "save", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                dataset.save(self.rig.cameras, frames, 7, None, "mm", "fixture", "triggered")
+        self.assertEqual(dataset.groups(), [])
+        self.assertFalse(list(self.folder.rglob("*.tiff")))
+        group = dataset.save(self.rig.cameras, frames, 7, None, "mm", "fixture", "triggered")
+        self.assertEqual(group["number"], 2)
+        self.assertEqual(dataset.frame(2, "cam0").getpixel((0, 0)), 4095)
+        with closing(sqlite3.connect(dataset.index)) as db:
+            metadata = db.execute("SELECT metadata FROM captures WHERE state='saved'").fetchone()[0]
+        self.assertEqual(json.loads(metadata), group)
+
+    def test_shared_adapters_arm_trigger_verify_stop_and_restore(self):
+        from unittest.mock import Mock
+        workspace = self.client.get("/api/projects/jet-experiment").json
+        basler, sync = Mock(), Mock()
+        rig = BaslerOpenSyncRig(workspace, basler, sync)
+        original = {"camera-device-01": 115.0, "camera-device-02": 275.0}
+        changed = dict.fromkeys(original, 300.0)
+        basler.exposures.side_effect = [original, changed, original]
+        basler.exposure_limits.return_value = dict.fromkeys(original, (10, 1000))
+        sync.commands.return_value = {"*TRG"}
+        sync.rate_limits.return_value = (.1, 30)
+        rig.open()
+        rig.set_exposures(changed)
+        rig.start("triggered", 1)
+        sync.prepare_camera_triggers.assert_called_once_with(rig.cameras, "triggered", 1)
+        basler.arm.assert_called_once_with(rig.cameras)
+        rig.software_trigger()
+        sync.trigger.assert_called_once()
+        rig.close()
+        sync.stop_and_verify.assert_called_once()
+        basler.disarm_and_drain.assert_called_once()
+        basler.set_exposures.assert_called_with(original)
+        basler.close.assert_called_once()

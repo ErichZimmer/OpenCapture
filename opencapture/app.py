@@ -8,6 +8,9 @@ from flask import Flask, jsonify, render_template, request
 from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 
 from .store import MAX_RECORD_BYTES, ProjectStore
+from .calibration import CalibrationService
+from .calibration_api import calibration_routes
+from .capture_rig import FixtureRig
 from .validation import ProjectError
 
 
@@ -38,7 +41,7 @@ def workspace_response(workspace):
     return jsonify({**workspace, "project": display_project})
 
 
-def create_app(project_root=None):
+def create_app(project_root=None, *, capture_rig=FixtureRig, capture_lock=None):
     app = Flask(__name__)
     app.config.update(
         MAX_CONTENT_LENGTH=MAX_RECORD_BYTES,
@@ -46,6 +49,8 @@ def create_app(project_root=None):
     )
     root = project_root or os.environ.get("OPENCAPTURE_PROJECT_ROOT") or Path.cwd() / ".opencapture" / "projects"
     projects = ProjectStore(root)
+    calibration = CalibrationService(projects, capture_rig, capture_lock)
+    app.register_blueprint(calibration_routes(calibration, project_payload))
 
     @app.get("/")
     def workspace():

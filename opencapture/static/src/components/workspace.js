@@ -72,7 +72,10 @@ function renderTree(container, project) {
     }
 
     const calibration = treeFolder(contents, 'calibration', false);
-    calibration.append(htmlElement('p', 'ws-tree-empty', 'No calibration files'));
+    const openCalibration = htmlElement('button', 'ws-tree-file', 'Capture Calibration Images');
+    openCalibration.type = 'button';
+    openCalibration.dataset.command = 'calibration';
+    calibration.append(openCalibration);
     const devices = treeFolder(contents, 'devices', true);
     const cameraFiles = htmlElement('div', 'ws-camera-files');
     devices.append(cameraFiles);

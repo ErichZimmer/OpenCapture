@@ -1,6 +1,6 @@
 # OpenCapture
 
-OpenCapture is a local Flask workspace for setting up OpenPIV acquisition projects. This Step 1 prototype saves project settings, camera assignments and synchronizer assignments on the capture host. Device catalogs, profiles and the preview use sample data. Hardware acquisition belongs to Step 2.
+OpenCapture is a local Flask workspace for setting up OpenPIV acquisition projects. It saves project settings and device assignments on the capture host. The main acquisition screen uses sample data. The calibration utility includes a fixture source and a separately selectable Basler/OpenSync backend.
 
 The [project scope and implementation plan](docs/scope-and-sdlc.md) describes both stages and their separate verification gates.
 
@@ -36,6 +36,10 @@ The prototype editor supports up to 256 outputs, 256 triggers and 256 gates per 
 The server validates each save against the project's catalog under a capture-root file lock, checks the revision, and replaces `project.json` atomically. A stale edit or storage failure leaves the draft in the open assignment dialog. For a stale edit, copy any desired changes before reopening the project to load its newer revision.
 
 Each Create Project window keeps one creation ID. If a response is lost, retrying with the same settings opens the project already saved by the host. A retry with changed settings reports a conflict and preserves the draft. A new Create Project window starts a separate creation.
+
+## Calibration images
+
+Open **Utilities → Capture Calibration Images** to preview the selected camera, capture timed or triggered groups, and review the TIFF from each assigned camera. The fixture requires no equipment. See the [calibration guide](docs/calibration.md) for the operator workflow, dataset index and physical adapter setup.
 
 ## Verification
 

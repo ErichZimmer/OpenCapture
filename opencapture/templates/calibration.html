@@ -1,0 +1,39 @@
+<template id="calibration-window">
+    <div class="cal-modes" role="group" aria-label="Calibration mode">
+        <button type="button" data-view="preview" aria-pressed="true">Preview</button>
+        <button type="button" data-view="acquisition" aria-pressed="false">Acquisition</button>
+    </div>
+    <div class="cal-layout">
+        <div class="cal-image-panel">
+            <header class="ws-preview-toolbar">
+                <h3 data-role="frame-title">Live Preview</h3>
+                <span class="ws-preview-source" data-role="source"></span>
+                {{ preview_camera('cal-camera') }}
+            </header>
+            {% call preview_surface() %}
+                <img data-role="image" alt="Calibration plate" hidden>
+                <span class="cal-image-status" data-role="image-status">Waiting for a frame</span>
+            {% endcall %}
+        </div>
+        <section class="oc-region cal-review">
+            <h3>Saved groups</h3>
+            <div class="cal-groups" role="group" aria-label="Saved groups"></div>
+            <div class="cal-review-actions">
+                <button type="button" class="oc-button" data-action="live" disabled>Live Preview</button>
+                <button type="button" class="oc-button" data-action="remove" disabled>Remove…</button>
+            </div>
+        </section>
+    </div>
+    <section class="oc-region cal-settings" aria-label="Calibration settings">
+        <div class="cal-kinds" role="group" aria-label="Acquisition timing" hidden>
+            <label><input type="radio" name="cal-timing" value="timed" checked> Timed</label>
+            <label><input type="radio" name="cal-timing" value="triggered"> On trigger</label>
+        </div>
+        <div class="cal-fields">
+            {{ number_field('cal-rate', 'Rate (Hz)', 1, 0.001, '', 'any') }}
+            {{ number_field('cal-exposure', 'Exposure (µs)', 300, 1, '', 'any') }}
+            {{ number_field('cal-z', 'Z position (optional)', '', '', '', 'any') }}
+            <label class="ws-field"><span>Units</span><select id="cal-units"><option>mm</option><option>µm</option><option>cm</option><option>m</option><option>in</option></select></label>
+        </div>
+    </section>
+</template>

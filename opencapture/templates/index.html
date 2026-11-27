@@ -27,6 +27,12 @@
            step="{{ step }}" placeholder="—" {% if hint %}title="{{ hint }}"{% endif %}>
 </label>
 {%- endmacro %}
+{% macro preview_camera(id) -%}
+<label class="ws-camera-select"><span class="ws-visually-hidden">Preview camera</span><select id="{{ id }}"></select></label>
+{%- endmacro %}
+{% macro preview_surface() -%}
+<figure class="ws-preview">{{ caller() }}</figure>
+{%- endmacro %}
 <!doctype html>
 <html lang="en">
 <head>
@@ -36,6 +42,7 @@
     <link rel="icon" href="{{ url_for('static', filename='mark.svg') }}" type="image/svg+xml">
     <link rel="stylesheet" href="{{ url_for('static', filename='workspace.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='dialogs.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='calibration.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='profiles.css') }}">
     {% include 'arcane-imports.html' %}
     <script type="module" src="{{ url_for('static', filename='src/app.js') }}"></script>
@@ -69,7 +76,7 @@
                 {{ menu('Devices', [('cameras','Assign Cameras…',''), ('synchronizer','Assign Synchronizers…','')]) }}
                 {{ menu('Profiles', [('camera-profiles','Camera Profiles…',''), ('sync-profiles','Synchronizer Profiles…',''), ('laser-profiles','Laser Profiles…','')]) }}
                 {{ menu('Adapters', [('camera-profiles','Camera adapter profiles…',''), ('sync-profiles','Synchronizer adapter profiles…','')]) }}
-                {{ menu('Utilities', [('sharpness','Sharpness','Requires a connected camera'), ('sample-result','View sample result…','')]) }}
+                {{ menu('Utilities', [('calibration','Capture Calibration Images',''), ('sharpness','Sharpness','Requires a connected camera'), ('sample-result','View sample result…','')]) }}
                 {{ menu('Preferences', [('frame-label','Show frame filename',''), ('about','About OpenCapture…','')]) }}
             </nav>
             <span class="ws-status" role="status"><span class="ws-status-dot"></span><span id="workspace-status">Opening project</span></span>
@@ -91,9 +98,9 @@
                     <button class="ws-project-toggle" type="button" aria-label="Project panel" aria-expanded="false" aria-controls="project-tree assigned-devices">{{ icon('panel') }}</button>
                     <h2 id="preview-heading">Live Preview</h2>
                     <span class="ws-preview-source">{{ icon('frame') }} Sample frame</span>
-                    <label class="ws-camera-select"><span class="ws-visually-hidden">Preview camera</span><select id="preview-camera"></select></label>
+                    {{ preview_camera('preview-camera') }}
                 </header>
-                <figure class="ws-preview">
+                {% call preview_surface() %}
                     <canvas id="preview-frame" width="1024" height="464" aria-label="Illustrative particle image from a simulated camera">
                         Synthetic grayscale particle image.
                     </canvas>
@@ -103,7 +110,7 @@
                         <strong>No camera assigned</strong>
                         <button class="ws-secondary" type="button" data-command="cameras">Assign cameras…</button>
                     </div>
-                </figure>
+                {% endcall %}
             </section>
             <form class="ws-capture" id="sample-capture">
                 <section class="ws-card ws-camera-fields" aria-labelledby="camera-heading">
@@ -152,6 +159,7 @@
             </form>
         </main>
     </div>
+    {% include 'calibration.html' %}
     <noscript>Enable JavaScript to open projects and edit assignments.</noscript>
 </body>
 </html>

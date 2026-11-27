@@ -11,7 +11,11 @@ requires-python = ">=3.11"
 dependencies = [
     "Flask>=3.1,<4",
     "filelock>=3.30,<4",
+    "Pillow>=10",
 ]
+
+[project.optional-dependencies]
+hardware = ["pypylon>=4", "pyserial>=3.5", "numpy>=1.26"]
 
 [project.scripts]
 opencapture = "opencapture.__main__:main"

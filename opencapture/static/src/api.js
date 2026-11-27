@@ -1,4 +1,4 @@
-async function request(path, method = 'GET', payload) {
+export async function request(path, method = 'GET', payload) {
     const options = {
         method,
         headers: {Accept: 'application/json'},

@@ -1,0 +1,139 @@
+const assert = require('node:assert/strict');
+const {mkdtemp, mkdir, rm} = require('node:fs/promises');
+const {tmpdir} = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const {chromium} = require('playwright');
+const {startHost, openMenuCommand} = require('./browser-host.cjs');
+
+test('calibration preview, timed and triggered groups, review, removal and confirmed exit', async function calibration(t) {
+    const root = await mkdtemp(path.join(tmpdir(), 'opencapture-calibration-'));
+    let host;
+    let browser;
+    t.after(async function cleanup() {
+        await browser?.close();
+        await host?.stop();
+        await rm(root, {recursive: true, force: true});
+    });
+    host = await startHost(root);
+    browser = await chromium.launch({executablePath: process.env.OPENCAPTURE_BROWSER_EXECUTABLE, headless: true});
+    const page = await browser.newPage({viewport: {width: 1380, height: 900}});
+    page.setDefaultTimeout(6000);
+    const errors = [];
+    page.on('pageerror', function record(error) {
+        errors.push(error.message);
+    });
+    const projectUrl = host.url + '/api/projects/jet-experiment';
+    const current = (await (await page.request.get(projectUrl)).json()).project;
+    const cameras = [...current.cameras, {deviceId: 'camera-device-02', profileId: 'camera-ace2', slot: 'cam1'}];
+    const updated = await page.request.put(projectUrl + '/cameras', {data: {revision: current.revision, cameras}});
+    assert.ok(updated.ok());
+
+    await page.goto(host.url);
+    async function open() {
+        await openMenuCommand(page, 'Utilities', 'Capture Calibration Images');
+        await dialog.getByText('Fixture cameras', {exact: true}).waitFor();
+    }
+    const dialog = page.locator('html-import.oc-calibration');
+    const camera = dialog.getByLabel('Preview camera');
+    const rate = dialog.getByLabel('Rate (Hz)');
+    const exposure = dialog.getByLabel('Exposure (µs)');
+    const acquire = dialog.getByRole('button', {name: 'Acquisition', exact: true});
+    const preview = dialog.getByRole('button', {name: 'Preview', exact: true});
+    const groupRows = dialog.locator('.cal-groups button');
+    const image = dialog.getByRole('img');
+    await open();
+    await image.waitFor();
+    assert.equal(await rate.inputValue(), '1');
+    assert.equal(await groupRows.count(), 0);
+    await camera.selectOption('cam1');
+    await exposure.fill('550');
+    await exposure.press('Tab');
+    await camera.selectOption('cam0');
+    assert.equal(await exposure.inputValue(), '300');
+    await camera.selectOption('cam1');
+    assert.equal(await exposure.inputValue(), '550');
+    await rate.fill('3');
+    await rate.press('Tab');
+
+    await acquire.click();
+    assert.equal(await rate.inputValue(), '1');
+    await dialog.getByLabel('Z position (optional)').fill('-1.5');
+    await dialog.getByLabel('Z position (optional)').press('Tab');
+    await dialog.getByRole('button', {name: 'Start', exact: true}).click();
+    await groupRows.first().waitFor();
+    await preview.click();
+    await dialog.getByText('Ready', {exact: true}).waitFor();
+    assert.equal(await rate.inputValue(), '3');
+    const count = await groupRows.count();
+    await page.waitForTimeout(1150);
+    assert.equal(await groupRows.count(), count);
+
+    await acquire.click();
+    await dialog.getByRole('radio', {name: 'On trigger'}).check();
+    const fire = dialog.getByRole('button', {name: 'Trigger', exact: true});
+    assert.ok(await fire.isDisabled());
+    await dialog.getByRole('button', {name: 'Start', exact: true}).click();
+    await dialog.getByText('Armed', {exact: true}).waitFor();
+    await fire.click();
+    await groupRows.nth(count).waitFor();
+    await dialog.getByRole('button', {name: 'Stop', exact: true}).click();
+    await groupRows.first().click();
+    await image.waitFor();
+    const selectedLabel = await dialog.locator('[data-role="frame-title"]').textContent();
+    assert.match(selectedLabel, /^Capture [0-9]{5}$/);
+    await camera.selectOption('cam0');
+    await image.waitFor();
+    const firstSource = await image.getAttribute('src');
+    await camera.selectOption('cam1');
+    await image.waitFor();
+    assert.notEqual(await image.getAttribute('src'), firstSource);
+    assert.equal(await exposure.inputValue(), '550');
+
+    if (process.env.OPENCAPTURE_SCREENSHOTS) {
+        await mkdir(process.env.OPENCAPTURE_SCREENSHOTS, {recursive: true});
+        await page.screenshot({path: path.join(process.env.OPENCAPTURE_SCREENSHOTS, 'calibration.png')});
+    }
+    const remove = dialog.getByRole('button', {name: 'Remove…', exact: true});
+    await remove.click();
+    const confirm = page.locator('html-import.oc-message');
+    await confirm.getByText('Remove ' + selectedLabel.toLowerCase() + ' from all cameras?').waitFor();
+    await confirm.getByRole('button', {name: 'Cancel'}).click();
+    assert.equal(await groupRows.count(), count + 1);
+    await remove.click();
+    await confirm.getByRole('button', {name: 'Remove', exact: true}).click();
+    await dialog.locator('[data-role="frame-title"]').getByText('Live Preview').waitFor();
+    assert.equal(await groupRows.count(), count);
+
+    await dialog.getByRole('button', {name: 'Start', exact: true}).click();
+    let rejectStop = true;
+    await page.route('**/calibration/*/stop', async function interrupt(route) {
+        if (rejectStop) {
+            rejectStop = false;
+            await route.fulfill({status: 503, contentType: 'application/json', body: '{"error":"Stop unconfirmed"}'});
+        } else {
+            await route.continue();
+        }
+    });
+    await preview.click();
+    const error = page.locator('html-import.oc-error');
+    await error.getByText('Stop unconfirmed').waitFor();
+    await error.getByRole('button', {name: 'OK'}).click();
+    assert.equal(await acquire.getAttribute('aria-pressed'), 'true');
+    assert.equal(await camera.inputValue(), 'cam1');
+    assert.ok(await dialog.getByRole('radio', {name: 'On trigger'}).isChecked());
+    await page.route('**/calibration/*/close', async function failExit(route) {
+        await route.fulfill({status: 503, contentType: 'application/json', body: '{"error":"Stop unconfirmed"}'});
+    }, {times: 1});
+    await dialog.getByRole('button', {name: 'Exit'}).click();
+    await error.getByText('Stop unconfirmed').waitFor();
+    await error.getByRole('button', {name: 'OK'}).click();
+    await dialog.getByRole('button', {name: 'Exit'}).click();
+    await dialog.waitFor({state: 'detached'});
+    await open();
+    assert.equal(await groupRows.count(), count);
+    assert.equal(await exposure.inputValue(), '300');
+    await dialog.getByRole('button', {name: 'Exit'}).click();
+    await dialog.waitFor({state: 'detached'});
+    assert.deepEqual(errors, []);
+});

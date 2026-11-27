@@ -178,6 +178,12 @@ class ProjectStore:
             workspace, _ = self._records(identifier)
         return workspace
 
+    def calibration_folder(self, identifier):
+        with self.lock:
+            folder = contained_path(self._folder(identifier), "calibration")
+            folder.mkdir(exist_ok=True)
+            return folder
+
     def _create(self, identifier, settings, sample_frames=False):
         project = read_record(SAMPLES / "project.json")
         definitions = read_record(SAMPLES / "opensync.json")
