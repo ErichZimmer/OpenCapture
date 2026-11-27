@@ -1,4 +1,6 @@
+import errno
 import hashlib
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -231,13 +233,33 @@ class UserStateTests(unittest.TestCase):
         self.assertFalse((self.root / uncommitted).exists())
 
     def test_staging_falls_back_when_the_parent_directory_is_not_writable(self):
-        with patch("opencapture.store.os.access", return_value=False):
+        open_temporary = tempfile.NamedTemporaryFile
+
+        def denied(*args, dir, **kwargs):
+            if dir == self.root.parent:
+                raise PermissionError(errno.EACCES, "parent directory denied file creation")
+            return open_temporary(*args, dir=dir, **kwargs)
+
+        with patch("opencapture.store.tempfile.NamedTemporaryFile", side_effect=denied):
             state = UserState(self.root)
             interrupted = self.root / "profiles" / ".opencapture-temporary-4bmed1zt"
             interrupted.write_bytes(b"incomplete staged profile")
             restored = UserState(self.root)
         self.assertFalse(interrupted.exists())
         self.assertEqual(restored.verify(), state.verify())
+
+    def test_staging_falls_back_when_the_rename_crosses_mounts(self):
+        replace = os.replace
+
+        def mounted(source, target):
+            if Path(source).parent == self.root.parent:
+                raise OSError(errno.EXDEV, "cross-device rename")
+            return replace(source, target)
+
+        with patch("opencapture.store.os.replace", side_effect=mounted):
+            state = UserState(self.root)
+            ProfileLibrary(state=state).change("laserProfiles", "laser-openlds", {"revision": 1}, delete=True)
+        self.assertEqual(state.verify(), 8)
 
     def test_retired_profile_held_open_stays_indexed(self):
         state = UserState(self.root)

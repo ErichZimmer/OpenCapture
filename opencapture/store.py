@@ -1,5 +1,6 @@
 """Capture-host project files. Each mutation is an atomic, revision-checked write."""
 
+import errno
 import hashlib
 import json
 import math
@@ -92,15 +93,22 @@ def write_record(path, value, *, limit=MAX_RECORD_BYTES, staging_dir=None):
 
 
 def write_bytes(path, encoded, *, staging_dir=None):
-    prefix = ".write-"
-    if staging_dir is not None:
-        prefix = STATE_TEMP_PREFIX
-        if staging_dir.stat().st_dev != path.parent.stat().st_dev or not os.access(staging_dir, os.W_OK):
-            staging_dir = path.parent
+    prefix = STATE_TEMP_PREFIX if staging_dir is not None else ".write-"
+    if staging_dir is not None and staging_dir != path.parent:
+        try:
+            _write_bytes(path, encoded, staging_dir, prefix)
+            return
+        except OSError as error:
+            if error.errno not in (errno.EXDEV, errno.EACCES, errno.EPERM):
+                raise
+    _write_bytes(path, encoded, path.parent, prefix)
+
+
+def _write_bytes(path, encoded, staging_dir, prefix):
     staged = None
     try:
         with tempfile.NamedTemporaryFile(
-            "wb", dir=staging_dir or path.parent, prefix=prefix, delete=False
+            "wb", dir=staging_dir, prefix=prefix, delete=False
         ) as target:
             staged = Path(target.name)
             target.write(encoded)
