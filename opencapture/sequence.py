@@ -1,4 +1,5 @@
 import math
+from fractions import Fraction
 
 from .validation import CAMERA_OUTPUT_FUNCTIONS, CAMERA_SLOTS, ProjectError
 
@@ -12,6 +13,13 @@ def _check_range(label, value, minimum, maximum):
         raise ProjectError(f'{label} exceeds the equipment profile maximum.')
 
 
+def _exact_us(value):
+    # Keep decimal profile times exact until the JSON event offsets are built.
+    if isinstance(value, float):
+        return Fraction(str(value))
+    return value or 0
+
+
 def _exposure_window(camera, capture, period):
     profile = camera['profile']
     exposure = camera['exposure_us']
@@ -22,9 +30,9 @@ def _exposure_window(camera, capture, period):
         profile['maxExposureUs'],
     )
 
-    delay = profile['triggerDelayUs'] or 0
-    trigger_jitter = profile['triggerJitterUs'] or 0
-    exposure_jitter = profile['exposureJitterUs'] or 0
+    delay = _exact_us(profile['triggerDelayUs'])
+    trigger_jitter = _exact_us(profile['triggerJitterUs'])
+    exposure_jitter = _exact_us(profile['exposureJitterUs'])
     latest_open = delay + trigger_jitter
     earliest_close = max(0, delay - trigger_jitter) + exposure - exposure_jitter
     latest_close = latest_open + exposure + exposure_jitter
@@ -42,7 +50,7 @@ def _exposure_window(camera, capture, period):
 
     if intervals:
         shortest = min(intervals)
-        ready = latest_close + (profile['blindTimeUs'] or 0)
+        ready = latest_close + _exact_us(profile['blindTimeUs'])
         if shortest < ready:
             message = 'The camera must finish recovery before its next trigger.'
             raise ProjectError(message)
@@ -149,6 +157,21 @@ def _validate_light_timing(capture, laser, outputs, durations, period):
             raise ProjectError('A light output is still active at its next pulse.')
 
 
+def _pulse_offset(first, spacing):
+    offset = first + spacing
+    if isinstance(offset, int):
+        return offset
+
+    # Converting the exact profile time to a JSON number can round each edge.
+    emitted = float(offset)
+    separation = emitted - float(first)
+    if not math.isclose(separation, spacing):
+        message = 'The pulse offsets cannot represent the programmed spacing.'
+        raise ProjectError(message)
+
+    return emitted
+
+
 def _sample_events(capture, cameras, light_outputs, durations, window):
     paired = capture['mode'] == 'double_exposure_ab'
     spacing = capture['interframe_us']
@@ -156,25 +179,16 @@ def _sample_events(capture, cameras, light_outputs, durations, window):
     camera_outputs = [camera['opensync_output'] for camera in cameras]
 
     light_start, shutter_close = window
+    exposure_span = shutter_close - light_start
     lights = {}
     for index, output in enumerate(light_outputs):
         offset = spacing if index else 0
         within_exposure = 0 if paired else offset
-        if within_exposure + durations[index] > shutter_close - light_start:
+        if within_exposure + _exact_us(durations[index]) > exposure_span:
             message = 'The light pulses must fit in every camera exposure.'
             raise ProjectError(message)
 
-        pulse_start = light_start + offset
-        # Allow roundoff at the requested spacing's own precision.
-        if not math.isclose(
-            pulse_start - light_start,
-            offset,
-            rel_tol=0,
-            abs_tol=math.ulp(offset),
-        ):
-            message = 'The pulse offsets cannot represent the programmed spacing.'
-            raise ProjectError(message)
-
+        pulse_start = _pulse_offset(light_start, offset)
         lights[pulse_start] = output, durations[index]
 
     events = []

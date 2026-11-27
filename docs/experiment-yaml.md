@@ -167,8 +167,9 @@ Both return a frozen `CapturePlan`. Call `as_dict()` to obtain a detached
 copy for the acquisition service or reporting.
 
 The project resolver reads `project.json`, giving its `setupRecords`
-precedence over the local `opensync.json` catalog. V2 projects can supply
-all assigned equipment in `setupRecords` alone. Existing projects supply
+precedence over the local `opensync.json` catalog. Within each source, an
+equipment ID must be unique in its category. V2 projects can supply all
+assigned equipment in `setupRecords` alone. Existing projects supply
 the exposure, sample timing, slot and output assignments. V2 has no stored
 pixel format, camera input or camera edge, so its plan uses Mono8, Line1
 and rising. Legacy scalar trigger and gate assignments select the first

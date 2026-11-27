@@ -222,20 +222,38 @@ class ExperimentTests(unittest.TestCase):
         self.document['opensync']['trigger'] = ['rising']
         profile = self.document['cameras'][0]['profile']
 
-        profile['triggerDelayUs'] = 100.25
-        events = self.resolve().as_dict()['sequence']['events_per_sample']
-        pulses = [
-            event['offset_us']
-            for event in events
-            if event['illumination_output'] is not None
-        ]
-        self.assertEqual(pulses, [100.25, 160.25])
+        for delay in (100.25, 100.2, 100.3, 250.1):
+            with self.subTest(delay=delay):
+                profile['triggerDelayUs'] = delay
+                plan = self.resolve().as_dict()
+                pulses = [
+                    event['offset_us']
+                    for event in plan['sequence']['events_per_sample']
+                    if event['illumination_output'] is not None
+                ]
+                self.assertEqual(pulses, [delay, delay + 60])
 
         # Both an altered separation and coincident edges are invalid.
         for delay in (1e17, 1e18):
             with self.subTest(delay=delay), self.assertRaises(ProjectError):
                 profile['triggerDelayUs'] = delay
                 self.resolve()
+
+    def test_fractional_delay_at_the_shutter_close_boundary(self):
+        self.document['capture'].update(mode='autocorrelation', interframe_us=60)
+        camera = self.document['cameras'][0]
+        camera['profile']['triggerDelayUs'] = 100.2
+        camera['exposure_us'] = 61
+
+        plan = self.resolve().as_dict()
+        last_pulse = plan['sequence']['events_per_sample'][-1]
+        self.assertEqual(last_pulse['offset_us'], 160.2)
+        self.assertEqual(last_pulse['illumination_duration_us'], 1)
+
+        laser = self.document['opensync']['laser_profile']
+        laser['minDurationUs'] = 1.000000000000001
+        with self.assertRaises(ProjectError):
+            self.resolve()
 
     def test_each_active_flashlamp_needs_a_distinct_pulse_per_sample(self):
         opensync = self.document['opensync']
@@ -392,6 +410,86 @@ class ExperimentTests(unittest.TestCase):
             load_project_plan(self.root, self.roots, self.document['destination'])
         with self.assertRaises(ProjectError):
             self.resolve()
+
+    def write_v2_project(self, saved):
+        project = read_record(SAMPLES / 'project.json')
+        project.update(
+            setupVersion=2,
+            setupRecords=saved,
+            acquisition={**ACQUISITION_DEFAULTS, 'interframeUs': 400},
+        )
+        manifest = self.root / 'project.json'
+        manifest.write_text(json.dumps(project), encoding='utf-8')
+
+    def test_catalog_merge_rejects_ambiguous_equipment_in_either_source(self):
+        catalog = read_record(SAMPLES / 'opensync.json')
+        local = self.root / 'opensync.json'
+        destination = self.document['destination']
+        cases = (
+            ('cameraDevices', {'serial': 'changed-serial'}),
+            ('cameraProfiles', {'maxExposureUs': 500}),
+        )
+        for category, change in cases:
+            row = catalog[category][0]
+            override = {**row, **change}
+            with self.subTest(category=category, source='local'):
+                self.write_v2_project({category: []})
+                duplicate = {**catalog, category: [*catalog[category], override]}
+                local.write_text(json.dumps(duplicate), encoding='utf-8')
+                with self.assertRaises(ProjectError):
+                    load_project_plan(self.root, self.roots, destination)
+
+            local.write_text(json.dumps(catalog), encoding='utf-8')
+            with self.subTest(category=category, source='snapshot'):
+                self.write_v2_project({category: [row, override]})
+                with self.assertRaises(ProjectError):
+                    load_project_plan(self.root, self.roots, destination)
+
+        overrides = {
+            category: [{**catalog[category][0], **change}]
+            for category, change in cases
+        }
+        self.write_v2_project(overrides)
+        plan = load_project_plan(self.root, self.roots, destination).as_dict()
+        camera = plan['cameras'][0]
+        self.assertEqual(camera['serial'], 'changed-serial')
+        self.assertEqual(camera['profile']['maxExposureUs'], 500)
+
+    def test_embedded_project_under_a_linked_installation(self):
+        catalog = read_record(SAMPLES / 'opensync.json')
+        categories = (
+            'devices',
+            'profiles',
+            'cameraDevices',
+            'cameraProfiles',
+            'laserProfiles',
+        )
+        self.write_v2_project({key: catalog[key] for key in categories})
+        destination = self.document['destination']
+
+        # A noncanonical package path also exercises resolution on hosts
+        # where the test account cannot create a directory link.
+        samples = SAMPLES.resolve()
+        indirect = samples / '..' / samples.name
+        with patch.object(experiment, 'SAMPLES', indirect):
+            plan = load_project_plan(self.root, self.roots, destination)
+        self.assertEqual(plan.as_dict()['cameras'][0]['expected_frames'], 200)
+
+        with self.subTest(layout='directory link'):
+            linked = self.root / 'linked-samples'
+            if os.name == 'nt':
+                import _winapi
+
+                try:
+                    _winapi.CreateJunction(str(samples), str(linked))
+                except PermissionError as error:
+                    self.skipTest(f'Directory junction unavailable: {error}')
+            else:
+                linked.symlink_to(samples, target_is_directory=True)
+
+            with patch.object(experiment, 'SAMPLES', linked):
+                linked_plan = load_project_plan(self.root, self.roots, destination)
+            self.assertEqual(linked_plan, plan)
 
     def test_legacy_project_with_both_flashlamp_oscillators(self):
         for filename in ('project.json', 'opensync.json'):

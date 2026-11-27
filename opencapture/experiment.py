@@ -525,6 +525,20 @@ def _saved_record(path):
         raise ProjectError(f'Invalid {path.name}: {error}') from error
 
 
+def _check_equipment_ids(category, records):
+    if not isinstance(records, list):
+        raise ProjectError(f'Expected a list of {category} records.')
+
+    seen = set()
+    for record in records:
+        identifier = record['id']
+        if not isinstance(identifier, str) or not identifier:
+            raise ProjectError(f'Invalid {category} ID.')
+        if identifier in seen:
+            raise ProjectError(f'Duplicate {category} ID.')
+        seen.add(identifier)
+
+
 def load_project_plan(
     folder,
     roots,
@@ -556,18 +570,20 @@ def load_project_plan(
         ):
             raise ProjectError('Unsupported saved project version.')
 
+        categories = (*DEVICE_TYPES, *PROFILE_CATEGORIES.values())
         legacy = contained_path(folder, 'opensync.json')
         if setup_version == 1 or legacy.exists():
             definitions = _saved_record(legacy)
         else:
-            definitions = _saved_record(SAMPLES / 'opensync.json')
-            for category in (*DEVICE_TYPES, *PROFILE_CATEGORIES.values()):
+            samples = SAMPLES.resolve(strict=True)
+            definitions = _saved_record(samples / 'opensync.json')
+            for category in categories:
                 definitions[category] = []
 
-        for records in project.get('setupRecords', {}).values():
-            identifiers = [row['id'] for row in records]
-            if len(set(identifiers)) != len(identifiers):
-                raise ProjectError('Duplicate saved equipment ID.')
+        for category, overrides in project.get('setupRecords', {}).items():
+            _check_equipment_ids(category, overrides)
+            if category in categories:
+                _check_equipment_ids(category, definitions[category])
 
         definitions = with_saved_records(definitions, project)
         ids = catalog_index(definitions)
