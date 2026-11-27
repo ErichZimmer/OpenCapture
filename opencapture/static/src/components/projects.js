@@ -162,7 +162,13 @@ export async function showProjectEditor(project, root, commit, trigger, openNote
     properties.append(pathRow);
 
     const type = select(choices(['Planar', 'Stereo']), project?.projectType ?? 'Planar', 'Project type');
-    const layout = select(choices(['Single folder', 'Per camera']), project?.imageLayout ?? 'Single folder', 'Image layout');
+    const layout = select(
+        choices(['Single folder', 'Per camera']),
+        project?.imageLayout?.trim() ?? 'Single folder',
+        'Image layout'
+    );
+    layout.disabled = !creating;
+
     const layoutRow = element('div', 'oc-two-columns');
     layoutRow.append(field('Project type', type), field('Image layout', layout));
 
@@ -194,13 +200,13 @@ export async function showProjectEditor(project, root, commit, trigger, openNote
             const values = {
                 name: name.value,
                 projectType: type.value,
-                imageLayout: layout.value,
                 timeZone: zone.value,
                 experimentId: experimentId.value,
                 operator: operator.value,
                 notes: notes.value
             };
             if (creating) {
+                values.imageLayout = layout.value;
                 values.rootId = parentRoot.id;
             }
 

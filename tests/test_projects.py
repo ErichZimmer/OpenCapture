@@ -375,6 +375,33 @@ class ProjectAPITests(unittest.TestCase):
         self.assertEqual(list(self.folder.glob(".write-*")), [])
         self.assertEqual(self.client.put(self.url + "/settings", json=body).status_code, 200)
 
+    def test_image_layout_is_chosen_only_when_creating_a_project(self):
+        for layout, other in (("Single folder", "Per camera"), ("Per camera", "Single folder")):
+            with self.subTest(layout=layout):
+                created = self.client.post("/api/projects", json={"name": "Layout test", "imageLayout": layout})
+                self.assertEqual(created.status_code, 201)
+                project = created.get_json()["project"]
+                self.assertEqual(project["imageLayout"], layout)
+                url = "/api/projects/" + project["id"]
+                path = self.root / project["id"] / "project.json"
+                original = path.read_bytes()
+
+                rejected = self.client.put(url + "/settings", json={
+                    "revision": project["revision"], "settings": {"imageLayout": other, "notes": "Rejected edit"},
+                })
+                self.assertEqual(rejected.status_code, 422)
+                self.assertIn("Image layout", rejected.get_json()["error"])
+                self.assertEqual(path.read_bytes(), original)
+
+                # Older editors send all settings, including the current layout.
+                saved = self.client.put(url + "/settings", json={
+                    "revision": project["revision"], "settings": {"imageLayout": layout, "notes": "Updated notes"},
+                })
+                self.assertEqual(saved.status_code, 200)
+                reopened = self.client.get(url).get_json()["project"]
+                self.assertEqual(reopened["imageLayout"], layout)
+                self.assertEqual(reopened["notes"], "Updated notes")
+
     def test_project_creation_settings_and_camera_assignments(self):
         created = self.client.post("/api/projects", json={
             "rootId": "projects", "name": "Wake measurements", "notes": "First line\nSecond line",

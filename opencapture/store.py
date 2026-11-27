@@ -236,7 +236,11 @@ class ProjectStore:
 
             changes = body[section]
             if section == "settings":
-                project.update(settings_changes(changes))
+                settings = settings_changes(changes)
+                requested_layout = settings.pop("imageLayout", None)
+                if requested_layout is not None and requested_layout != project["imageLayout"].strip():
+                    raise ProjectError("Image layout can only be set when creating a project.")
+                project.update(settings)
             else:
                 if section == "synchronizer":
                     validate_synchronizer(changes, ids)

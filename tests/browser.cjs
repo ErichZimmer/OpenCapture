@@ -351,6 +351,10 @@ async function verifyWorkspace(t) {
     const editor = page.locator('html-import.oc-project');
     await editor.getByLabel('Project name').waitFor();
     await screenshot(page, 'create-project');
+    const imageLayout = editor.getByLabel('Image layout', {exact: true});
+    assert.ok(await imageLayout.isEnabled());
+    assert.equal(await imageLayout.inputValue(), 'Single folder');
+    await imageLayout.selectOption('Per camera');
     await editor.getByLabel('Project name').fill('Browser fixture');
     await editor.getByRole('tab', {name: 'Notes'}).click();
     await editor.getByLabel('Project notes').fill('Notes from the sample workspace');
@@ -410,8 +414,19 @@ async function verifyWorkspace(t) {
 
     await openMenuCommand(page, 'Projects', 'Project Settings…');
     assert.equal(await editor.getByLabel('Project name').inputValue(), 'Browser fixture');
+    assert.ok(await imageLayout.isDisabled());
+    assert.equal(await imageLayout.inputValue(), 'Per camera');
+    const operator = editor.getByLabel('Operator (optional)', {exact: true});
+    await operator.fill('Lab operator');
     await editor.getByRole('tab', {name: 'Notes'}).click();
     assert.equal(await editor.getByLabel('Project notes').inputValue(), 'Notes from the sample workspace');
+    await editor.getByRole('button', {name: 'Save Changes'}).click();
+    await editor.waitFor({state: 'detached'});
+
+    await page.getByRole('button', {name: 'project.json', exact: true}).click();
+    assert.equal(await operator.inputValue(), 'Lab operator');
+    assert.ok(await imageLayout.isDisabled());
+    assert.equal(await imageLayout.inputValue(), 'Per camera');
     await editor.getByRole('button', {name: 'Cancel'}).click();
     await openMenuCommand(page, 'Projects', 'Load Project…');
     const list = page.locator('html-import.oc-library');

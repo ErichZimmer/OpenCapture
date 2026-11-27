@@ -125,6 +125,7 @@
 .oc-tab { flex: 0 1 115px; padding: 10px; border: 0; border-bottom: 3px solid transparent; background: transparent; font-weight: 600; color: var(--oc-muted); cursor: pointer; }
 .oc-tab[aria-selected='true'] { border-bottom-color: var(--oc-blue); color: #0966af; }
 .oc-project-fields { display: grid; gap: 15px; }
+.oc-project-fields select:disabled { color: var(--oc-muted); background-color: #f4f6f9; border-color: var(--oc-line); }
 .oc-dialog [hidden] { display: none; }
 .oc-folder-field { display: flex; align-items: flex-end; gap: 9px; }
 .oc-folder-field .oc-field { flex: 1; }
