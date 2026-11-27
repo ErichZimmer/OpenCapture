@@ -1,5 +1,3 @@
-"""Combine the shared setup library and live discovery with project-owned assignment records."""
-
 from .profiles import PROFILE_TYPES
 from .validation import camera_identity
 from .validation import is_out_of_range_camera_output

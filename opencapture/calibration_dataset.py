@@ -1,5 +1,3 @@
-"""Publish verified calibration groups and keep a durable, monotonically numbered index."""
-
 import json
 import re
 import sqlite3

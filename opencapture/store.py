@@ -1,5 +1,3 @@
-"""Capture-host project files. Each mutation is an atomic, revision-checked write."""
-
 import errno
 import hashlib
 import json
@@ -510,16 +508,18 @@ class ProjectStore:
 
         destination = destination or self.root / identifier
 
-        # Publish the completed directory in one rename.
         with tempfile.TemporaryDirectory(dir=destination.parent, prefix='.create-') as staging:
             stage = Path(staging)
+
             if not sample_frames:
                 (stage / 'images').mkdir()
                 (stage / 'calibration').mkdir()
 
             write_record(stage / 'project.json', project)
+
             if sample_frames:
                 write_record(stage / 'opensync.json', self.default_definitions)
+
             self._publish(stage, destination, identifier)
 
         return self.load(identifier)
@@ -700,8 +700,8 @@ class ProjectStore:
             if requested is not None and requested != current['deviceId']:
                 raise ProjectError('Select a synchronizer with a complete assignment.')
 
-            # A registration-only edit keeps the channel settings from the saved assignment.
             changes = {**current, **changes}
+
             stored = self._definitions(folder, project)
             frozen = with_saved_records(stored, project)
             for profile in frozen['profiles']:

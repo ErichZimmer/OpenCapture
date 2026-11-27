@@ -13,6 +13,7 @@ import {showCalibration} from './components/calibration.js';
 let library;
 let snapshot;
 let opening = false;
+
 const workspaceElement = document.querySelector('#workspace');
 workspaceElement.inert = true;
 const render = mountWorkspace(workspaceElement, {open: openDialog, saveAcquisition});
@@ -51,6 +52,7 @@ async function showAbout(trigger) {
     const description = 'OpenCapture is the acquisition workspace for OpenPIV. '
         + 'Set up projects, reusable equipment profiles, and capture-host device assignments.';
     dialog.body.append(element('p', 'oc-message', description));
+
     const close = button('Close', dialog.close, 'oc-button oc-primary');
     dialog.footer.append(close);
     await dialog.show(close);
@@ -67,21 +69,26 @@ async function openDialog(name, trigger, summary) {
             await showAbout(trigger);
             return;
         }
+
         if (name === 'sample-result') {
             await showPreviewResult(summary, trigger);
             return;
         }
+
         if (name === 'load') {
             const path = await chooseDirectory('load');
             if (path) {
                 const workspace = await request('/api/projects/open', 'POST', {path});
                 displayProject(workspace, true);
             }
+
             return;
         }
+
         if (name === 'create' || !library) {
             library = await listProjects();
         }
+
         if (name === 'create') {
             const creationId = crypto.randomUUID();
             await showProjectEditor(
@@ -99,6 +106,7 @@ async function openDialog(name, trigger, summary) {
             );
             return;
         }
+
         if (name.endsWith('-profiles')) {
             const profiles = await request('/api/profiles');
             await showProfiles(name, profiles, snapshot?.project, async function commitProfile(category, id, profile, revision) {
@@ -108,16 +116,19 @@ async function openDialog(name, trigger, summary) {
                 } else {
                     await request(path, 'PUT', {revision, profile});
                 }
+
                 if (snapshot) {
                     displayProject(await readProject(snapshot.project.id));
                 }
             }, trigger);
             return;
         }
+
         if (name.endsWith('-adapter')) {
             await showAdapter(name, trigger);
             return;
         }
+
         if (!snapshot) {
             throw new Error('Open a project from the Projects menu first.');
         }
@@ -127,6 +138,7 @@ async function openDialog(name, trigger, summary) {
         const folderSummary = trigger?.closest('#project-tree details')?.querySelector('summary');
         const current = assigning ? await request(devicePath) : await readProject(snapshot.project.id);
         displayProject(current);
+
         if (!trigger?.isConnected && folderSummary?.isConnected) {
             trigger = folderSummary;
         }
@@ -169,6 +181,7 @@ async function openDialog(name, trigger, summary) {
 
 async function start() {
     library = await listProjects();
+
     const requested = new URL(window.location.href).searchParams.get('project');
     const initial = requested ?? library.defaultId;
     if (initial) {

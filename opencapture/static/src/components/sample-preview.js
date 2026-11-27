@@ -1,4 +1,3 @@
-// A fixed seeded intensity field supplies illustrative particle images without a camera.
 const noiseSize = 256;
 const noise = new Float32Array(noiseSize * noiseSize);
 let randomState = 0x6f70656e;

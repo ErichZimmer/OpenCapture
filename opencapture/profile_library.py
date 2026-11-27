@@ -1,5 +1,3 @@
-"""The operator's reusable, revision-checked profile library."""
-
 import re
 
 from .profiles import PROFILE_CATEGORIES, check_profile_record, validate_profile

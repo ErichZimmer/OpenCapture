@@ -1,5 +1,3 @@
-"""Verify the files shipped with the application."""
-
 import hashlib
 import json
 import re

@@ -1,5 +1,3 @@
-"""Index and verify the capture host's durable application files."""
-
 import hashlib
 import logging
 import os
@@ -25,7 +23,6 @@ from .validation import ProjectError
 STARTER = Path(__file__).resolve().parent / 'defaults'
 MANIFEST = 'manifest.json'
 PROFILES_MANIFEST = 'profiles-manifest.json'
-# Allow more space for the directory index than for individual data files.
 MAX_MANIFEST_BYTES = 8 * MAX_RECORD_BYTES
 LOG = logging.getLogger(__name__)
 
@@ -310,8 +307,9 @@ class UserState:
             return len(expected)
 
     def update_manifest(self, manifest, *, added=(), removed=()):
-        """Record a managed change while the caller holds the state lock."""
+        # The caller must hold self.lock.
         files = manifest['files']
+
         for file in removed:
             del files[file]
 
@@ -426,10 +424,11 @@ class UserState:
         self.update_manifest(manifest, added=retained)
 
     def replace(self, manifest, entries, identifier, file, contents):
-        """Publish a single change while the caller holds the state lock."""
+        # The caller must hold self.lock.
         previous = entries.get(identifier)
         updated = None
         prepared = self.manifest()
+
         if previous is not None:
             self.read(prepared, previous)
 
@@ -443,6 +442,7 @@ class UserState:
             retired = (previous,) if previous and previous != updated else ()
             if retired:
                 manifest['pending'] = {'file': previous, 'sha256': prepared['files'][previous]}
+
             added = (updated,) if updated else ()
             self.update_manifest(manifest, added=added, removed=retired)
         except Exception:
@@ -453,7 +453,9 @@ class UserState:
                     LOG.warning(
                         'An OpenCapture state update will finish on restart.', exc_info=True
                     )
+
             raise
+
         self.finish_pending(manifest)
 
     def _stage_update(self, manifest, previous, file, contents):

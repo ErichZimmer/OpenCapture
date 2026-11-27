@@ -1,5 +1,3 @@
-"""Calibration camera/trigger boundary and the built-in deterministic fixture rig."""
-
 import math
 import time
 from collections import deque
@@ -8,7 +6,8 @@ from PIL import Image, ImageDraw
 
 
 class SynchronizationLost(Exception):
-    """A trigger could not be matched to one verified frame from every camera."""
+    # Each trigger requires one verified frame from every camera.
+    pass
 
 
 class FixtureRig:

@@ -37,6 +37,7 @@ function addTabs(parent, properties, notes, openNotes) {
     const bar = element('div', 'oc-tabs');
     bar.setAttribute('role', 'tablist');
     bar.setAttribute('aria-label', 'Project information');
+
     const panels = [properties, notes];
     const tabs = [];
 
@@ -59,6 +60,7 @@ function addTabs(parent, properties, notes, openNotes) {
         );
         tab.id = `project-tab-${index}`;
         tab.setAttribute('role', 'tab');
+
         const panel = panels[index];
         panel.id = `project-panel-${index}`;
         panel.setAttribute('role', 'tabpanel');
@@ -96,8 +98,10 @@ export async function showProjectEditor(project, root, commit, trigger, openNote
     const creating = !project;
     const heading = creating ? 'Create Project' : 'Project Settings';
     const dialog = await createDialog(heading, 'project', trigger);
+
     const properties = element('div', 'oc-project-fields');
     const notesPanel = element('div', 'oc-project-notes');
+
     const name = input(project?.name);
     name.maxLength = 120;
     name.required = true;
@@ -109,6 +113,7 @@ export async function showProjectEditor(project, root, commit, trigger, openNote
         const folder = element('div', 'oc-folder-field');
         parentPath.required = true;
         parentPath.addEventListener('input', updatePath);
+
         const browse = button(
             'Browse...',
             async function browseRoots() {
@@ -135,20 +140,24 @@ export async function showProjectEditor(project, root, commit, trigger, openNote
                 }
             }
         );
+
         folder.append(field('Parent folder', parentPath), browse);
         properties.append(folder);
     }
 
     const pathRow = element('p', 'oc-path-row');
     pathRow.append(element('strong', '', 'Project path'), element('span'));
+
     function updatePath() {
         if (!creating) {
             pathRow.lastElementChild.textContent = root.projectPath;
             return;
         }
+
         const parent = parentPath.value;
         pathRow.lastElementChild.textContent = parent ? hostPath(hostPath(root.path, parent), name.value.trim()) : '';
     }
+
     name.addEventListener('input', updatePath);
     updatePath();
     properties.append(pathRow);
@@ -181,6 +190,7 @@ export async function showProjectEditor(project, root, commit, trigger, openNote
     notes.value = project?.notes ?? '';
     notesPanel.append(field('Project notes', notes));
     addTabs(dialog.body, properties, notesPanel, openNotes);
+
     addSaveActions(
         dialog,
         creating ? 'Create Project' : 'Save Changes',
@@ -193,11 +203,14 @@ export async function showProjectEditor(project, root, commit, trigger, openNote
                 operator: operator.value,
                 notes: notes.value
             };
+
             if (creating) {
                 values.imageLayout = layout.value;
+
                 if (!parentPath.value.trim()) {
                     throw new Error('Enter a parent folder or choose Browse.');
                 }
+
                 values.rootId = root.id;
                 values.parent = parentPath.value;
             }
@@ -206,5 +219,6 @@ export async function showProjectEditor(project, root, commit, trigger, openNote
         },
         creating ? 'Project could not be created' : 'Project settings could not be saved'
     );
+
     await dialog.show(openNotes ? notes : name);
 }

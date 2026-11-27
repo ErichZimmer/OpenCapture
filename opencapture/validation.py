@@ -1,5 +1,3 @@
-"""Validation at the JSON API and project-file boundaries."""
-
 import re
 from sys import float_info
 

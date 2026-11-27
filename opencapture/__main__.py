@@ -1,5 +1,3 @@
-"""Start a local OpenCapture workspace."""
-
 import argparse
 from importlib import import_module
 from pathlib import Path

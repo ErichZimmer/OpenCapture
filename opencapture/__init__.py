@@ -1,1 +1,0 @@
-"""OpenCapture project workspace."""

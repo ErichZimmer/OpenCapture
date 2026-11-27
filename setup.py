@@ -1,5 +1,3 @@
-"""Check bundled files before producing a distribution."""
-
 import runpy
 from pathlib import Path
 

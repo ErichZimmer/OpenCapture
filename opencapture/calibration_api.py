@@ -1,5 +1,3 @@
-"""Same-origin calibration endpoints, scoped to a project and owner session."""
-
 from io import BytesIO
 
 from flask import Blueprint, jsonify, request, send_file

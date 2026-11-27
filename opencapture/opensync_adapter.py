@@ -1,5 +1,3 @@
-"""Camera-only OpenSync sequences for calibration over the upstream SCPI transport."""
-
 import csv
 import math
 import time

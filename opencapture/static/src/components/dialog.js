@@ -21,10 +21,13 @@ export async function createDialog(title, variant, trigger) {
 
     const heading = element('h2', 'oc-dialog-title', title);
     heading.slot = 'header';
+
     const body = element('div', 'oc-dialog-body');
     body.slot = 'body';
+
     const footer = element('div', 'oc-dialog-actions');
     footer.slot = 'footer';
+
     host.append(heading, body, footer);
 
     const ready = new Promise(
@@ -49,6 +52,7 @@ export async function createDialog(title, variant, trigger) {
         if (trigger?.isConnected) {
             trigger.focus({preventScroll: true});
         }
+
         await host.open();
         firstControl?.focus({preventScroll: true});
     }
@@ -75,6 +79,7 @@ export async function createDialog(title, variant, trigger) {
 
 export async function showError(title, error, trigger) {
     const message = error instanceof Error ? error.message : String(error);
+
     try {
         const dialog = await createDialog(title, 'error', trigger);
         const text = element('p', 'oc-message', message);
@@ -92,6 +97,7 @@ export function holdDialog(dialog) {
     const buttons = dialog.footer.querySelectorAll('button:enabled');
     dialog.host.configure({dismissible: false});
     dialog.body.inert = true;
+
     for (const control of buttons) {
         control.disabled = true;
     }
@@ -99,6 +105,7 @@ export function holdDialog(dialog) {
     return function releaseDialog() {
         dialog.host.configure({dismissible: true});
         dialog.body.inert = false;
+
         for (const control of buttons) {
             control.disabled = false;
         }
@@ -133,6 +140,7 @@ export function addSaveActions(dialog, label, commit, errorTitle) {
                 release();
                 save.focus({preventScroll: true});
             }
+
             return;
         }
 

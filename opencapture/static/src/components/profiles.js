@@ -18,6 +18,7 @@ function numericControl(value, key, placeholder = '—') {
         control.max = '256';
         control.required = true;
     }
+
     control.placeholder = placeholder;
     return control;
 }
@@ -26,6 +27,7 @@ function adapterField(adapter) {
     const control = document.createElement('select');
     control.add(new Option(adapter, adapter));
     control.dataset.key = 'adapter';
+
     const group = field('Adapters', control);
     group.classList.add('oc-profile-adapter');
     return group;
@@ -79,8 +81,10 @@ function oscillatorTable(oscillators) {
     const scroller = element('div', 'oc-profile-table-scroll');
     const table = element('table', 'oc-oscillators');
     table.setAttribute('aria-label', 'Oscillator timing');
+
     const header = table.createTHead().insertRow();
     header.insertCell();
+
     for (const [index] of oscillators.entries()) {
         const heading = element('th', '', `Oscillator ${index + 1}`);
         heading.scope = 'col';
@@ -94,11 +98,13 @@ function oscillatorTable(oscillators) {
         ['fullPowerDelayUs', 'Lamp-to-Q-switch delay at full output (µs)'],
         ['lowPowerDelayUs', 'Lamp-to-Q-switch delay at low output (µs)']
     ];
+
     for (const [key, label] of fields) {
         const row = rows.insertRow();
         const heading = element('th', '', label);
         heading.scope = 'row';
         row.append(heading);
+
         for (const [index, oscillator] of oscillators.entries()) {
             const control = numericControl(oscillator[key], key);
             control.dataset.oscillator = String(index);
@@ -115,6 +121,7 @@ function laserType(kind, selectKind) {
     const group = element('div', 'oc-profile-laser-type');
     group.setAttribute('role', 'radiogroup');
     group.setAttribute('aria-label', 'Laser type');
+
     for (const [value, label] of [['flashlamp', 'Flashlamp'], ['diode', 'Diode']]) {
         const radio = input(value, 'radio');
         radio.name = 'profile-laser-type';
@@ -186,22 +193,27 @@ function laserDetails(profile = {}) {
     const drafts = new Map([[profile.kind, profile]]);
     const originals = new Map();
     const changedKinds = new Set();
+
     function showKind(kind) {
         const previous = fields.dataset.kind;
         if (previous) {
             const values = readFields(fields);
             drafts.set(previous, values);
+
             if (JSON.stringify(values) === originals.get(previous)) {
                 changedKinds.delete(previous);
             } else {
                 changedKinds.add(previous);
             }
         }
+
         fields.dataset.kind = kind;
         fields.replaceChildren(...laserFields(drafts.get(kind) ?? {}, kind));
+
         if (!originals.has(kind)) {
             originals.set(kind, JSON.stringify(readFields(fields)));
         }
+
         fields.dataset.otherEdits = String(Array.from(changedKinds).some(function inactive(value) {
             return value !== kind;
         }));
@@ -231,18 +243,21 @@ function syncDetails(profile) {
 
 function readFields(form) {
     const result = {};
+
     for (const control of form.querySelectorAll('[data-key]')) {
         let target = result;
         if (control.dataset.oscillator !== undefined) {
             result.oscillators ??= [{}, {}];
             target = result.oscillators[Number(control.dataset.oscillator)];
         }
+
         if (control.type === 'number') {
             target[control.dataset.key] = control.value === '' ? null : control.valueAsNumber;
         } else {
             target[control.dataset.key] = control.value.trim();
         }
     }
+
     return result;
 }
 
@@ -256,15 +271,19 @@ export async function showProfiles(kind, library, project, commit, trigger) {
     };
     const [title, category, details, defaults] = configs[kind];
     const records = library[category];
+
     const dialog = await createDialog(title, 'profiles', trigger);
     dialog.host.dataset.profileDialog = kind;
+
     const split = element('div', 'oc-profile-split');
     const side = element('aside', 'oc-profiles-side');
     const items = element('div', 'oc-profile-list');
     items.setAttribute('role', 'group');
     items.setAttribute('aria-label', 'Available profiles');
+
     const form = element('section', 'oc-profile-form');
     form.dataset.kind = kind;
+
     let selected;
     let identifier;
     let baseline;
@@ -274,6 +293,7 @@ export async function showProfiles(kind, library, project, commit, trigger) {
         if (category === 'laserProfiles') {
             value.kind = form.querySelector('[name="profile-laser-type"]:checked')?.value;
         }
+
         return value;
     }
 
@@ -284,11 +304,14 @@ export async function showProfiles(kind, library, project, commit, trigger) {
     function display(record) {
         selected = record;
         identifier = record?.id ?? 'profile-' + crypto.randomUUID();
+
         for (const item of items.children) {
             item.setAttribute('aria-pressed', String(item.dataset.profile === record?.id));
         }
+
         const label = category === 'cameraProfiles' ? 'Profile Name' : 'Profile name';
         form.replaceChildren(profileName(label, record?.name ?? ''), ...details(record ?? defaults));
+
         baseline = JSON.stringify(draft());
         remove.disabled = !record;
         markEdited();
@@ -298,18 +321,21 @@ export async function showProfiles(kind, library, project, commit, trigger) {
         if (dialog.body.inert || (record && selected?.id === record.id)) {
             return;
         }
+
         const values = draft();
         const hasValues = selected || category !== 'laserProfiles' || values.name
             || Array.from(form.querySelectorAll('input[type="number"]')).some(function entered(control) {
                 return control.value !== '';
             });
         const inactiveEdits = form.querySelector('.oc-laser-fields')?.dataset.otherEdits === 'true';
+
         if (inactiveEdits || (hasValues && JSON.stringify(values) !== baseline)) {
             const release = holdDialog(dialog);
             let discard = false;
             try {
                 const prompt = await createDialog('Discard changes?', 'message');
                 prompt.body.append(element('p', 'oc-message', 'Discard the unsaved changes to this profile?'));
+
                 const keep = button('Keep editing', prompt.close);
                 prompt.footer.append(keep, button('Discard', function confirmDiscard() {
                     discard = true;
@@ -321,11 +347,13 @@ export async function showProfiles(kind, library, project, commit, trigger) {
             } finally {
                 release();
             }
+
             if (!discard) {
                 origin.focus({preventScroll: true});
                 return;
             }
         }
+
         display(record);
         form.querySelector('input').focus();
     }
@@ -334,11 +362,13 @@ export async function showProfiles(kind, library, project, commit, trigger) {
         if (!selected || dialog.body.inert) {
             return;
         }
+
         const release = holdDialog(dialog);
         try {
             const prompt = await createDialog('Delete Profile', 'message');
             prompt.body.append(element('p', 'oc-message',
                 'Delete ' + selected.name + ' from the shared profile library? Projects using it retain a saved copy.'));
+
             let confirmed = false;
             const cancel = button('Cancel', prompt.close);
             const accept = button('Delete', function acceptDeletion() {
@@ -347,6 +377,7 @@ export async function showProfiles(kind, library, project, commit, trigger) {
             }, 'oc-button oc-danger');
             prompt.footer.append(cancel, accept);
             await prompt.showUntilClosed(cancel);
+
             if (confirmed) {
                 await commit(category, identifier, null, library.revision);
                 await dialog.close();
@@ -364,6 +395,7 @@ export async function showProfiles(kind, library, project, commit, trigger) {
     const create = button('New Profile', function newProfile(event) {
         return selectDraft(undefined, event.currentTarget);
     }, 'oc-button oc-profile-new');
+
     for (const record of records) {
         const item = button(record.name, function chooseProfile(event) {
             return selectDraft(record, event.currentTarget);
@@ -371,9 +403,11 @@ export async function showProfiles(kind, library, project, commit, trigger) {
         item.dataset.profile = record.id;
         items.append(item);
     }
+
     side.append(create, items);
     split.append(side, form);
     dialog.body.append(split);
+
     const remove = button('Delete Profile...', deleteProfile, 'oc-button oc-profile-delete');
     dialog.footer.append(remove);
     addSaveActions(dialog, 'Save Changes', async function saveProfile() {
@@ -382,11 +416,14 @@ export async function showProfiles(kind, library, project, commit, trigger) {
                 throw new Error(control.validationMessage);
             }
         }
+
         await commit(category, identifier, draft(), library.revision);
     }, 'Profile could not be saved');
+
     const save = dialog.footer.querySelector('.oc-primary');
     form.addEventListener('input', markEdited);
     form.addEventListener('change', markEdited);
+
     let initial;
     if (category !== 'laserProfiles') {
         const active = category === 'profiles' ? project?.synchronizer.profileId : project?.cameras[0]?.profileId;
@@ -394,6 +431,7 @@ export async function showProfiles(kind, library, project, commit, trigger) {
             return record.id === active;
         }) ?? records[0];
     }
+
     display(initial);
     await dialog.show(items.querySelector('[aria-pressed="true"]') ?? create);
 }

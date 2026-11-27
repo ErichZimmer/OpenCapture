@@ -1,5 +1,3 @@
-"""Capture-host folder browsing and portable project lookup inside the configured root."""
-
 import hashlib
 import json
 import os

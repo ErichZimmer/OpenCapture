@@ -1,5 +1,3 @@
-"""One capture-host owner for preview, acquisition, storage and confirmed cleanup."""
-
 import logging
 import math
 import os

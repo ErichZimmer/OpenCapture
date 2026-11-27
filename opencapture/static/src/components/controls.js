@@ -1,11 +1,14 @@
 export function element(tag, className, text) {
     const node = document.createElement(tag);
+
     if (className) {
         node.className = className;
     }
+
     if (text !== undefined) {
         node.textContent = text;
     }
+
     return node;
 }
 
@@ -15,8 +18,10 @@ export function icon(name, extraClass) {
     if (extraClass) {
         image.classList.add(extraClass);
     }
+
     image.setAttribute('viewBox', '0 0 24 24');
     image.setAttribute('aria-hidden', 'true');
+
     const symbol = document.createElementNS('http://www.w3.org/2000/svg', 'use');
     symbol.setAttribute('href', `#icon-${name}`);
     image.append(symbol);
@@ -33,11 +38,13 @@ export function button(label, onClick, className = 'oc-button') {
 export function select(records, selectedId, label) {
     const control = document.createElement('select');
     control.setAttribute('aria-label', label);
+
     for (const record of records) {
         const option = element('option', '', record.name);
         option.value = record.id;
         control.append(option);
     }
+
     control.value = selectedId;
     return control;
 }

@@ -10,6 +10,7 @@ const sampleExposures = ['00000a', '00000b', '00001a', '00001b'];
 function treeFolder(list, title, expanded) {
     const folder = document.createElement('details');
     folder.open = expanded;
+
     const summary = document.createElement('summary');
     const label = htmlElement('span', '', title);
     summary.append(icon('right', 'ws-twisty'), icon('folder', 'ws-folder-icon'), label);
@@ -40,6 +41,7 @@ function renderDeviceFiles(list, cameras, synchronizer) {
     }
 
     const files = [];
+
     function addFile(key, label, command, title) {
         const item = existing.get(key) ?? treeFile(list, label, command);
         item.dataset.entry = key;
@@ -51,6 +53,7 @@ function renderDeviceFiles(list, cameras, synchronizer) {
     for (const {slot} of cameras) {
         addFile(slot, `${slot}.json`, 'cameras', 'View the camera assignment stored in project.json');
     }
+
     if (synchronizer) {
         const name = synchronizer.name.trim() || 'Synchronizer';
         addFile('synchronizer', `${name.toLowerCase()}.json`, 'synchronizer', `View the assignment for ${name}`);
@@ -68,23 +71,27 @@ function renderSampleFiles(list, cameras) {
             button.dataset.frame = String(index);
         }
     }
+
     list.replaceChildren(files);
 }
 
 function readFolderOnOpen(list, id, path) {
     const folder = list.parentElement;
     let version = 0;
+
     folder.addEventListener('toggle', async function readFolder() {
         const current = ++version;
         if (!folder.open) {
             return;
         }
+
         try {
             const base = '/api/projects/' + encodeURIComponent(id);
             const data = await request(base + '/files?path=' + encodeURIComponent(path));
             if (current !== version || !folder.isConnected) {
                 return;
             }
+
             list.querySelector('.ws-disk-files')?.remove();
             const children = htmlElement('div', 'ws-disk-files');
             for (const entry of data.entries) {
@@ -99,9 +106,11 @@ function readFolderOnOpen(list, id, path) {
                     children.append(link);
                 }
             }
+
             if (!children.childElementCount) {
                 children.append(htmlElement('small', 'ws-tree-empty', 'Empty folder'));
             }
+
             list.append(children);
         } catch (error) {
             if (folder.isConnected && current === version) {
@@ -134,6 +143,7 @@ function renderTree(container, project, demo) {
     if (!demo) {
         readFolderOnOpen(calibration, project.id, 'calibration');
     }
+
     const devices = treeFolder(contents, 'devices', true);
     devices.classList.add('ws-device-files');
     treeFile(contents, 'project.json', 'settings');
@@ -185,11 +195,13 @@ function renderDevices(container, cameras, cameraDevices, synchronizer) {
     if (synchronizer) {
         description = synchronizer.connected ? 'Connected' : 'Offline';
     }
+
     const title = synchronizer ? 'Synchronizer' : 'Assign synchronizer…';
     const syncCard = deviceCard('synchronizer', 'synchronizer', 'sync', title, description);
     if (synchronizer) {
         syncCard.title = `${synchronizer.name} · ${synchronizer.port}`;
     }
+
     cards.push(syncCard);
 
     // Keep the original button as the return-focus target when a dialog saves.
@@ -243,6 +255,7 @@ export function mountWorkspace(element, actions) {
     const resultItem = nav.querySelector('[data-command="sample-result"]');
     const status = element.querySelector('#workspace-status');
     const panelToggle = element.querySelector('.ws-project-toggle');
+
     let snapshot = null;
     let acquisitionProject;
     let acquisitionEdited = false;
@@ -261,6 +274,7 @@ export function mountWorkspace(element, actions) {
         for (const button of tree.querySelectorAll('[data-frame]')) {
             const selected = button.dataset.cameraId === camera.value && Number(button.dataset.frame) === activeFrame;
             button.setAttribute('aria-current', String(selected));
+
             if (selected) {
                 filename.textContent = button.textContent;
             }
@@ -304,6 +318,7 @@ export function mountWorkspace(element, actions) {
 
     function restoreAcquisition(acquisition) {
         form.reset();
+
         if (acquisition) {
             for (const [key, input] of Object.entries(acquisitionNumbers)) {
                 input.value = acquisition[key] ?? '';
@@ -327,6 +342,7 @@ export function mountWorkspace(element, actions) {
             saveTiffs: saveTiffs.checked,
             sendLive: false
         };
+
         for (const [key, input] of Object.entries(acquisitionNumbers)) {
             const invalid = input.validity.badInput || (input.value !== '' && !input.validity.valid);
             if (input.disabled && invalid) {
@@ -346,9 +362,11 @@ export function mountWorkspace(element, actions) {
 
         const draft = readAcquisition();
         const previousStatus = status.textContent;
+
         savingAcquisition = true;
         form.inert = true;
         status.textContent = 'Saving acquisition settings…';
+
         try {
             await actions.saveAcquisition(acquisitionProject, draft);
             status.textContent = 'Acquisition settings saved';
@@ -359,9 +377,11 @@ export function mountWorkspace(element, actions) {
         } finally {
             savingAcquisition = false;
             form.inert = !snapshot;
+
             if (status.textContent === 'Saving acquisition settings…') {
                 status.textContent = previousStatus;
             }
+
             trigger?.focus({preventScroll: true});
         }
 
@@ -376,6 +396,7 @@ export function mountWorkspace(element, actions) {
         }
 
         applySampleSettings();
+
         const samples = acquisitionNumbers.sampleCount.valueAsNumber;
         const summary = sampleCaptureSummary(mode.value, samples, snapshot.project.cameras);
         summary.modeLabel = mode.selectedOptions[0].label;
@@ -394,6 +415,7 @@ export function mountWorkspace(element, actions) {
             if (snapshot) {
                 updateFrame();
             }
+
             return;
         }
 
@@ -423,6 +445,7 @@ export function mountWorkspace(element, actions) {
             } else if (button === panelToggle) {
                 const open = layout.classList.toggle('is-panel-open');
                 panelToggle.setAttribute('aria-expanded', String(open));
+
                 if (open) {
                     tree.querySelector('summary')?.focus();
                 }
@@ -436,9 +459,11 @@ export function mountWorkspace(element, actions) {
         status.textContent = 'Unsaved acquisition settings';
         syncCaptureControls();
     });
+
     form.addEventListener('submit', function preventImplicitCapture(event) {
         event.preventDefault();
     });
+
     submit.addEventListener('click', function startCapture(event) {
         // Keyboard activation synthesizes a click with no pointer click count.
         if (event.detail > 0) {
@@ -447,16 +472,20 @@ export function mountWorkspace(element, actions) {
     });
 
     syncCaptureControls();
+
     return function renderWorkspace(next, reloadAcquisition = false) {
         layout.inert = false;
         form.inert = !next || savingAcquisition;
         element.querySelector('.ws-sample-label').hidden = !next?.demo;
         element.querySelector('.ws-preview-source').hidden = !next?.demo;
+
         const emptyTitle = empty.querySelector('strong');
         const emptyAction = empty.querySelector('button');
+
         if (!next) {
             snapshot = null;
             acquisitionProject = undefined;
+
             canvas.hidden = true;
             empty.hidden = false;
             camera.disabled = true;
@@ -471,10 +500,12 @@ export function mountWorkspace(element, actions) {
         emptyAction.dataset.command = 'cameras';
         emptyAction.textContent = 'Assign cameras…';
         emptyTitle.textContent = next.project.cameras.length ? 'Live acquisition is unavailable' : 'No camera assigned';
+
         const changed = snapshot?.project.id !== next.project.id || snapshot?.projectPath !== next.projectPath;
         const renamed = snapshot?.project.name !== next.project.name;
         const sampleFramesChanged = snapshot?.project.sampleFrames !== next.project.sampleFrames;
         snapshot = next;
+
         if (changed) {
             activeFrame = 0;
             drawnFrame = '';
@@ -498,8 +529,10 @@ export function mountWorkspace(element, actions) {
         } else if (renamed) {
             tree.querySelector('summary span').textContent = next.project.name;
         }
+
         const synchronizer = findDevice(next.opensync.devices, next.project.synchronizer.deviceId);
         renderDeviceFiles(tree.querySelector('.ws-device-files'), next.project.cameras, synchronizer);
+
         if (next.demo && next.project.sampleFrames) {
             renderSampleFiles(tree.querySelector('.ws-sample-images'), next.project.cameras);
         }
@@ -531,6 +564,7 @@ export function mountWorkspace(element, actions) {
 
         renderDevices(devices, next.project.cameras, next.opensync.cameraDevices, synchronizer);
         updateFrame();
+
         status.textContent = acquisitionEdited ? 'Unsaved acquisition settings' : 'Ready';
         element.querySelector('.ws-status').classList.add('is-loaded');
     };

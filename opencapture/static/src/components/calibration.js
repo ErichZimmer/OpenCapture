@@ -9,12 +9,14 @@ function captureLabel(number) {
 async function confirmRemoval(number, trigger) {
     const dialog = await createDialog('Remove capture', 'message', trigger);
     const prompt = 'Remove capture ' + String(number).padStart(5, '0') + ' from all cameras?';
+
     const cancel = button('Cancel', dialog.close);
     let confirmed = false;
     const remove = button('Remove', function confirm() {
         confirmed = true;
         dialog.close();
     }, 'oc-button oc-danger');
+
     dialog.body.append(element('p', 'oc-message', prompt));
     dialog.footer.append(cancel, remove);
     await dialog.showUntilClosed(cancel);
@@ -25,7 +27,9 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
     const dialog = await createDialog('Capture Calibration Images', 'calibration', trigger);
     dialog.host.configure({dismissible: false});
     dialog.body.append(document.querySelector('#calibration-window').content.cloneNode(true));
+
     const base = '/api/projects/' + encodeURIComponent(projectId) + '/calibration/' + crypto.randomUUID();
+
     const timings = dialog.body.querySelectorAll('[name="cal-timing"]');
     const saveTiffs = dialog.body.querySelector('#cal-save-tiffs');
     const rate = dialog.body.querySelector('#cal-rate');
@@ -39,25 +43,30 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
     const groups = dialog.body.querySelector('.cal-groups');
     const back = dialog.body.querySelector('[data-action="live"]');
     const remove = dialog.body.querySelector('[data-action="remove"]');
+
     const status = element('span', 'cal-status', 'Opening…');
     status.setAttribute('role', 'status');
 
     let snapshot;
     let timing = 'timed';
     let frequency = Number(rate.value);
+
     let liveSlot;
     let selected = null;
     let signature;
     let loadedImage = '';
     let imageUrl;
     let version = 0;
+
     let closed = false;
     let busy = false;
     let reportedError = 0;
+
     let timer;
     let nextStatus = 0;
     let nextFrame = 0;
     let polling = false;
+
     let settingsWrite = Promise.resolve();
     const exposures = {};
 
@@ -90,11 +99,13 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
         const entry = entries.find(function matches(item) {
             return item.slot === slot;
         });
+
         const bounds = entry && snapshot.limits[entry.deviceId];
         if (bounds) {
             [exposure.min, exposure.max] = bounds;
         }
         exposure.value = group ? entry?.exposureUs ?? '' : exposures[entry?.deviceId] ?? '';
+
         title.textContent = group ? captureLabel(group.number) : 'Live Preview';
         image.alt = group ? captureLabel(group.number) + ' from ' + slot : 'Calibration plate from ' + slot;
         imageStatus.textContent = entry ? 'Waiting for a frame' : 'No camera assigned';
@@ -109,11 +120,13 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
             return new Option(item.slot, item.slot);
         });
         camera.replaceChildren(...options);
+
         if (entries.some(function hasPrevious(item) {
             return item.slot === previous;
         })) {
             camera.value = previous;
         }
+
         camera.disabled = entries.length < 1;
         showCamera();
     }
@@ -125,6 +138,7 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
         if (signature === key) {
             return;
         }
+
         signature = key;
         const list = document.createDocumentFragment();
         for (const group of snapshot.groups) {
@@ -132,30 +146,37 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
             row.type = 'button';
             row.dataset.number = group.number;
             row.setAttribute('aria-pressed', String(selected === group.number));
+
             const details = [group.frames.map(function cameraSlot(frame) {
                 return frame.slot;
             }).join(', ')];
             if (group.z !== null) {
                 details.push('Z ' + group.z + ' ' + group.units);
             }
+
             row.append(element('small', '', details.join(' · ')));
             list.append(row);
         }
+
         if (!snapshot.groups.length) {
             list.append(element('p', 'oc-empty', 'No saved groups'));
         }
+
         groups.replaceChildren(list);
     }
 
     function render() {
         const running = snapshot.state !== 'idle';
+
         for (const radio of timings) {
             radio.checked = radio.value === timing;
         }
+
         saveTiffs.checked = snapshot.saveTiffs;
         rate.closest('label').hidden = timing === 'triggered';
         rate.disabled = running;
         exposure.disabled = running || selected !== null || !camera.value;
+
         back.disabled = selected === null;
         remove.disabled = selected === null;
         start.disabled = running || !snapshot.canAcquire;
@@ -163,10 +184,12 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
         fire.hidden = timing !== 'triggered';
         fire.disabled = snapshot.state !== 'triggered' || !snapshot.supportsTrigger;
         fire.title = snapshot.supportsTrigger ? '' : 'The connected firmware does not support *TRG.';
+
         status.textContent = {idle: 'Ready', timed: 'Acquiring', triggered: 'Armed', fault: 'Stop required'}[snapshot.state];
         if (snapshot.state === 'idle' && !snapshot.canAcquire) {
             status.textContent = 'Assign cameras and a synchronizer to start.';
         }
+
         drawGroups();
     }
 
@@ -174,6 +197,7 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
         if (z.validity.badInput || (z.value !== '' && !Number.isFinite(z.valueAsNumber))) {
             throw new Error('Enter a numeric Z position or leave it blank.');
         }
+
         return {exposures, z: z.value === '' ? null : z.valueAsNumber, units: units.value};
     }
 
@@ -182,15 +206,18 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
         const saved = settingsWrite.then(function saveInOrder() {
             return post('settings', draft);
         });
+
         settingsWrite = saved.catch(function allowNextEdit() {
             // The caller reports this failure. A corrected draft can still be saved.
         });
+
         const fresh = await saved;
         for (const [device, requested] of Object.entries(draft.exposures)) {
             if (exposures[device] === requested) {
                 exposures[device] = fresh.exposures[device];
             }
         }
+
         return fresh;
     }
 
@@ -198,10 +225,12 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
         if (busy || closed) {
             return;
         }
+
         busy = true;
         version++;
         dialog.body.inert = true;
         dialog.footer.inert = true;
+
         try {
             await action();
         } catch (error) {
@@ -211,15 +240,19 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
                     if (latest.error === error.message) {
                         reportedError = latest.errorId;
                     }
+
                     snapshot = latest;
                 } catch {
                     // Keep the last confirmed state if the host is unavailable.
                 }
+
                 render();
             }
+
             await showError('Calibration action failed', error, focus);
         } finally {
             busy = false;
+
             if (!closed) {
                 dialog.body.inert = false;
                 dialog.footer.inert = false;
@@ -233,8 +266,10 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
         if (closed || busy || !snapshot || polling) {
             return;
         }
+
         polling = true;
         const revision = version;
+
         try {
             const now = performance.now();
             if (now >= nextStatus) {
@@ -242,31 +277,38 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
                 if (revision !== version || closed) {
                     return;
                 }
+
                 snapshot = fresh;
                 nextStatus = now + (snapshot.state === 'idle' ? 3000 : 300);
                 render();
+
                 if (snapshot.errorId > reportedError) {
                     reportedError = snapshot.errorId;
                     throw new Error(snapshot.error);
                 }
             }
+
             const group = currentGroup();
             const slot = camera.value;
             const key = String(selected) + '/' + slot;
             if (!slot || (group ? loadedImage === key : now < nextFrame)) {
                 return;
             }
+
             const url = base + '/frame/' + encodeURIComponent(slot) + (group ? '?group=' + group.number : '');
             const response = await fetch(url, {cache: 'no-store'});
             if (!response.ok) {
                 const result = await response.json();
                 throw new Error(result.error ?? 'Could not load the camera frame.');
             }
+
             const blob = response.status === 204 ? null : await response.blob();
             if (revision !== version || closed) {
                 return;
             }
+
             nextFrame = now + 1000 / (snapshot.state === 'idle' ? frequency : 4);
+
             if (blob) {
                 URL.revokeObjectURL(imageUrl);
                 imageUrl = URL.createObjectURL(blob);
@@ -280,6 +322,7 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
                 await run(async function report() {
                     throw error;
                 });
+
                 nextStatus = performance.now() + 2000;
                 nextFrame = nextStatus;
             }
@@ -293,6 +336,7 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
         if (snapshot.state !== 'idle') {
             throw new Error('The capture host has not confirmed that acquisition stopped.');
         }
+
         nextFrame = 0;
     }
 
@@ -310,6 +354,7 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
                 if (snapshot.state !== 'idle') {
                     await stopAcquisition();
                 }
+
                 timing = radio.value;
                 render();
             }, radio);
@@ -323,16 +368,20 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
             }, rate);
             return;
         }
+
         frequency = rate.valueAsNumber;
         nextFrame = 0;
     });
+
     camera.addEventListener('change', function selectCamera() {
         if (selected === null) {
             liveSlot = camera.value;
         }
+
         showCamera();
         render();
     });
+
     exposure.addEventListener('change', function changeExposure() {
         const item = snapshot.cameras.find(function forSlot(entry) {
             return entry.slot === camera.value;
@@ -340,6 +389,7 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
         exposures[item.deviceId] = exposure.valueAsNumber;
         persistField(exposure);
     });
+
     async function persistField(control) {
         const revision = version;
         try {
@@ -356,9 +406,11 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
             }
         }
     }
+
     function changePosition() {
         persistField(this);
     }
+
     z.addEventListener('change', changePosition);
     units.addEventListener('change', changePosition);
 
@@ -369,6 +421,7 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
                 if (snapshot.state !== 'idle') {
                     await stopAcquisition();
                 }
+
                 selected = Number(row.dataset.number);
                 setCameraList();
                 render();
@@ -376,11 +429,13 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
             }, row);
         }
     });
+
     back.addEventListener('click', function returnLive() {
         selected = null;
         setCameraList();
         render();
     });
+
     remove.addEventListener('click', function removeGroup() {
         run(async function removeConfirmed() {
             if (await confirmRemoval(selected, remove)) {
@@ -397,19 +452,23 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
             if (timing === 'timed' && (!rate.checkValidity() || !Number.isFinite(rate.valueAsNumber))) {
                 throw new Error('Choose a valid acquisition rate.');
             }
+
             await applySettings();
             snapshot = await post('start', {mode: timing, rate: frequency});
+
             selected = null;
             setCameraList();
             render();
         }, start);
     }, 'oc-button oc-primary');
+
     const stop = button('Stop', function stopCapture() {
         run(async function end() {
             await stopAcquisition();
             render();
         }, stop);
     });
+
     const fire = button('Trigger', function triggerGroup() {
         run(async function triggerFresh() {
             await applySettings();
@@ -417,12 +476,14 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
             render();
         }, fire);
     });
+
     const exit = button('Exit', function exitWindow() {
         run(async function finish() {
             const result = await post('close');
             if (result.state !== 'closed') {
                 throw new Error('The capture host has not confirmed that the utility closed.');
             }
+
             closed = true;
             clearInterval(timer);
             window.removeEventListener('pagehide', unload);
@@ -430,6 +491,7 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
             await dialog.close();
         }, exit);
     });
+
     dialog.host.querySelector('.oc-dialog-title').append(exit);
     dialog.footer.append(status, start, fire, stop);
     dialog.host.shadowRoot.querySelector('dialog').addEventListener('cancel', function escape(event) {
@@ -441,18 +503,22 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
     dialog.footer.inert = true;
     await dialog.show(exit);
     window.addEventListener('pagehide', unload);
+
     await run(async function openSession() {
         snapshot = await request(base, 'POST', {saveTiffs: false});
         Object.assign(exposures, snapshot.exposures);
+
         const preferred = snapshot.cameras.find(function sameCamera(item) {
             return item.deviceId === preferredCamera;
         });
         liveSlot = preferred?.slot ?? snapshot.cameras[0]?.slot;
+
         [rate.min, rate.max] = snapshot.rateLimits;
         dialog.body.querySelector('[data-role="source"]').textContent = snapshot.source;
         setCameraList();
         render();
     }, exit);
+
     if (!snapshot) {
         start.hidden = true;
         stop.hidden = true;
@@ -460,6 +526,7 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
         dialog.body.inert = true;
         status.textContent = 'Unable to open the calibration session.';
     }
+
     timer = setInterval(poll, 40);
     await poll();
 }

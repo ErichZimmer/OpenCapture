@@ -1,5 +1,3 @@
-"""Build a shared physical camera/trigger rig from the capture host's wiring."""
-
 import json
 import math
 import re

@@ -9,6 +9,7 @@ export function bindWorkspaceMenus(menubar, activate) {
 
         current.nextElementSibling.hidden = true;
         current.setAttribute('aria-expanded', 'false');
+
         if (returnFocus) {
             current.focus();
         }
@@ -23,6 +24,7 @@ export function bindWorkspaceMenus(menubar, activate) {
 
         const menu = current.nextElementSibling;
         menu.hidden = false;
+
         const buttons = menu.querySelectorAll('button');
         const target = focusLast ? buttons[buttons.length - 1] : buttons[0];
         target.focus();
@@ -42,6 +44,7 @@ export function bindWorkspaceMenus(menubar, activate) {
                 } else {
                     openMenu(button, false);
                 }
+
                 return;
             }
 
@@ -63,6 +66,7 @@ export function bindWorkspaceMenus(menubar, activate) {
 
             if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
                 event.preventDefault();
+
                 const direction = event.key === 'ArrowRight' ? 1 : -1;
                 const index = (toggles.indexOf(toggle) + direction + toggles.length) % toggles.length;
                 if (current) {
@@ -70,6 +74,7 @@ export function bindWorkspaceMenus(menubar, activate) {
                 } else {
                     toggles[index].focus();
                 }
+
                 return;
             }
 
@@ -79,6 +84,7 @@ export function bindWorkspaceMenus(menubar, activate) {
             }
 
             event.preventDefault();
+
             if (!current || event.target === toggle) {
                 openMenu(toggle, event.key === 'ArrowUp' || event.key === 'End');
                 return;

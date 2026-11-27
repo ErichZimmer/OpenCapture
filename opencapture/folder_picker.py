@@ -1,5 +1,3 @@
-"""Manage the native folder picker independently of the Flask request threads."""
-
 import json
 import os
 import subprocess

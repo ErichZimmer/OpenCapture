@@ -1,5 +1,3 @@
-"""Resolve the GenICam and OpenSync entry points from verified local adapter files."""
-
 import hashlib
 import os
 import sys

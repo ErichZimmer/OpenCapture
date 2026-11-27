@@ -1,5 +1,3 @@
-"""Identify setup devices on the capture host without opening cameras or starting a sequence."""
-
 import csv
 import os
 import struct
@@ -189,6 +187,7 @@ class DeviceInventory:
             return result
 
     def _scan(self, result):
+        # Discovery must leave cameras closed and the trigger sequence idle.
         sources = (
             ('devices', 'OpenSync', 'opensync', scan_opensync),
             ('cameraDevices', 'GenICam', 'genicam', scan_genicam),

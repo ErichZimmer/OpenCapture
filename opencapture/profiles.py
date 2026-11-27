@@ -1,5 +1,3 @@
-"""Profile records shared by the setup API and the project catalog."""
-
 from .validation import MAX_PROFILE_CHANNELS, ProjectError, object_fields
 
 CAMERA_VALUES = (

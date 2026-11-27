@@ -1,5 +1,3 @@
-"""Desktop-only helper for the capture host's native directory chooser."""
-
 import json
 import os
 import sys
@@ -7,7 +5,6 @@ from pathlib import Path
 
 
 def windows_directory(initial, title):
-    """Use the Explorer Common Item Dialog in folder-selection mode."""
     import ctypes as ct
     from contextlib import ExitStack
     from ctypes import wintypes

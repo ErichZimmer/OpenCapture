@@ -9,6 +9,7 @@ export function splitDevices(devices, registrations) {
 
     const registered = [];
     const available = [];
+
     for (const device of devices) {
         if (registeredIds.has(device.id)) {
             registered.push(device);
@@ -30,6 +31,7 @@ export function cameraSlots() {
             name: 'Unassigned'
         }
     ];
+
     for (let index = 0; index < 8; index++) {
         const id = `cam${index}`;
         slots.push(
@@ -70,6 +72,7 @@ function extendChannels(values, count, choices, inactiveId) {
         }
     );
     const initial = hasInactive ? inactiveId : '';
+
     while (values.length < count) {
         values.push(initial);
     }

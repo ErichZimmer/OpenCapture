@@ -1,5 +1,3 @@
-"""pypylon acquisition using a camera input edge counter to verify common trigger groups."""
-
 import tempfile
 import time
 from pathlib import Path

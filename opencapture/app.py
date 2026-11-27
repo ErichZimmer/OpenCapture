@@ -1,5 +1,3 @@
-"""Same-origin HTTP interface for the local project workspace."""
-
 import os
 import tempfile
 import uuid

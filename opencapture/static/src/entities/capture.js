@@ -4,6 +4,7 @@ export function sampleCaptureSummary(mode, samples, assignments) {
             return assignment.slot;
         }
     );
+
     const framesPerSample = mode === 'double_exposure_ab' ? 2 : 1;
 
     return {
