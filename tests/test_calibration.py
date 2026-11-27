@@ -152,6 +152,55 @@ class CalibrationTests(unittest.TestCase):
         state = self.good("stop")
         self.assertEqual([(g["z"], g["units"]) for g in reversed(state["groups"])], [(1, "mm"), (2, "cm")])
 
+    def test_save_tiffs_applies_at_trigger_time_and_preview_does_not_allocate_numbers(self):
+        state = self.good("", {"saveTiffs": False})
+        self.assertFalse(state["saveTiffs"])
+        self.good("start", {"mode": "triggered", "rate": 1})
+        self.good("trigger")
+        self.wait_for(lambda _: self.client.get(self.url + "/frame/cam1").status_code == 200)
+        self.assertEqual(self.client.get(self.url).json["groups"], [])
+        self.assertFalse(list((self.folder / "calibration").rglob("*.tiff")))
+
+        with patch.object(self.rig, "next_group", return_value=None):
+            self.good("trigger")
+            self.good("settings", {"exposures": state["exposures"], "z": -1.5, "units": "cm"})
+            self.assertTrue(self.good("save-tiffs", {"saveTiffs": True})["saveTiffs"])
+            self.good("trigger")
+            self.good("save-tiffs", {"saveTiffs": False})
+            self.good("trigger")
+        state = self.good("stop")
+        self.assertEqual([(g["number"], g["triggerId"], g["z"], g["units"]) for g in state["groups"]],
+                         [(1, 3, -1.5, "cm")])
+        self.assertEqual(sorted(p.name for p in (self.folder / "calibration").rglob("*.tiff")),
+                         ["cam0_cal_00001.tiff", "cam1_cal_00001.tiff"])
+
+    def test_save_tiffs_validates_boolean_and_session_open_is_idempotent(self):
+        self.assertEqual(self.post("", {"saveTiffs": "false"}).status_code, 422)
+        self.assertTrue(self.good("")["saveTiffs"])
+        self.good("save-tiffs", {"saveTiffs": False})
+        for data in ({}, {"saveTiffs": 0}, {"saveTiffs": "false"}, {"saveTiffs": None}):
+            self.assertEqual(self.post("save-tiffs", data).status_code, 422)
+        self.assertFalse(self.good("", {"saveTiffs": True})["saveTiffs"])
+
+    def test_trigger_uncertainty_spanning_a_save_toggle_does_not_publish(self):
+        exposures = self.good("", {"saveTiffs": True})["exposures"]
+        self.good("start", {"mode": "triggered", "rate": 1})
+        first = time.perf_counter_ns()
+        self.good("save-tiffs", {"saveTiffs": False})
+        self.good("save-tiffs", {"saveTiffs": True})
+        last = time.perf_counter_ns()
+        packets = []
+        for identity, window in [(1, (first, last)), (2, (last + 1, last + 1))]:
+            frames = {key: {"triggerId": identity, "triggerWindowNs": window, "exposureUs": value,
+                            "image": Image.new("L", (8, 8), identity)} for key, value in exposures.items()}
+            packets.append((identity, frames))
+        with patch.object(self.rig, "finish_groups", return_value=iter(packets)):
+            response = self.post("stop")
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("Save TIFFs changed", response.json["error"])
+        groups = self.client.get(self.url).json["groups"]
+        self.assertEqual([(g["number"], g["triggerId"]) for g in groups], [(1, 2)])
+
     def test_high_bit_depth_display_preserves_exposure_differences(self):
         self.good("")
         pixels = []

@@ -11,8 +11,10 @@ def calibration_routes(service, payload):
 
     @api.post("")
     def open_utility(project, token):
-        object_fields(payload(), ())
-        return jsonify(service.open(project, token))
+        data = payload()
+        object_fields(data, ("saveTiffs",))
+        # Clients from the original acquisition UI always saved on Start.
+        return jsonify(service.open(project, token, save_tiffs=data.get("saveTiffs", True)))
 
     @api.get("")
     def status(project, token):

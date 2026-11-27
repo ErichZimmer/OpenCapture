@@ -25,6 +25,12 @@ def number(value, label, low, high):
     return value
 
 
+def save_tiffs_flag(value):
+    if type(value) is not bool:
+        raise ProjectError("Save TIFFs must be true or false.")
+    return value
+
+
 class CalibrationService:
     def __init__(self, projects, rig_factory=FixtureRig, lock_path=None):
         self.projects = projects
@@ -34,7 +40,8 @@ class CalibrationService:
         self.guard = threading.RLock()
         self.owner = None
 
-    def open(self, project_id, token):
+    def open(self, project_id, token, *, save_tiffs=True):
+        save_tiffs_flag(save_tiffs)
         try:
             if str(UUID(token)) != token:
                 raise ValueError
@@ -65,6 +72,7 @@ class CalibrationService:
             self.last_trigger = None
             self.last_frames = {}
             self.z, self.units = None, "mm"
+            self.save_tiffs = save_tiffs
             self.sync_assigned = workspace["project"]["synchronizer"]["deviceId"] is not None
             self.heartbeat = time.monotonic()
             try:
@@ -101,7 +109,7 @@ class CalibrationService:
                 "limits": self.rig.limits, "supportsTrigger": self.rig.supports_trigger,
                 "rateLimits": [self.rig.min_rate, self.rig.max_rate], "source": self.rig.source,
                 "canAcquire": bool(self.rig.cameras and self.sync_assigned),
-                "groups": self.groups, "error": self.error, "errorId": self.error_id}
+                "saveTiffs": self.save_tiffs, "groups": self.groups, "error": self.error, "errorId": self.error_id}
 
     def status(self, project_id, token):
         with self.guard:
@@ -156,27 +164,38 @@ class CalibrationService:
         if (identity is None or identity == self.last_trigger or set(frames) != expected
                 or any(frame["triggerId"] != identity for frame in frames.values())):
             raise SynchronizationLost("A frame was missing or out of sequence.")
-        pose = self._trigger_position(frames)
         self.last_trigger = identity
-        if pose is None:
-            self._report(f"Capture discarded because Z changed within the uncertainty of trigger {identity}.")
-            return
-        position, units = pose
-        group = self.dataset.save(self.rig.cameras, frames, identity, position, units, self.rig.source, self.state)
-        self.groups = [group, *self.groups]
         self.last_frames = frames
 
-    def _trigger_position(self, frames):
+        # Saving and Z apply at the common trigger, including frames still in flight at Stop.
         windows = [frame["triggerWindowNs"] for frame in frames.values()]
         first = min(interval[0] for interval in windows)
         last = max(interval[1] for interval in windows)
-        position_index = bisect_right(self.positions, first, key=lambda entry: entry[0]) - 1
-        if position_index < 0 or (position_index + 1 < len(self.positions)
-                                  and self.positions[position_index + 1][0] <= last):
-            return None
-        _, position, units = self.positions[position_index]
-        self.positions = self.positions[position_index:]
-        return position, units
+        first_index = bisect_right(self.capture_history, first, key=lambda entry: entry[0]) - 1
+        if first_index < 0:
+            raise SynchronizationLost("The trigger predates the available capture settings.")
+        self.capture_history = self.capture_history[first_index:]
+        end = bisect_right(self.capture_history, last, key=lambda entry: entry[0])
+        if end > 1:
+            changed = "Save TIFFs" if any(pose is None for _, pose in self.capture_history[:end]) else "Z"
+            self._report(f"Capture discarded because {changed} changed within the uncertainty of trigger {identity}.")
+            return
+
+        _, pose = self.capture_history[0]
+        if pose is not None:
+            position, units = pose
+            group = self.dataset.save(self.rig.cameras, frames, identity, position, units, self.rig.source, self.state)
+            self.groups = [group, *self.groups]
+
+    def _saved_pose(self):
+        # None means display only. A recorded capture can itself have an unspecified Z.
+        return (self.z, self.units) if self.save_tiffs else None
+
+    def _remember_capture_settings(self):
+        if self.state in ("timed", "triggered"):
+            pose = self._saved_pose()
+            if pose != self.capture_history[-1][1]:
+                self.capture_history.append((time.perf_counter_ns(), pose))
 
     def _fault(self, error):
         self.state = "fault"
@@ -230,6 +249,10 @@ class CalibrationService:
                     self.state = "fault"
                     self._report(error)
                     raise ProjectError(self.error, 503) from error
+            elif action == "save-tiffs":
+                object_fields(data, ("saveTiffs",), ("saveTiffs",))
+                self.save_tiffs = save_tiffs_flag(data["saveTiffs"])
+                self._remember_capture_settings()
             elif action == "settings":
                 object_fields(data, ("exposures", "z", "units"), ("exposures", "z", "units"))
                 exposures = data["exposures"]
@@ -247,10 +270,8 @@ class CalibrationService:
                         raise ProjectError("Stop acquisition to change a camera exposure.", 409)
                     self.rig.set_exposures(exposures)
                 self.requested_exposures = exposures.copy()
-                if (z, data["units"]) != (self.z, self.units):
-                    self.z, self.units = z, data["units"]
-                    if self.state in ("timed", "triggered"):
-                        self.positions.append((time.perf_counter_ns(), self.z, self.units))
+                self.z, self.units = z, data["units"]
+                self._remember_capture_settings()
             elif action == "start":
                 object_fields(data, ("mode", "rate"), ("mode", "rate"))
                 mode = data["mode"]
@@ -259,7 +280,7 @@ class CalibrationService:
                 if not self.rig.cameras or not self.sync_assigned:
                     raise ProjectError("Assign cameras and a synchronizer before acquisition.", 409)
                 self.rate = number(data["rate"], "Rate (Hz)", self.rig.min_rate, self.rig.max_rate)
-                self.positions = [(0, self.z, self.units)]
+                self.capture_history = [(0, self._saved_pose())]
                 try:
                     self.rig.start(mode, self.rate)
                 except Exception as error:

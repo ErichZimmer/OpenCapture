@@ -26,9 +26,8 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
     dialog.host.configure({dismissible: false});
     dialog.body.append(document.querySelector('#calibration-window').content.cloneNode(true));
     const base = '/api/projects/' + encodeURIComponent(projectId) + '/calibration/' + crypto.randomUUID();
-    const viewButtons = dialog.body.querySelectorAll('[data-view]');
     const timings = dialog.body.querySelectorAll('[name="cal-timing"]');
-    const timingBox = dialog.body.querySelector('.cal-kinds');
+    const saveTiffs = dialog.body.querySelector('#cal-save-tiffs');
     const rate = dialog.body.querySelector('#cal-rate');
     const exposure = dialog.body.querySelector('#cal-exposure');
     const z = dialog.body.querySelector('#cal-z');
@@ -44,8 +43,8 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
     status.setAttribute('role', 'status');
 
     let snapshot;
-    let view = 'preview';
     let timing = 'timed';
+    let frequency = Number(rate.value);
     let liveSlot;
     let selected = null;
     let signature;
@@ -60,7 +59,6 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
     let nextFrame = 0;
     let polling = false;
     let settingsWrite = Promise.resolve();
-    const rates = {preview: '1', acquisition: '1'};
     const exposures = {};
 
     function post(action, data = {}) {
@@ -150,29 +148,23 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
     }
 
     function render() {
-        const acquiring = view === 'acquisition';
         const running = snapshot.state !== 'idle';
-        for (const control of viewButtons) {
-            control.setAttribute('aria-pressed', String(control.dataset.view === view));
-        }
         for (const radio of timings) {
             radio.checked = radio.value === timing;
         }
-        timingBox.hidden = !acquiring;
-        rate.closest('label').hidden = acquiring && timing === 'triggered';
-        rate.disabled = acquiring && running;
+        saveTiffs.checked = snapshot.saveTiffs;
+        rate.closest('label').hidden = timing === 'triggered';
+        rate.disabled = running;
         exposure.disabled = running || selected !== null || !camera.value;
         back.disabled = selected === null;
         remove.disabled = selected === null;
-        start.hidden = !acquiring;
         start.disabled = running || !snapshot.canAcquire;
-        stop.hidden = !acquiring;
         stop.disabled = !running;
-        fire.hidden = !acquiring || timing !== 'triggered';
+        fire.hidden = timing !== 'triggered';
         fire.disabled = snapshot.state !== 'triggered' || !snapshot.supportsTrigger;
         fire.title = snapshot.supportsTrigger ? '' : 'The connected firmware does not support *TRG.';
         status.textContent = {idle: 'Ready', timed: 'Acquiring', triggered: 'Armed', fault: 'Stop required'}[snapshot.state];
-        if (acquiring && !snapshot.canAcquire) {
+        if (snapshot.state === 'idle' && !snapshot.canAcquire) {
             status.textContent = 'Assign cameras and a synchronizer to start.';
         }
         drawGroups();
@@ -274,7 +266,7 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
             if (revision !== version || closed) {
                 return;
             }
-            nextFrame = now + 1000 / (view === 'preview' ? Number(rates.preview) || 1 : 4);
+            nextFrame = now + 1000 / (snapshot.state === 'idle' ? frequency : 4);
             if (blob) {
                 URL.revokeObjectURL(imageUrl);
                 imageUrl = URL.createObjectURL(blob);
@@ -301,24 +293,17 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
         if (snapshot.state !== 'idle') {
             throw new Error('The capture host has not confirmed that acquisition stopped.');
         }
+        nextFrame = 0;
     }
 
-    for (const control of viewButtons) {
-        control.addEventListener('click', function switchView() {
-            if (control.dataset.view !== view) {
-                run(async function changeMode() {
-                    if (view === 'acquisition') {
-                        await stopAcquisition();
-                    }
-                    view = control.dataset.view;
-                    rate.value = rates[view];
-                    selected = null;
-                    setCameraList();
-                    render();
-                }, control);
-            }
-        });
-    }
+    saveTiffs.addEventListener('change', function toggleSaving() {
+        const enabled = saveTiffs.checked;
+        run(async function changeSaving() {
+            snapshot = await post('save-tiffs', {saveTiffs: enabled});
+            render();
+        }, saveTiffs);
+    });
+
     for (const radio of timings) {
         radio.addEventListener('change', function switchTiming() {
             run(async function changeTiming() {
@@ -332,13 +317,13 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
     }
 
     rate.addEventListener('change', function changeRate() {
-        if (!rate.checkValidity()) {
+        if (!rate.checkValidity() || !Number.isFinite(rate.valueAsNumber)) {
             run(async function invalidRate() {
                 throw new Error('Choose a rate within the displayed range.');
             }, rate);
             return;
         }
-        rates[view] = rate.value;
+        frequency = rate.valueAsNumber;
         nextFrame = 0;
     });
     camera.addEventListener('change', function selectCamera() {
@@ -409,11 +394,11 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
 
     const start = button('Start', function startCapture() {
         run(async function begin() {
-            if (timing === 'timed' && !rate.checkValidity()) {
+            if (timing === 'timed' && (!rate.checkValidity() || !Number.isFinite(rate.valueAsNumber))) {
                 throw new Error('Choose a valid acquisition rate.');
             }
             await applySettings();
-            snapshot = await post('start', {mode: timing, rate: Number(rates.acquisition)});
+            snapshot = await post('start', {mode: timing, rate: frequency});
             selected = null;
             setCameraList();
             render();
@@ -452,10 +437,12 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
         exit.click();
     });
 
+    dialog.body.inert = true;
+    dialog.footer.inert = true;
     await dialog.show(exit);
     window.addEventListener('pagehide', unload);
     await run(async function openSession() {
-        snapshot = await request(base, 'POST', {});
+        snapshot = await request(base, 'POST', {saveTiffs: false});
         Object.assign(exposures, snapshot.exposures);
         const preferred = snapshot.cameras.find(function sameCamera(item) {
             return item.deviceId === preferredCamera;

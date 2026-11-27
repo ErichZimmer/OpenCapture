@@ -2,11 +2,11 @@
 
 Open **Utilities → Capture Calibration Images**. Position the plate by hand or with the stage's own controls. OpenCapture records the optional **Z position** and **Units** entered by the operator.
 
-**Preview** refreshes the displayed camera at 1 Hz by default. Set its temporary **Exposure (µs)**, then select another camera to set its exposure. Previewing creates no capture groups.
+The window opens with **Live Preview** at 1 Hz and **Save TIFFs** unchecked. Select a camera to adjust its temporary **Exposure (µs)**. The camera selector changes the displayed frame. Each saved group includes all cameras assigned when the window opened.
 
-Under **Acquisition**, choose **Timed** and **Start** to save one complete group per trigger at the selected rate, initially 1 Hz. **On trigger → Start** arms all assigned cameras. The **Trigger** button requests a fresh trigger from a supported OpenSync build. The fixture supports this button. Each group contains the cameras assigned when the utility opened.
+Choose **Timed** and **Start** to acquire at the selected **Rate (Hz)**, or **On trigger** and **Start** to arm the cameras. The **Trigger** button requests a fresh trigger from a supported OpenSync build. The fixture supports this button. With **Save TIFFs** unchecked, acquired frames appear in the live image. Check it to write subsequent complete groups to the project and add them to **Saved groups**. You can toggle saving during a run. The setting applies at trigger time.
 
-**Stop** ends the current acquisition. Selecting a saved group, switching to **Preview**, or choosing **Exit** waits for acquisition to stop. Select a group and use the camera selector to review the original frames. **Remove…** asks for confirmation across all cameras. The next capture receives a new number. **Exit** restores the previous exposures and releases the capture host.
+**Stop** ends acquisition and returns to the idle live view. Selecting a saved group, changing between **Timed** and **On trigger**, or choosing **Exit** also waits for acquisition to stop. Select a group and use the camera selector to review its frames. **Live Preview** returns to the current camera image. **Remove…** asks for confirmation across all cameras. The next saved group receives a new number. **Exit** restores the previous exposures and releases the capture host.
 
 ## Dataset
 
