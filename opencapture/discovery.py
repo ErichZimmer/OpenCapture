@@ -187,7 +187,7 @@ class DeviceInventory:
             return result
 
     def _scan(self, result):
-        # Discovery must leave cameras closed and the trigger sequence idle.
+        # Discovery must never open a camera or start a trigger sequence.
         sources = (
             ('devices', 'OpenSync', 'opensync', scan_opensync),
             ('cameraDevices', 'GenICam', 'genicam', scan_genicam),
