@@ -356,6 +356,8 @@ class ProjectStore:
                 if added and not self.demo:
                     self.inventory.snapshot(refresh=True)
                     fresh, fresh_ids = self._records(identifier)
+                    if fresh["profileRevision"] != workspace["profileRevision"]:
+                        raise ProjectError("The profile library changed during discovery. Reopen the assignment.", 409)
                     if any(not fresh_ids[category].get(key, {}).get("connected") for key in added):
                         raise ProjectError("Refresh and select a connected device before making a new assignment.", 409)
                     workspace["opensync"][category] = fresh["opensync"][category]

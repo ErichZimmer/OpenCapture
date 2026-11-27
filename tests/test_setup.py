@@ -128,6 +128,21 @@ class SetupTests(unittest.TestCase):
         self.detected["cameraDevices"].append({**camera, "id": "gentl:Other:40192001"})
         self.assertEqual(live.put(url + "/cameras", json={"revision": 1, "cameras": assignments}).status_code, 422)
 
+    def test_manufacturer_qualifies_serial_across_legacy_and_native_assignments(self):
+        create_app(self.base / "legacy", profile_root=self.base / "profiles", demo=True)
+        legacy = create_app(self.base / "legacy", profile_root=self.base / "profiles", inventory=self.inventory).test_client()
+        other = {"id": "gentl:Other:40192001", "vendor": "Other", "serial": "40192001", "model": "Camera",
+                 "name": "Other Camera", "connection": "USB3", "port": "USB", "connected": True}
+        self.detected["cameraDevices"] = [other]
+        rows = self.ok(legacy.get("/api/projects/jet-experiment"))["opensync"]["cameraDevices"]
+        self.assertEqual({row["id"]: row["connected"] for row in rows}, {other["id"]: True, "camera-device-01": False})
+        basler = {**other, "id": "gentl:Basler:40192001", "vendor": "Basler", "name": "Basler Camera"}
+        self.detected["cameraDevices"].append(basler)
+        url = "/api/projects/" + self.create()["project"]["id"]
+        cameras = [{"deviceId": row["id"], "slot": f"cam{i}", "profileId": "camera-ace2"}
+                   for i, row in enumerate([other, basler])]
+        self.assertEqual(self.ok(self.client.put(url + "/cameras", json={"revision": 1, "cameras": cameras}))["project"]["cameras"], cameras)
+
     def test_new_camera_prefers_shared_replacement_for_archived_model_profile(self):
         camera = {"id": "cam-A", "name": "Bench", "model": "Bench", "serial": "A", "connection": "USB3",
                   "port": "USB3", "connected": True}
@@ -160,6 +175,22 @@ class SetupTests(unittest.TestCase):
             cameras = [{"deviceId": device["id"], "profileId": "camera-ace2", "slot": "cam0"}]
             self.assertEqual(client.put(url + "/cameras", json={"revision": 1, "cameras": cameras}).status_code, 409)
             self.assertEqual(self.ok(client.get(url))["project"]["cameras"], [])
+
+    def test_profile_revision_checked_after_new_device_scan(self):
+        profile = self.profile("cameraProfiles", "profile-race", {"name": "Concurrent", "adapter": "GenICam"})
+        self.detected["cameraDevices"] = [{"id": "cam-A", "name": "Concurrent", "model": "Concurrent", "serial": "A",
+                                           "connection": "USB3", "port": "USB3", "connected": True}]
+        url = "/api/projects/" + self.create()["project"]["id"]
+        def scan(refresh=False):
+            if refresh:
+                self.ok(self.client.delete("/api/profiles/cameraProfiles/profile-race", json={"revision": profile["revision"]}))
+            return copy.deepcopy(self.detected)
+        self.inventory.snapshot.side_effect = scan
+        payload = {"revision": 1, "profileRevision": profile["revision"],
+                   "cameras": [{"deviceId": "cam-A", "profileId": "profile-race", "slot": "cam0"}]}
+        self.assertEqual(self.client.put(url + "/cameras", json=payload).status_code, 409)
+        state = self.ok(self.client.get(url))["project"]
+        self.assertEqual((state["cameras"], state["revision"]), ([], 1))
 
     def test_opensync_pwa_filter_identity_and_transport(self):
         def info(com, vid, pid):

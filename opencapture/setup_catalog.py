@@ -1,6 +1,7 @@
 """Combine the shared setup library and live discovery with project-owned assignment records."""
 
 from .profiles import PROFILE_TYPES
+from .validation import camera_identity
 
 DEVICE_TYPES = ("cameraDevices", "devices")
 
@@ -28,22 +29,24 @@ def with_saved_records(definitions, project):
 
 
 def reconcile_camera_ids(devices, saved, assigned):
-    # V1 used project-local aliases. A uniquely matching serial keeps its original slot and ID.
-    by_serial = {}
+    # Keep a v1 alias only when it and one discovered device identify each other unambiguously.
+    candidates = {}
     for device in devices.values():
-        by_serial.setdefault(device["serial"], []).append(device)
-    legacy = [row for row in saved if row["id"] in assigned and not row["id"].startswith("gentl:")]
-    for row in legacy:
-        candidates = by_serial.get(row.get("serial"), [])
-        if row["id"] in devices or len(candidates) != 1:
+        vendor, serial = camera_identity(device)
+        candidates.setdefault(serial, []).append((vendor, device["id"]))
+    claims = {}
+    for row in saved:
+        alias = row["id"]
+        if alias not in assigned or alias in devices or alias.startswith("gentl:"):
             continue
-        live = candidates[0]
-        if live["id"] not in devices or live["id"] in assigned:
-            continue
-        if sum(item.get("serial") == row.get("serial") for item in legacy) != 1:
-            continue
-        devices.pop(live["id"])
-        devices[row["id"]] = {**live, "id": row["id"]}
+        vendor, serial = camera_identity(row)
+        matches = [key for found_vendor, key in candidates.get(serial, []) if not vendor or found_vendor == vendor]
+        if serial and len(matches) == 1 and matches[0] not in assigned:
+            claims.setdefault(matches[0], []).append(alias)
+    for native, aliases in claims.items():
+        if len(aliases) == 1:
+            alias = aliases[0]
+            devices[alias] = {**devices.pop(native), "id": alias}
 
 
 def workspace_catalog(saved, project, library, inventory, demo):

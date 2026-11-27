@@ -184,13 +184,27 @@ function laserDetails(profile = {}) {
     const fields = element('div', 'oc-laser-fields');
 
     const drafts = new Map([[profile.kind, profile]]);
+    const originals = new Map();
+    const changedKinds = new Set();
     function showKind(kind) {
-        if (fields.dataset.kind) {
-            drafts.set(fields.dataset.kind, readFields(fields));
+        const previous = fields.dataset.kind;
+        if (previous) {
+            const values = readFields(fields);
+            drafts.set(previous, values);
+            if (JSON.stringify(values) === originals.get(previous)) {
+                changedKinds.delete(previous);
+            } else {
+                changedKinds.add(previous);
+            }
         }
-        const values = drafts.get(kind) ?? {};
         fields.dataset.kind = kind;
-        fields.replaceChildren(...laserFields(values, kind));
+        fields.replaceChildren(...laserFields(drafts.get(kind) ?? {}, kind));
+        if (!originals.has(kind)) {
+            originals.set(kind, JSON.stringify(readFields(fields)));
+        }
+        fields.dataset.otherEdits = String(Array.from(changedKinds).some(function inactive(value) {
+            return value !== kind;
+        }));
     }
 
     if (profile.kind) {
@@ -280,7 +294,7 @@ export async function showProfiles(kind, library, project, commit, trigger) {
         markEdited();
     }
 
-    async function selectDraft(record) {
+    async function selectDraft(record, origin) {
         if (dialog.body.inert || (record && selected?.id === record.id)) {
             return;
         }
@@ -289,7 +303,8 @@ export async function showProfiles(kind, library, project, commit, trigger) {
             || Array.from(form.querySelectorAll('input[type="number"]')).some(function entered(control) {
                 return control.value !== '';
             });
-        if (hasValues && JSON.stringify(values) !== baseline) {
+        const inactiveEdits = form.querySelector('.oc-laser-fields')?.dataset.otherEdits === 'true';
+        if (inactiveEdits || (hasValues && JSON.stringify(values) !== baseline)) {
             const release = holdDialog(dialog);
             let discard = false;
             try {
@@ -307,6 +322,7 @@ export async function showProfiles(kind, library, project, commit, trigger) {
                 release();
             }
             if (!discard) {
+                origin.focus({preventScroll: true});
                 return;
             }
         }
@@ -345,12 +361,12 @@ export async function showProfiles(kind, library, project, commit, trigger) {
         }
     }
 
-    const create = button('New Profile', function newProfile() {
-        return selectDraft();
+    const create = button('New Profile', function newProfile(event) {
+        return selectDraft(undefined, event.currentTarget);
     }, 'oc-button oc-profile-new');
     for (const record of records) {
-        const item = button(record.name, function chooseProfile() {
-            return selectDraft(record);
+        const item = button(record.name, function chooseProfile(event) {
+            return selectDraft(record, event.currentTarget);
         }, 'oc-profile-item');
         item.dataset.profile = record.id;
         items.append(item);

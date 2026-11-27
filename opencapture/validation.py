@@ -178,13 +178,25 @@ def validate_synchronizer(value, ids, *, allow_legacy_inputs=False):
         )
 
 
+def camera_identity(device):
+    # V1 sample records carry the manufacturer in the display name. Native GenTL IDs qualify the serial.
+    vendor = device.get("vendor") or ""
+    identifier = device["id"]
+    parts = identifier.split(":", 2)
+    if not vendor and len(parts) == 3 and parts[0] == "gentl":
+        vendor = parts[1]
+    if not vendor and device.get("name", "").casefold().startswith("basler "):
+        vendor = "Basler"
+    return vendor.strip().casefold(), str(device.get("serial") or "").strip()
+
+
 def validate_cameras(value, ids, *, reading=False):
     if not isinstance(value, list) or len(value) > 12:
         raise ProjectError("Assign up to twelve project cameras.")
 
     devices = set()
     slots = set()
-    serials = set()
+    manufacturers = {}
     for camera in value:
         fields = ("deviceId", "profileId", "slot")
         object_fields(camera, fields, fields)
@@ -196,9 +208,10 @@ def validate_cameras(value, ids, *, reading=False):
         if slot in slots or camera["deviceId"] in devices:
             raise ProjectError("Assign each camera and project slot at most once.")
 
-        serial = ids["cameraDevices"][camera["deviceId"]].get("serial")
-        if not reading and serial and serial in serials:
-            raise ProjectError("Assign each physical camera serial number to only one project slot.")
-        serials.add(serial)
+        vendor, serial = camera_identity(ids["cameraDevices"][camera["deviceId"]])
+        vendors = manufacturers.setdefault(serial, set())
+        if not reading and serial and vendors and (not vendor or "" in vendors or vendor in vendors):
+            raise ProjectError("Assign each physical camera to only one project slot.")
+        vendors.add(vendor)
         slots.add(slot)
         devices.add(camera["deviceId"])

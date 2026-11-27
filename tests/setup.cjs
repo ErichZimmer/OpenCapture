@@ -44,7 +44,23 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await save(profiles);
     await editProfiles('Laser');
     assert.equal(await profiles.getByLabel('Profile name', {exact: true}).inputValue(), '');
-    await profiles.getByRole('radio', {name: 'Diode'}).check();
+    const flashlamp = profiles.getByRole('radio', {name: 'Flashlamp'});
+    const diode = profiles.getByRole('radio', {name: 'Diode'});
+    await flashlamp.check();
+    const width = profiles.getByLabel('Oscillator 1, Flashlamp TTL pulse width (µs)', {exact: true});
+    await width.fill('123');
+    await diode.check();
+    const newProfile = profiles.getByRole('button', {name: 'New Profile'});
+    await newProfile.click();
+    await page.locator('html-import.oc-message').getByRole('button', {name: 'Keep editing'}).click();
+    await page.waitForFunction(function newProfileFocused() {
+        return document.activeElement?.textContent === 'New Profile';
+    });
+    await flashlamp.check();
+    assert.equal(await width.inputValue(), '123');
+    await newProfile.click();
+    await page.locator('html-import.oc-message').getByRole('button', {name: 'Discard', exact: true}).click();
+    await diode.check();
     await profiles.getByLabel('Profile name', {exact: true}).fill('Bench diode');
     await profiles.getByLabel('Minimum separation (µs)').fill('2.5');
     await save(profiles);
