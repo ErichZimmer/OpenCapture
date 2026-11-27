@@ -18,7 +18,7 @@ On Linux, use `python3 -m venv .venv` and `.venv/bin/python`. Open [OpenCapture]
 
 Choose **Projects → Create Project** and browse to a parent folder within the capture root. The root defaults to `.opencapture/projects/` in the launch directory. Select another with `--projects DIRECTORY` or `OPENCAPTURE_PROJECT_ROOT`. New projects use their name as the folder name. Their stable ID survives renaming or moving the folder within the root. The load dialog browses the same folders and opens existing v1 projects.
 
-**Project Settings** and the **project.json** tree entry edit the project's properties and notes. **Image layout** is chosen at creation. The sidebar lists real image directories and downloadable TIFFs under **images** and **calibration**. The device and notes shortcuts edit records in `project.json`. Saves check the project revision and replace that file atomically. Cancel discards the open draft. A failed save leaves it available for correction.
+**Project Settings** and the **project.json** tree entry edit the project's properties and notes. **Image layout** is chosen at creation. The sidebar lists real image directories and downloadable TIFFs under **images** and **calibration**. A new project's **devices** folder starts empty. Saving a synchronizer assignment adds a shortcut named for the assigned device. It stays visible while the device is offline and disappears when the assignment is removed. Device and notes shortcuts edit records in `project.json`. Saves check the project revision and replace that file atomically. Cancel discards the open draft. A failed save leaves it available for correction.
 
 ## Shared profiles
 

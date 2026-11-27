@@ -33,18 +33,29 @@ function treeFile(list, label, command) {
     return button;
 }
 
-function renderCameraFiles(list, cameras) {
+function renderDeviceFiles(list, cameras, synchronizer) {
     const existing = new Map();
     for (const item of list.children) {
-        existing.set(item.dataset.slot, item);
+        existing.set(item.dataset.entry, item);
     }
+
     const files = [];
-    for (const {slot} of cameras) {
-        const item = existing.get(slot) ?? treeFile(list, `${slot}.json`, 'cameras');
-        item.dataset.slot = slot;
-        item.title = 'View the camera assignment stored in project.json';
+    function addFile(key, label, command, title) {
+        const item = existing.get(key) ?? treeFile(list, label, command);
+        item.dataset.entry = key;
+        item.querySelector('span').textContent = label;
+        item.title = title;
         files.push(item);
     }
+
+    for (const {slot} of cameras) {
+        addFile(slot, `${slot}.json`, 'cameras', 'View the camera assignment stored in project.json');
+    }
+    if (synchronizer) {
+        const name = synchronizer.name.trim() || 'Synchronizer';
+        addFile('synchronizer', `${name.toLowerCase()}.json`, 'synchronizer', `View the assignment for ${name}`);
+    }
+
     list.replaceChildren(...files);
 }
 
@@ -124,9 +135,7 @@ function renderTree(container, project, demo) {
         readFolderOnOpen(calibration, project.id, 'calibration');
     }
     const devices = treeFolder(contents, 'devices', true);
-    const cameraFiles = htmlElement('div', 'ws-camera-files');
-    devices.append(cameraFiles);
-    treeFile(devices, 'opensync.json', 'synchronizer');
+    devices.classList.add('ws-device-files');
     treeFile(contents, 'project.json', 'settings');
     treeFile(contents, 'notes.md', 'notes').title = 'Edit the notes stored in project.json';
 }
@@ -153,10 +162,10 @@ function deviceCard(key, command, symbol, name, description) {
     return button;
 }
 
-function renderDevices(container, project, definitions) {
+function renderDevices(container, cameras, cameraDevices, synchronizer) {
     const cards = [];
-    for (const assignment of project.cameras) {
-        const device = findDevice(definitions.cameraDevices, assignment.deviceId);
+    for (const assignment of cameras) {
+        const device = findDevice(cameraDevices, assignment.deviceId);
         const card = deviceCard(assignment.slot, 'cameras', 'camera', assignment.slot, device.name);
         const meta = htmlElement('span', 'ws-device-meta');
         meta.append(`${device.connection} · `);
@@ -172,7 +181,6 @@ function renderDevices(container, project, definitions) {
         cards.push(deviceCard('camera', 'cameras', 'camera', 'Assign cameras…', 'No cameras assigned'));
     }
 
-    const synchronizer = findDevice(definitions.devices, project.synchronizer?.deviceId);
     let description = 'No synchronizer assigned';
     if (synchronizer) {
         description = synchronizer.connected ? 'Connected' : 'Offline';
@@ -397,7 +405,8 @@ export function mountWorkspace(element, actions) {
         } else if (renamed) {
             tree.querySelector('summary span').textContent = next.project.name;
         }
-        renderCameraFiles(tree.querySelector('.ws-camera-files'), next.project.cameras);
+        const synchronizer = findDevice(next.opensync.devices, next.project.synchronizer.deviceId);
+        renderDeviceFiles(tree.querySelector('.ws-device-files'), next.project.cameras, synchronizer);
         if (next.demo && next.project.sampleFrames) {
             renderSampleFiles(tree.querySelector('.ws-sample-images'), next.project.cameras);
         }
@@ -428,7 +437,7 @@ export function mountWorkspace(element, actions) {
         resultItem.setAttribute('aria-disabled', String(!hasCamera));
         resultItem.title = submit.title;
 
-        renderDevices(devices, next.project, next.opensync);
+        renderDevices(devices, next.project.cameras, next.opensync.cameraDevices, synchronizer);
         updateFrame();
         element.querySelector('#workspace-status').textContent = 'Ready';
         element.querySelector('.ws-status').classList.add('is-loaded');

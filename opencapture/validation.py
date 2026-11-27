@@ -70,47 +70,47 @@ def catalog_index(definitions):
         or type(definitions.get("schemaVersion")) is not int
         or definitions["schemaVersion"] != 1
     ):
-        raise ProjectError("Unsupported opensync.json schema.", 409)
+        raise ProjectError("Unsupported device catalog schema.", 409)
 
     ids = {}
     for category in CATALOGS:
         records = definitions.get(category)
         if not isinstance(records, list):
-            raise ProjectError(f"Missing {category} in opensync.json.", 409)
+            raise ProjectError(f"Missing {category} in the device catalog.", 409)
 
         values = {}
         for record in records:
             if not isinstance(record, dict) or not isinstance(record.get("name"), str):
-                raise ProjectError(f"Invalid {category} record in opensync.json.", 409)
+                raise ProjectError(f"Invalid {category} record in the device catalog.", 409)
 
             identifier = record.get("id")
             if not isinstance(identifier, str) or not identifier or identifier in values:
-                raise ProjectError(f"Invalid or duplicate {category} ID in opensync.json.", 409)
+                raise ProjectError(f"Invalid or duplicate {category} ID in the device catalog.", 409)
             values[identifier] = record
         ids[category] = values
 
     for profile in definitions["profiles"]:
         counts = [profile.get(key) for key in ("outputChannels", "triggerChannels", "gateChannels")]
         if any(type(count) is not int or count < 0 for count in counts) or counts[0] == 0:
-            raise ProjectError("Invalid synchronizer profile channel counts in opensync.json.", 409)
+            raise ProjectError("Invalid synchronizer profile channel counts in the device catalog.", 409)
         if any(count > MAX_PROFILE_CHANNELS for count in counts):
             raise ProjectError(f"The prototype editor supports up to {MAX_PROFILE_CHANNELS} channels per kind.", 409)
 
     for profile in definitions["laserProfiles"]:
         if profile.get("kind") not in ("flashlamp", "diode"):
-            raise ProjectError("Unknown laser profile type in opensync.json.", 409)
+            raise ProjectError("Unknown laser profile type in the device catalog.", 409)
         if profile["kind"] == "flashlamp":
             oscillators = profile.get("oscillators")
             if (
                 not isinstance(oscillators, list) or not oscillators
                 or not all(isinstance(item, dict) for item in oscillators)
             ):
-                raise ProjectError("Missing flashlamp oscillator definitions in opensync.json.", 409)
+                raise ProjectError("Missing flashlamp oscillator definitions in the device catalog.", 409)
 
     for camera in definitions["cameraDevices"]:
         default = camera.get("defaultProfileId")
         if default is not None and (not isinstance(default, str) or default not in ids["cameraProfiles"]):
-            raise ProjectError("Unknown default camera profile in opensync.json.", 409)
+            raise ProjectError("Unknown default camera profile in the device catalog.", 409)
     return ids
 
 

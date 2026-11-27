@@ -12,8 +12,9 @@ from pathlib import Path
 
 from filelock import FileLock
 
+from .profiles import PROFILE_TYPES
 from .project_folders import choose_parent, folder_part, project_directories, safe_child
-from .setup_catalog import device_ids, remember_assignment, with_saved_records, workspace_catalog
+from .setup_catalog import DEVICE_TYPES, device_ids, remember_assignment, with_saved_records, workspace_catalog
 from .validation import (
     SETTINGS, ProjectError, catalog_index, object_fields, settings_changes,
     validate_cameras, validate_synchronizer,
@@ -112,6 +113,12 @@ class ProjectStore:
         self.inventory = inventory
         self.demo = demo
 
+        self.default_definitions = read_record(SAMPLES / "opensync.json")
+        if not demo:
+            # Live projects keep their own assignment records and share only the default routing choices.
+            for category in DEVICE_TYPES + PROFILE_TYPES:
+                self.default_definitions[category] = []
+
         with self.lock:
             if not demo:
                 return
@@ -184,10 +191,15 @@ class ProjectStore:
         return {"projects": sorted(projects, key=lambda item: item["name"].casefold()),
                 "defaultId": DEFAULT_PROJECT, "root": ROOT, "demo": True}
 
+    def _definitions(self, folder, project):
+        legacy = contained_path(folder, "opensync.json")
+        if project.get("setupVersion") != 2 or legacy.exists():
+            return read_record(legacy)
+        return self.default_definitions
+
     def _records(self, identifier):
         folder = self._folder(identifier)
         project = read_record(contained_path(folder, "project.json"))
-        definitions = read_record(contained_path(folder, "opensync.json"))
         if (
             not isinstance(project, dict) or type(project.get("schemaVersion")) is not int
             or project["schemaVersion"] != 1
@@ -196,6 +208,7 @@ class ProjectStore:
         ):
             raise ProjectError("Unsupported or inconsistent project.json.", 409)
 
+        definitions = self._definitions(folder, project)
         try:
             stored = with_saved_records(definitions, project)
             ids = catalog_index(stored)
@@ -250,27 +263,25 @@ class ProjectStore:
 
     def _create(self, identifier, settings, sample_frames=False, destination=None):
         project = read_record(SAMPLES / "project.json")
-        definitions = read_record(SAMPLES / "opensync.json")
         project.update(settings)
         project.update(id=identifier, revision=1, sampleFrames=sample_frames)
-        if not self.demo:
+        if not sample_frames:
             project["setupVersion"] = 2
             project["cameras"] = []
             project["synchronizer"] = {"deviceId": None, "profileId": None, "laserProfileId": None,
                                        "outputs": [], "trigger": [], "gate": [], "registrations": []}
-            for key in ("devices", "cameraDevices", "profiles", "cameraProfiles", "laserProfiles"):
-                definitions[key] = []
             self.library.read()
         destination = destination or self.root / identifier
 
-        # Publish the pair together so a project is never visible with one missing file.
+        # Publish the completed directory in one rename.
         with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".create-") as staging:
             stage = Path(staging)
             if not self.demo:
                 (stage / "images").mkdir()
                 (stage / "calibration").mkdir()
             write_record(stage / "project.json", project)
-            write_record(stage / "opensync.json", definitions)
+            if sample_frames:
+                write_record(stage / "opensync.json", self.default_definitions)
             stage.rename(destination)
         return self.load(identifier)
 
@@ -345,7 +356,7 @@ class ProjectStore:
                         # Preserve the saved channel plan, including valid legacy input representations.
                         changes = {**project[section], **changes}
                     if registration_only:
-                        stored = read_record(contained_path(self._folder(identifier), "opensync.json"))
+                        stored = self._definitions(self._folder(identifier), project)
                         frozen = with_saved_records(stored, project)
                         ids["profiles"].update({p["id"]: p for p in frozen["profiles"] if p["id"] == changes["profileId"]})
                     validate_synchronizer(changes, ids, allow_legacy_inputs=registration_only)
@@ -371,7 +382,7 @@ class ProjectStore:
                             (row["deviceId"], row["profileId"]) not in retained):
                         raise ProjectError("Choose a current shared profile for a new assignment.")
                 project[section] = changes
-                if not self.demo or workspace["profileRevision"] > 1:
+                if not self.demo or project.get("setupVersion") == 2 or workspace["profileRevision"] > 1:
                     catalog = {**workspace["opensync"], "profiles": list(ids["profiles"].values())}
                     remember_assignment(project, section, catalog, registration_only=registration_only)
 

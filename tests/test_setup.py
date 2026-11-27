@@ -1,4 +1,5 @@
 import copy
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -45,6 +46,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual((project["cameras"], project["synchronizer"]["registrations"]), ([], []))
         self.assertEqual(workspace["opensync"]["cameraDevices"], [])
         self.assertEqual(Path(workspace["projectPath"]), root / "Lab 2" / "Jet run")
+        self.assertFalse((Path(workspace["projectPath"]) / "opensync.json").exists())
         url = "/api/projects/" + project["id"]
         self.assertEqual(self.application().post("/api/projects", json=data).status_code, 200)
         self.assertEqual(self.application().post("/api/projects", json={**data, "parent": ""}).status_code, 409)
@@ -112,6 +114,25 @@ class SetupTests(unittest.TestCase):
         self.ok(self.client.put(url + "/cameras", json={"revision": 3, "cameras": []}))
         final = self.ok(self.client.put(url + "/synchronizer", json={"revision": 4, "synchronizer": {"deviceId": None, "registrations": []}}))
         self.assertEqual((final["opensync"]["devices"], final["opensync"]["cameraDevices"]), ([], []))
+        self.assertFalse((Path(workspace["projectPath"]) / "opensync.json").exists())
+
+    def test_existing_v2_project_retains_its_legacy_routing_catalog(self):
+        workspace = self.create()
+        url = "/api/projects/" + workspace["project"]["id"]
+        catalog = workspace["opensync"]
+        catalog["outputFunctions"].append({"id": "bench-out", "name": "Bench output"})
+        legacy = Path(workspace["projectPath"]) / "opensync.json"
+        contents = json.dumps(catalog).encode("utf-8")
+        legacy.write_bytes(contents)
+
+        device = {"id": "sync-A", "name": "Bench timer", "port": "COM5", "connected": True}
+        self.detected["devices"] = [device]
+        assignment = {"deviceId": device["id"], "profileId": "sync-standard", "laserProfileId": None,
+                      "outputs": ["bench-out"] * 8, "trigger": "disabled", "gate": "disabled",
+                      "registrations": [{"deviceId": device["id"], "profileId": "sync-standard"}]}
+        self.ok(self.client.put(url + "/synchronizer", json={"revision": 1, "synchronizer": assignment}))
+        self.assertEqual(self.ok(self.application().get(url))["project"]["synchronizer"], assignment)
+        self.assertEqual(legacy.read_bytes(), contents)
 
     def test_legacy_camera_matches_a_single_physical_serial(self):
         create_app(self.base / "legacy", profile_root=self.base / "profiles", demo=True)

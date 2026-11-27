@@ -448,6 +448,8 @@ class ProjectAPITests(unittest.TestCase):
         project = created.get_json()["project"]
         url = "/api/projects/" + project["id"]
         self.assertFalse(project["sampleFrames"])
+        self.assertIsNone(project["synchronizer"]["deviceId"])
+        self.assertFalse((self.root / project["id"] / "opensync.json").exists())
         self.assertEqual(project["notes"], "First line\nSecond line")
         self.assertIn({"id": project["id"], "name": project["name"]}, self.client.get("/api/projects").get_json()["projects"])
 
@@ -514,13 +516,13 @@ class ProjectAPITests(unittest.TestCase):
 
         write_record = store.write_record
 
-        def fail_second_write(path, value):
-            if path.name == "opensync.json":
+        def fail_project_write(path, value):
+            write_record(path, value)
+            if path.name == "project.json":
                 raise OSError("test storage failure")
-            return write_record(path, value)
 
         original = self.client.get("/api/projects").get_json()
-        with mock.patch("opencapture.store.write_record", side_effect=fail_second_write):
+        with mock.patch("opencapture.store.write_record", side_effect=fail_project_write):
             with self.assertLogs(self.app.logger, "ERROR"):
                 response = self.client.post("/api/projects", json={"name": "Unpublished"})
         self.assertEqual(response.status_code, 500)

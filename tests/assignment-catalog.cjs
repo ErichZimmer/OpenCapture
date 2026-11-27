@@ -105,6 +105,8 @@ async function verifyUnregistration(page, projectFile, original) {
     await page.reload();
     const syncCard = page.locator('[data-device-key="synchronizer"]');
     await syncCard.getByText('No synchronizer assigned').waitFor();
+    const treeEntry = page.locator('#project-tree [data-command="synchronizer"]');
+    assert.equal(await treeEntry.count(), 0);
     await syncCard.click();
     assert.ok(await profile.isDisabled());
     assert.equal(await main.isChecked(), false);
@@ -136,6 +138,7 @@ async function verifyUnregistration(page, projectFile, original) {
     assert.deepEqual(restored.outputs, original.outputs.slice(0, 4));
     assert.deepEqual(restored.registrations, [spareRegistration]);
     await syncCard.getByText('Connected', {exact: true}).waitFor();
+    assert.deepEqual(await treeEntry.allTextContents(), ['opensync spare.json']);
 
     await syncCard.click();
     await removeSpare.click();

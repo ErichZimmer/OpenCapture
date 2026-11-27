@@ -10,6 +10,15 @@ export async function createDialog(title, variant, trigger) {
     host.setAttribute('data-once', '');
     host.dataset.label = title;
 
+    const folder = trigger?.closest('#project-tree details');
+    if (folder) {
+        host.addEventListener('modal-closed', function returnToFolder() {
+            if (!trigger.isConnected && folder.isConnected) {
+                folder.querySelector('summary').focus({preventScroll: true});
+            }
+        }, {once: true});
+    }
+
     const heading = element('h2', 'oc-dialog-title', title);
     heading.slot = 'header';
     const body = element('div', 'oc-dialog-body');
