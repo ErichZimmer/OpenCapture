@@ -9,12 +9,13 @@ import stat
 import tempfile
 import uuid
 from copy import deepcopy
+from itertools import chain
 from pathlib import Path
 
 from filelock import FileLock
 
 from .profiles import PROFILE_TYPES
-from .project_folders import choose_parent, folder_part, project_directories, safe_child
+from .project_folders import browsable_project_path, project_directories, project_parent, safe_child
 from .setup_catalog import DEVICE_TYPES, device_ids, remember_assignment, with_saved_records, workspace_catalog
 from .validation import (
     SETTINGS, ProjectError, catalog_index, object_fields, settings_changes,
@@ -132,65 +133,62 @@ class ProjectStore:
         if not valid_folder_id(identifier):
             raise ProjectError("Unknown project.", 404)
         folder = contained_path(self.root, identifier)
-        if not self.demo:
-            matches = [entry for entry, record in self._locations() if record.get("id") == identifier]
-            if len(matches) > 1:
-                raise ProjectError("Two project folders have the same project ID.", 409)
-            if matches:
-                return matches[0]
-            raise ProjectError("Unknown project.", 404)
-        if not folder.is_dir():
-            raise ProjectError("Unknown project.", 404)
-        return folder
+        matches = [entry for entry, record in self._locations(identifier) if record["id"] == identifier]
+        if len(matches) > 1:
+            raise ProjectError("Two project folders have the same project ID.", 409)
+        if matches:
+            return matches[0]
+        if self.demo and folder.is_dir():
+            return folder
+        raise ProjectError("Unknown project or unavailable project folder.", 404)
 
-    def _locations(self):
-        for folder in project_directories(self.root):
+    def _saved_locations(self):
+        index = contained_path(self.root, ".project-locations.json")
+        locations = read_record(index) if index.exists() else {}
+        if not isinstance(locations, dict) or any(
+            not valid_folder_id(key) or not isinstance(path, str) or "\x00" in path or not Path(path).is_absolute()
+            for key, path in locations.items()
+        ):
+            raise ProjectError("Invalid saved project locations.", 409)
+        return locations
+
+    def _locations(self, identifier=None):
+        local = ((None, folder) for folder in project_directories(self.root))
+        linked = ((key, Path(path)) for key, path in self._saved_locations().items()
+                  if identifier is None or key == identifier)
+        seen = set()
+        for expected, folder in chain(local, linked):
+            if folder in seen:
+                continue
             try:
                 record = read_record(contained_path(folder, "project.json"))
-                if isinstance(record, dict) and isinstance(record.get("id"), str) and valid_folder_id(record["id"]):
+                if (isinstance(record, dict) and isinstance(record.get("id"), str) and valid_folder_id(record["id"])
+                        and (expected is None or expected == record["id"])):
+                    seen.add(folder)
                     yield folder, record
-            except (OSError, ProjectError):
-                continue
+            except (OSError, ProjectError, RuntimeError) as error:
+                if (self.demo and expected is None and folder.parent == self.root and valid_folder_id(folder.name)
+                        and getattr(error, "status", None) != 403):
+                    yield folder, {"id": folder.name, "name": folder.name}
 
     def list_projects(self):
-        if not self.demo:
-            with self.lock:
-                locations = list(self._locations())
-                projects = [{"id": data["id"], "name": data.get("name", folder.name),
-                             "folder": folder.relative_to(self.root).as_posix()} for folder, data in locations]
-                live_ids = {data["id"] for _, data in locations if data.get("setupVersion") == 2}
-            projects.sort(key=lambda entry: str(entry["name"]).casefold())
-            initial = next((entry["id"] for entry in projects if entry["id"] in live_ids), None)
-            return {"projects": projects, "defaultId": initial,
-                    "root": {**ROOT, "path": str(self.root)}, "demo": False}
         projects = []
-        for folder in self.root.iterdir():
-            if not valid_folder_id(folder.name):
-                continue
+        live_ids = set()
+        with self.lock:
+            for folder, record in self._locations():
+                entry = {"id": record["id"], "name": record.get("name", folder.name)}
+                relative = browsable_project_path(self.root, folder)
+                if relative is None:
+                    entry["projectPath"] = str(folder)
+                elif not self.demo or relative != record["id"]:
+                    entry["folder"] = relative
+                if record.get("setupVersion") == 2:
+                    live_ids.add(record["id"])
+                projects.append(entry)
 
-            # An open read handle prevents atomic replacement on Windows. Release the lock between entries.
-            with self.lock:
-                try:
-                    folder = contained_path(self.root, folder.name)
-                    if not folder.is_dir():
-                        continue
-                    project_path = contained_path(folder, "project.json")
-                    if not project_path.is_file():
-                        continue
-                    project = read_record(project_path)
-                    name = project.get("name") if isinstance(project, dict) else None
-                except ProjectError as error:
-                    if error.status == 403:
-                        continue
-                    name = None
-                except OSError:
-                    # Preserve access to other projects; opening this entry reports its storage error.
-                    name = None
-
-            projects.append({"id": folder.name, "name": name if isinstance(name, str) else folder.name})
-
-        return {"projects": sorted(projects, key=lambda item: item["name"].casefold()),
-                "defaultId": DEFAULT_PROJECT, "root": ROOT, "demo": True}
+        projects.sort(key=lambda entry: str(entry["name"]).casefold())
+        initial = DEFAULT_PROJECT if self.demo else next((p["id"] for p in projects if p["id"] in live_ids), None)
+        return {"projects": projects, "defaultId": initial, "root": {**ROOT, "path": str(self.root)}, "demo": self.demo}
 
     def _definitions(self, folder, project):
         legacy = contained_path(folder, "opensync.json")
@@ -262,6 +260,21 @@ class ProjectStore:
             folder.mkdir(exist_ok=True)
             return folder
 
+    def _publish(self, stage, destination, identifier):
+        if browsable_project_path(self.root, destination) is not None:
+            stage.rename(destination)
+            return
+
+        # Record just this project before publishing it, so a restart can find the committed directory.
+        index = contained_path(self.root, ".project-locations.json")
+        locations = self._saved_locations()
+        write_record(index, {**locations, identifier: str(destination)})
+        try:
+            stage.rename(destination)
+        except OSError:
+            write_record(index, locations)
+            raise
+
     def _create(self, identifier, settings, sample_frames=False, destination=None):
         project = read_record(SAMPLES / "project.json")
         project.update(settings)
@@ -277,13 +290,13 @@ class ProjectStore:
         # Publish the completed directory in one rename.
         with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".create-") as staging:
             stage = Path(staging)
-            if not self.demo:
+            if not sample_frames:
                 (stage / "images").mkdir()
                 (stage / "calibration").mkdir()
             write_record(stage / "project.json", project)
             if sample_frames:
                 write_record(stage / "opensync.json", self.default_definitions)
-            stage.rename(destination)
+            self._publish(stage, destination, identifier)
         return self.load(identifier)
 
     def create(self, body):
@@ -297,13 +310,13 @@ class ProjectStore:
             raise ProjectError("The project creation ID must be a canonical UUID.")
 
         identifier = "p-" + token.replace("-", "")
-        parent = body.get("parent", "")
-        intent = {**changes, "parent": parent} if parent else changes
+        parent = project_parent(self.root, body.get("parent", ""))
+        parent_key = parent.relative_to(self.root).as_posix() if parent.is_relative_to(self.root) else os.path.normcase(str(parent))
+        intent = changes if parent == self.root else {**changes, "parent": parent_key}
         encoded = json.dumps(intent, sort_keys=True, separators=(",", ":")).encode("utf-8")
         fingerprint = hashlib.sha256(encoded).hexdigest()
         with self.lock:
-            exists = (contained_path(self.root, identifier).exists() if self.demo else
-                      any(data["id"] == identifier for _, data in self._locations()))
+            exists = any(data["id"] == identifier for _, data in self._locations(identifier))
             if exists:
                 workspace, _ = self._records(identifier)
                 if workspace["project"].get("creationFingerprint") != fingerprint:
@@ -316,11 +329,12 @@ class ProjectStore:
                 return workspace, False
 
             # Publish the fingerprint and project together so a lost success response can be retried after restart.
-            destination = None
-            if not self.demo:
-                destination = safe_child(choose_parent(self.root, parent), folder_part(changes["name"]))
-                if destination.exists():
-                    raise ProjectError("A folder with this project name already exists in the selected parent.", 409)
+            destination = self.root / identifier if self.demo and "parent" not in body else safe_child(parent, changes["name"])
+            recorded = self._saved_locations().get(identifier)
+            if recorded and Path(recorded) != destination:
+                raise ProjectError("This draft already belongs to a project in another folder.", 409)
+            if destination.exists():
+                raise ProjectError("A folder with this project name already exists in the selected parent.", 409)
             workspace = self._create(identifier, {**changes, "creationFingerprint": fingerprint}, destination=destination)
             return workspace, True
 
@@ -331,7 +345,8 @@ class ProjectStore:
         if type(body["revision"]) is not int or body["revision"] < 1:
             raise ProjectError("A valid project revision is required.")
 
-        with self.lock:
+        # The selected directory can also be opened by an instance with a different capture root.
+        with self.lock, project_lock(self._folder(identifier)):
             workspace, ids = self._records(identifier)
             project = workspace["project"]
             if body["revision"] != project["revision"]:

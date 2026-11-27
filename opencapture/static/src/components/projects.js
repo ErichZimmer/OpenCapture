@@ -1,5 +1,5 @@
 import {button, element, field, icon, input, select} from './controls.js';
-import {chooseHostLocation, hostPath} from './folders.js';
+import {chooseParentFolder, hostPath, showHostProjectList} from './folders.js';
 import {addSaveActions, createDialog, holdDialog, showError} from './dialog.js';
 
 function choices(values) {
@@ -72,44 +72,6 @@ function addTabs(parent, properties, notes, openNotes) {
     parent.append(bar, ...panels);
 }
 
-async function chooseRoot(root, parent) {
-    const chooser = await createDialog('Choose Parent Folder', 'message');
-    if (!parent.host.isConnected || !parent.host.opened) {
-        await chooser.close();
-        return;
-    }
-
-    const location = element('label', 'oc-folder-row');
-    const radio = input(root.id, 'radio');
-    radio.name = 'capture-host-root';
-    radio.checked = true;
-    const icon = element('span', 'oc-folder-icon');
-    icon.setAttribute('aria-hidden', 'true');
-    location.append(radio, icon, element('span', '', root.name));
-    chooser.body.append(element('p', 'oc-context-note', 'Available on the capture host'), location);
-
-    let selected;
-    const selectRoot = button(
-        'Select Folder',
-        async function acceptRoot() {
-            if (radio.checked) {
-                selected = root;
-                await chooser.close();
-            }
-        },
-        'oc-button oc-primary'
-    );
-    chooser.footer.append(button('Cancel', chooser.close), selectRoot);
-    parent.host.addEventListener('modal-closed', chooser.close, {once: true});
-    try {
-        await chooser.showUntilClosed(radio);
-    } finally {
-        parent.host.removeEventListener('modal-closed', chooser.close);
-    }
-
-    return selected;
-}
-
 export async function showProjectEditor(project, root, commit, trigger, openNotes = false) {
     const creating = !project;
     const heading = creating ? 'Create Project' : 'Project Settings';
@@ -122,11 +84,11 @@ export async function showProjectEditor(project, root, commit, trigger, openNote
     name.placeholder = 'Jet experiment';
     properties.append(field('Project name', name));
 
-    let parentRoot = root;
+    const parentPath = input(root.path);
     if (creating) {
         const folder = element('div', 'oc-folder-field');
-        const path = input(root.path ?? root.name);
-        path.readOnly = true;
+        parentPath.required = true;
+        parentPath.addEventListener('input', updatePath);
         const browse = button(
             'Browse...',
             async function browseRoots() {
@@ -136,12 +98,9 @@ export async function showProjectEditor(project, root, commit, trigger, openNote
 
                 const release = holdDialog(dialog);
                 try {
-                    const selected = root.path
-                        ? await chooseHostLocation(root, dialog, {initial: parentRoot.relative ?? ''})
-                        : await chooseRoot(root, dialog);
-                    if (selected) {
-                        parentRoot = selected;
-                        path.value = selected.name;
+                    const selected = await chooseParentFolder(root, parentPath.value, browse);
+                    if (selected && dialog.host.opened) {
+                        parentPath.value = selected;
                         updatePath();
                     }
                 } catch (error) {
@@ -156,21 +115,19 @@ export async function showProjectEditor(project, root, commit, trigger, openNote
                 }
             }
         );
-        folder.append(field('Parent folder', path), browse);
+        folder.append(field('Parent folder', parentPath), browse);
         properties.append(folder);
     }
 
     const pathRow = element('p', 'oc-path-row');
-    const pathValue = creating ? `${root.name} / assigned on creation` : `${root.name} / ${project.id}`;
-    pathRow.append(element('strong', '', 'Project path'), element('span', '', pathValue));
+    pathRow.append(element('strong', '', 'Project path'), element('span'));
     function updatePath() {
-        if (!root.path) {
+        if (!creating) {
+            pathRow.lastElementChild.textContent = root.projectPath;
             return;
         }
-        const base = parentRoot.relative ? parentRoot.relative + '/' : '';
-        pathRow.lastElementChild.textContent = creating
-            ? hostPath(root.path, base + name.value.trim())
-            : root.projectPath;
+        const parent = parentPath.value.trim();
+        pathRow.lastElementChild.textContent = parent ? hostPath(hostPath(root.path, parent), name.value.trim()) : '';
     }
     name.addEventListener('input', updatePath);
     updatePath();
@@ -222,10 +179,11 @@ export async function showProjectEditor(project, root, commit, trigger, openNote
             };
             if (creating) {
                 values.imageLayout = layout.value;
-                values.rootId = parentRoot.id;
-                if (parentRoot.relative) {
-                    values.parent = parentRoot.relative;
+                if (!parentPath.value.trim()) {
+                    throw new Error('Enter a parent folder or choose Browse.');
                 }
+                values.rootId = root.id;
+                values.parent = parentPath.value.trim();
             }
 
             await commit(values);
@@ -236,12 +194,8 @@ export async function showProjectEditor(project, root, commit, trigger, openNote
 }
 
 export async function showProjectList(library, currentId, openProject, trigger) {
-    if (library.root.path) {
-        const current = library.projects.find(function selected(project) {
-            return project.id === currentId;
-        });
-        const initial = current?.folder.split('/').slice(0, -1).join('/') ?? '';
-        await chooseHostLocation(library.root, null, {projects: library.projects, current: currentId, initial, openProject, trigger});
+    if (!library.demo) {
+        await showHostProjectList(library, currentId, openProject, trigger);
         return;
     }
     const dialog = await createDialog('Load Project', 'library', trigger);

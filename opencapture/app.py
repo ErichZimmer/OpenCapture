@@ -1,7 +1,9 @@
 """Same-origin HTTP interface for the local project workspace."""
 
 import os
+import subprocess
 import tempfile
+import threading
 from pathlib import Path
 
 from filelock import Timeout
@@ -11,11 +13,12 @@ from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 from .store import MAX_RECORD_BYTES, ProjectStore
 from .profile_library import ProfileLibrary
 from .discovery import DeviceInventory, basler_producers
-from .project_folders import child_folders
+from .folder_picker import pick_directory
+from .project_folders import browse_directory, child_folders, host_directory, project_parent
 from .calibration import CalibrationService
 from .calibration_api import calibration_routes
 from .capture_rig import FixtureRig
-from .validation import ProjectError
+from .validation import ProjectError, object_fields
 
 
 BROWSER_TYPES = {
@@ -59,6 +62,7 @@ def create_app(project_root=None, *, profile_root=None, demo=False, inventory=No
     capture_lock = capture_lock or os.environ.get("OPENCAPTURE_HOST_LOCK") or Path(tempfile.gettempdir()) / "opencapture-acquisition.lock"
     inventory = inventory or DeviceInventory(capture_lock)
     projects = ProjectStore(root, profiles, inventory, demo=demo)
+    picker_lock = threading.Lock()
     calibration = CalibrationService(projects, capture_rig, capture_lock)
     app.register_blueprint(calibration_routes(calibration, project_payload))
 
@@ -73,6 +77,32 @@ def create_app(project_root=None, *, profile_root=None, demo=False, inventory=No
     @app.get("/api/folders")
     def folders():
         return jsonify(child_folders(projects.root, request.args.get("path", "")))
+
+    @app.post("/api/folders/pick")
+    def pick_parent_folder():
+        body = project_payload()
+        object_fields(body, ("initial",))
+        try:
+            initial = host_directory(projects.root, body.get("initial", ""))
+        except ProjectError:
+            initial = projects.root
+
+        if not picker_lock.acquire(blocking=False):
+            raise ProjectError("A folder picker is already open on the capture host.", 409)
+        try:
+            selected = pick_directory(initial)
+        except (OSError, subprocess.SubprocessError, ValueError) as error:
+            app.logger.warning("Cannot open the capture-host folder picker: %s", error)
+            raise ProjectError("The desktop folder picker is unavailable. Use the folder list or enter a path.", 503) from error
+        finally:
+            picker_lock.release()
+        return jsonify(path=str(project_parent(projects.root, selected)) if selected else None)
+
+    @app.post("/api/folders/browse")
+    def browse_parent_folders():
+        body = project_payload()
+        object_fields(body, ("path", "initial"))
+        return jsonify(browse_directory(projects.root, body))
 
     @app.get("/api/profiles")
     def list_profiles():

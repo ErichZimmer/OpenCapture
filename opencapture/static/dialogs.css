@@ -155,6 +155,9 @@
 .oc-folder-row:has(:checked) { background-color: #d9ebff; }
 .oc-folder-row input { position: absolute; opacity: 0; }
 .oc-folder-row:focus-within { outline: 2px solid var(--oc-blue); outline-offset: -2px; }
+.oc-project-location { margin-left: auto; overflow-wrap: anywhere; color: var(--oc-muted); }
+.oc-directory-row { width: 100%; border: 0; background: transparent; color: inherit; text-align: left; }
+.oc-directory-row:hover { background: #eaf2fa; }
 .oc-folder-icon { position: relative; width: 19px; height: 13px; margin-top: 2px; flex: none; border-radius: 2px; border: 1px solid #bf8d23; background: #ffcf60; }
 .oc-folder-icon::before { content: ''; position: absolute; top: -4px; left: -1px; width: 9px; height: 4px; border: 1px solid #bf8d23; border-bottom: 0; border-radius: 2px 2px 0 0; background: #ffcf60; }
 .oc-library .oc-dialog-actions > .oc-field { flex: 1; min-width: 0; margin-right: auto; display: flex; align-items: center; gap: 12px; }

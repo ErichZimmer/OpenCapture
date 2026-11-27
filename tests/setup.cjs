@@ -7,17 +7,20 @@ const {chromium} = require('playwright');
 const {startHost, openMenuCommand} = require('./browser-host.cjs');
 
 test('v2 shared profile editing, host folders, empty discovery and offline assignments', async function setup(t) {
-    const root = await mkdtemp(path.join(tmpdir(), 'opencapture-setup-'));
+    const temporary = await mkdtemp(path.join(tmpdir(), 'opencapture-setup-'));
+    const root = path.join(temporary, 'Capture projects');
+    const lab = path.join(temporary, 'Lab');
+    await mkdir(root);
+    await mkdir(lab);
     const inventory = path.join(root, '.inventory.json');
     const empty = {devices: [], cameraDevices: [], issues: []};
     await writeFile(inventory, JSON.stringify(empty));
-    await mkdir(path.join(root, 'Lab'));
     const host = await startHost(root, false, inventory);
     const browser = await chromium.launch({executablePath: process.env.OPENCAPTURE_BROWSER_EXECUTABLE, headless: true});
     t.after(async function cleanup() {
         await browser.close();
         await host.stop();
-        await rm(root, {recursive: true, force: true});
+        await rm(temporary, {recursive: true, force: true});
     });
     const page = await browser.newPage({viewport: {width: 1280, height: 720}});
     page.setDefaultTimeout(6000);
@@ -75,13 +78,14 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await editor.getByLabel('Project name').fill('Planar test');
     await editor.getByRole('button', {name: 'Browse...'}).click();
     const folders = page.locator('html-import.oc-library');
-    await folders.getByRole('button', {name: 'Lab', exact: true}).click();
-    await folders.locator('.oc-library-location').getByText(/Lab$/).waitFor();
-    await save(folders, 'Select Folder');
+    await folders.getByRole('button', {name: 'Up one folder'}).click();
+    await folders.getByRole('button', {name: path.basename(lab), exact: true}).click();
+    await folders.getByRole('button', {name: 'Select Folder'}).click();
+    await editor.getByText(path.join(lab, 'Planar test'), {exact: true}).waitFor();
     await editor.getByRole('tab', {name: 'Notes'}).click();
     await editor.getByLabel('Project notes').fill('Setup only');
     await save(editor, 'Create Project');
-    const file = path.join(root, 'Lab', 'Planar test', 'project.json');
+    const file = path.join(lab, 'Planar test', 'project.json');
     assert.equal(JSON.parse(await readFile(file)).notes, 'Setup only');
     const tree = page.locator('#project-tree');
     const syncEntry = tree.locator('[data-command="synchronizer"]');
@@ -170,6 +174,7 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     assert.deepEqual(JSON.parse(await readFile(file)).cameras, []);
 
     await openMenuCommand(page, 'Projects', 'Load Project…');
+    await folders.getByText('Other locations', {exact: true}).waitFor();
     await folders.getByRole('radio', {name: 'Planar test'}).check();
     await save(folders, 'Select Folder');
     await page.getByRole('button', {name: 'project.json', exact: true}).click();

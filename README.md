@@ -16,7 +16,9 @@ On Linux, use `python3 -m venv .venv` and `.venv/bin/python`. Open [OpenCapture]
 
 ## Projects
 
-Choose **Projects → Create Project** and browse to a parent folder within the capture root. The root defaults to `.opencapture/projects/` in the launch directory. Select another with `--projects DIRECTORY` or `OPENCAPTURE_PROJECT_ROOT`. New projects use their name as the folder name. Their stable ID survives renaming or moving the folder within the root. The load dialog browses the same folders and opens existing v1 projects.
+In **Projects → Create Project**, choose **Browse...** to navigate directories on the capture host. Use **Up one folder**, choose a drive under **This PC**, or enter a path in the address bar. **Select Folder** uses the displayed directory. On Windows, **Open File Explorer…** opens the system folder picker. You can also paste an existing directory directly into **Parent folder**.
+
+OpenCapture creates a folder with the project name inside the selected parent. The default is `.opencapture/projects/` in the launch directory, configurable with `--projects DIRECTORY` or `OPENCAPTURE_PROJECT_ROOT`. **Load Project** lists projects created elsewhere under **Other locations** and remembers them across restarts.
 
 **Project Settings** and the **project.json** tree entry edit the project's properties and notes. **Image layout** is chosen at creation. The sidebar lists real image directories and downloadable TIFFs under **images** and **calibration**. A new project's **devices** folder starts empty. Saving a synchronizer assignment adds a shortcut named for the assigned device. It stays visible while the device is offline and disappears when the assignment is removed. Device and notes shortcuts edit records in `project.json`. Saves check the project revision and replace that file atomically. Cancel discards the open draft. A failed save leaves it available for correction.
 

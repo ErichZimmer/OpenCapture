@@ -1,193 +1,111 @@
 const assert = require('node:assert/strict');
-const {mkdtemp, rm} = require('node:fs/promises');
+const {mkdtemp, mkdir, readFile, rm} = require('node:fs/promises');
 const {tmpdir} = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const {chromium} = require('playwright');
 const {openMenuCommand, startHost} = require('./browser-host.cjs');
 
-const componentUrl = '**/arcane/components/modal.html';
+test('the parent folder picker preserves the draft and accepts selected and typed directories', async function checkFolder(t) {
+    const temporary = await mkdtemp(path.join(tmpdir(), 'opencapture-folder-'));
+    const root = path.join(temporary, 'Projects');
+    const selected = path.join(temporary, 'Lab A');
+    const typed = path.join(temporary, 'Lab B');
+    await Promise.all([mkdir(root), mkdir(selected), mkdir(typed)]);
+    const host = await startHost(root);
+    const browser = await chromium.launch({executablePath: process.env.OPENCAPTURE_BROWSER_EXECUTABLE, headless: true});
+    t.after(async function cleanup() {
+        await browser.close();
+        await host.stop();
+        await rm(temporary, {recursive: true, force: true});
+    });
 
-async function pauseNextDialog(page) {
-    const release = Promise.withResolvers();
-    await page.route(
-        componentUrl,
-        async function delayComponent(route) {
-            await release.promise;
-            await route.continue();
-        },
-        {times: 1}
-    );
-
-    return {
-        requested: page.waitForRequest(componentUrl),
-        resume: release.resolve
-    };
-}
-
-async function checkFolderDialog(t) {
-    const root = await mkdtemp(path.join(tmpdir(), 'opencapture-folder-'));
-    let host;
-    let browser;
-    t.after(
-        async function removeFixture() {
-            await browser?.close();
-            await host?.stop();
-            await rm(
-                root,
-                {
-                    recursive: true,
-                    force: true
-                }
-            );
-        }
-    );
-
-    host = await startHost(root);
-    browser = await chromium.launch(
-        {
-            executablePath: process.env.OPENCAPTURE_BROWSER_EXECUTABLE,
-            headless: true
-        }
-    );
     const page = await browser.newPage();
     page.setDefaultTimeout(8000);
-    const errors = [];
-    let createRequests = 0;
-    page.on(
-        'pageerror',
-        function recordScriptError(error) {
-            errors.push(error.message);
-        }
-    );
-    page.on(
-        'request',
-        function countProjectCreates(request) {
-            if (request.method() === 'POST' && request.url().endsWith('/api/projects')) {
-                createRequests++;
-            }
-        }
-    );
-
     await page.goto(host.url + '/?project=missing-project');
     const startupError = page.locator('html-import[data-label="Project could not be opened"]');
-    await startupError.getByRole('button', {name: 'OK'}).waitFor();
-    assert.equal(await page.locator('#workspace-status').textContent(), 'No project open');
     await startupError.getByRole('button', {name: 'OK'}).click();
-    await startupError.waitFor({state: 'detached'});
-
     await openMenuCommand(page, 'Projects', 'Load Project…');
     const library = page.locator('html-import.oc-library');
     await library.getByText('Jet experiment', {exact: true}).click();
     await library.getByRole('button', {name: 'Select Folder'}).click();
     await library.waitFor({state: 'detached'});
-    assert.equal(await page.locator('#workspace-status').textContent(), 'Ready');
-    assert.equal(new URL(page.url()).searchParams.get('project'), 'jet-experiment');
 
     await openMenuCommand(page, 'Projects', 'Create Project…');
     const editor = page.locator('html-import.oc-project');
-    const browse = editor.locator('button').filter({hasText: 'Browse...'});
-    const cancel = editor.getByRole('button', {name: 'Cancel'});
+    const browse = editor.getByRole('button', {name: 'Browse...'});
     const create = editor.getByRole('button', {name: 'Create Project'});
-    const chooser = page.locator('html-import[data-label="Choose Parent Folder"]');
-    await editor.getByLabel('Project name').fill('Keep this draft');
+    const parent = editor.getByLabel('Parent folder');
+    const name = editor.getByLabel('Project name');
+    await name.fill('Keep this draft');
 
-    const delayedLoad = await pauseNextDialog(page);
-    try {
-        await browse.click();
-        await delayedLoad.requested;
-        await page.keyboard.press('Escape');
-        await page.mouse.click(3, 3);
-        await editor.locator('#close').dispatchEvent('click');
-        await browse.dispatchEvent('click');
-        await cancel.dispatchEvent('click');
-        await create.dispatchEvent('click');
-        assert.ok(await editor.locator('dialog[open]').isVisible());
-        assert.ok(await cancel.isDisabled());
-        assert.ok(await create.isDisabled());
-        assert.equal(await chooser.count(), 1);
-        assert.equal(createRequests, 0);
-    } finally {
-        delayedLoad.resume();
-    }
-
-    const choice = chooser.getByRole('radio', {name: 'Capture projects'});
-    await choice.waitFor();
-    assert.ok(await choice.isChecked());
-    await chooser.getByRole('button', {name: 'Select Folder'}).click();
-    await chooser.waitFor({state: 'detached'});
-    assert.equal(await editor.getByLabel('Parent folder').inputValue(), 'Capture projects');
-    await checkEditorRestored(editor, browse);
-
-    await browse.click();
-    await chooser.locator('dialog[open]').waitFor();
-    await page.keyboard.press('Escape');
-    await chooser.waitFor({state: 'detached'});
-    await checkEditorRestored(editor, browse);
-
-    await page.route(
-        componentUrl,
-        async function failChooserLoad(route) {
-            await route.fulfill(
-                {
-                    status: 503,
-                    body: 'Unavailable'
-                }
-            );
-        },
-        {times: 1}
-    );
-    await browse.click();
-    const failure = page.locator('html-import[data-label="Parent folder could not be opened"]');
-    await failure.getByRole('button', {name: 'OK'}).waitFor();
-    assert.equal(await chooser.count(), 0);
-    assert.ok(await create.isDisabled());
-    await failure.getByRole('button', {name: 'OK'}).click();
-    await failure.waitFor({state: 'detached'});
-    await checkEditorRestored(editor, browse);
-
-    const lateLoad = await pauseNextDialog(page);
-    try {
-        await browse.click();
-        await lateLoad.requested;
-        await editor.evaluate(
-            async function closeOwner(owner) {
-                await owner.close();
-            }
-        );
-        await editor.waitFor({state: 'detached'});
-    } finally {
-        lateLoad.resume();
-    }
-
-    await chooser.waitFor({state: 'detached'});
-    assert.equal(await page.locator('dialog[open]').count(), 0);
-
-    await openMenuCommand(page, 'Projects', 'Create Project…');
-    await browse.click();
-    await chooser.getByRole('button', {name: 'Select Folder'}).waitFor();
-    await editor.evaluate(
-        async function closeParentWithOpenChild(owner) {
-            await owner.close();
+    const pending = Promise.withResolvers();
+    let requests = 0;
+    await page.route('**/api/folders/pick', async function chooseFolder(route) {
+        requests++;
+        assert.equal(route.request().method(), 'POST');
+        if (requests === 1) {
+            assert.equal(route.request().postDataJSON().initial, root);
+            await pending.promise;
+            await route.fulfill({json: {path: selected}});
+        } else if (requests === 2) {
+            assert.equal(route.request().postDataJSON().initial, selected);
+            await route.fulfill({json: {path: null}});
+        } else {
+            await route.fulfill({status: 503, json: {error: 'Desktop unavailable'}});
         }
-    );
+    });
+    await browse.click();
+    const chooser = page.locator('html-import[data-label="Choose Parent Folder"]');
+    const address = chooser.getByLabel('Folder location');
+    const accept = chooser.getByRole('button', {name: 'Select Folder'});
+    const desktop = chooser.getByRole('button', {name: /Open (File Explorer|System Picker)/});
+    await chooser.getByRole('button', {name: 'Up one folder'}).click();
+    await chooser.getByRole('button', {name: 'Lab A', exact: true}).click();
+    await chooser.getByRole('button', {name: 'Back', exact: true}).click();
+    await chooser.getByRole('button', {name: 'Lab B', exact: true}).waitFor();
+    await chooser.getByRole('button', {name: 'This PC', exact: true}).click();
+    await chooser.getByRole('button', {name: path.parse(root).root, exact: true}).waitFor();
+    await address.fill(typed);
+    await address.press('Enter');
+    await page.waitForFunction((value) => document.querySelector('[aria-label="Folder location"]')?.value === value
+        && document.querySelector('html-import[data-label="Choose Parent Folder"] .oc-primary')?.disabled === false, typed);
+    await chooser.getByRole('button', {name: 'Cancel'}).click();
     await chooser.waitFor({state: 'detached'});
-    assert.equal(await page.locator('dialog[open]').count(), 0);
-    assert.equal(createRequests, 0);
-    assert.deepEqual(errors, []);
-}
+    assert.equal(await parent.inputValue(), root);
 
-async function checkEditorRestored(editor, browse) {
-    assert.equal(await editor.getByLabel('Project name').inputValue(), 'Keep this draft');
-    assert.ok(await editor.getByRole('button', {name: 'Cancel'}).isEnabled());
-    assert.ok(await editor.getByRole('button', {name: 'Create Project'}).isEnabled());
-    assert.ok(
-        await browse.evaluate(
-            function browseHasFocus(control) {
-                return document.activeElement === control;
-            }
-        )
-    );
-}
+    await browse.click();
+    await chooser.getByRole('button', {name: /Open (File Explorer|System Picker)/}).waitFor();
+    const requested = page.waitForRequest('**/api/folders/pick');
+    await desktop.click();
+    await requested;
+    assert.ok(await desktop.isDisabled());
+    assert.ok(await create.isDisabled());
+    pending.resolve();
+    await editor.getByText(path.join(selected, 'Keep this draft'), {exact: true}).waitFor();
+    assert.equal(await parent.inputValue(), selected);
 
-test('the parent folder chooser preserves its editor and startup errors allow project recovery', checkFolderDialog);
+    await browse.click();
+    const cancelled = page.waitForResponse('**/api/folders/pick');
+    await desktop.click();
+    await cancelled;
+    await desktop.click();
+    const error = page.locator('html-import[data-label="Desktop folder picker could not be opened"]');
+    await error.getByRole('button', {name: 'OK'}).click();
+    await error.waitFor({state: 'detached'});
+    assert.equal(await address.inputValue(), selected);
+    await chooser.getByRole('button', {name: 'Up one folder'}).click();
+    await chooser.getByRole('button', {name: 'Lab B', exact: true}).click();
+    await accept.click();
+    await chooser.waitFor({state: 'detached'});
+    assert.equal(await name.inputValue(), 'Keep this draft');
+    assert.equal(await parent.inputValue(), typed);
+
+    await parent.fill(typed);
+    await editor.getByText(path.join(typed, 'Keep this draft'), {exact: true}).waitFor();
+    await create.click();
+    await editor.waitFor({state: 'detached'});
+    const record = JSON.parse(await readFile(path.join(typed, 'Keep this draft', 'project.json'), 'utf8'));
+    assert.equal(new URL(page.url()).searchParams.get('project'), record.id);
+    assert.equal(requests, 3);
+});

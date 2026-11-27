@@ -1,5 +1,6 @@
 """Capture-host folder browsing and portable project lookup inside the configured root."""
 
+import json
 import os
 import re
 from pathlib import Path, PureWindowsPath
@@ -34,6 +35,80 @@ def choose_parent(root, relative):
     return path
 
 
+def host_directory(root, value):
+    if not isinstance(value, str) or "\x00" in value:
+        raise ProjectError("Enter an existing parent folder.")
+    if os.name == "nt" and len(value) >= 2 and value[0] == value[-1] == '"':
+        value = value[1:-1]
+    path = Path(value)
+    if not path.is_absolute():
+        return choose_parent(root, value.replace(os.sep, "/"))
+
+    if os.name == "nt" and str(path).startswith(("\\\\.\\", "\\\\?\\")):
+        raise ProjectError("Choose a folder using a drive letter or a network share.")
+    try:
+        parent = path.resolve(strict=True)
+        if not parent.is_dir():
+            raise ProjectError("The parent folder must be an existing directory.")
+    except (OSError, RuntimeError) as error:
+        raise ProjectError("The parent folder cannot be opened. Check the path and its permissions.") from error
+    return parent
+
+
+def project_parent(root, value):
+    parent = host_directory(root, value)
+    for ancestor in (parent, *parent.parents):
+        if ancestor == root:
+            break
+        manifest = ancestor / "project.json"
+        if not manifest.is_file():
+            continue
+        # The default-root navigator treats any project.json as the end of that branch.
+        if ancestor.is_relative_to(root):
+            raise ProjectError("Choose a parent folder outside an existing project.")
+        try:
+            with manifest.open("rb") as source:
+                record = json.loads(source.read(1024 * 1024 + 1))
+        except (OSError, UnicodeError, ValueError, RecursionError):
+            continue
+        if isinstance(record, dict) and record.get("schemaVersion") == 1 and "sampleFrames" in record and "id" in record:
+            raise ProjectError("Choose a parent folder outside an existing project.")
+    return parent
+
+
+def browse_directory(root, body):
+    value = body.get("path", str(root))
+    if value is None:
+        if os.name == "nt":
+            from ctypes import windll
+            from string import ascii_uppercase
+
+            mask = windll.kernel32.GetLogicalDrives()
+            folders = [letter + ":\\" for index, letter in enumerate(ascii_uppercase) if mask & (1 << index)]
+        else:
+            folders = ["/"]
+        return {"path": None, "parent": None, "folders": folders}
+    try:
+        folder = host_directory(root, value)
+    except ProjectError:
+        if body.get("initial") is not True:
+            raise
+        folder = root
+    folders = []
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                try:
+                    if entry.is_dir():
+                        folders.append(entry.name)
+                except OSError:
+                    continue
+    except OSError as error:
+        raise ProjectError("This folder could not be listed. Check its permissions.", 403) from error
+    return {"path": str(folder), "parent": str(folder.parent) if folder != folder.parent else None,
+            "folders": sorted(folders, key=str.casefold)}
+
+
 def child_folders(root, relative):
     parent = choose_parent(root, relative)
     children = []
@@ -45,6 +120,18 @@ def child_folders(root, relative):
         except (OSError, ProjectError):
             continue
     return {"path": relative, "folders": sorted(children, key=str.casefold)}
+
+
+def browsable_project_path(root, folder):
+    if folder.is_relative_to(root):
+        relative = folder.relative_to(root)
+        try:
+            for part in relative.parts:
+                folder_part(part)
+        except ProjectError:
+            return None
+        return relative.as_posix()
+    return None
 
 
 def project_directories(root):

@@ -411,7 +411,7 @@ async function verifyWorkspace(t) {
     assert.equal(matching.length, 1);
     assert.equal(matching[0].id, createdId);
 
-    const createdFile = path.join(projectRoot, createdId, 'project.json');
+    const createdFile = path.join(projectRoot, 'Browser fixture', 'project.json');
     const legacyProject = JSON.parse(await readFile(createdFile, 'utf8'));
     assert.equal(legacyProject.imageLayout, 'Per camera');
     // The host accepts U+0085 as whitespace in an existing project's layout.
