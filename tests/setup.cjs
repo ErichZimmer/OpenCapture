@@ -47,13 +47,17 @@ async function verifyAcquisition(page, projectFile) {
     });
 
     await exposure.fill('580');
-    await page.getByRole('combobox', {name: 'Acquisition Mode'}).selectOption('autocorrelation');
+    await interframe.fill('0');
+    await page.getByRole('combobox', {name: 'Acquisition Mode'}).selectOption('single_exposure');
+    await page.getByRole('radio', {name: 'Free Run'}).check();
+    await frequency.fill('0');
+    await page.getByRole('radio', {name: 'Triggered'}).check();
     const captured = page.waitForResponse('**/api/projects/*/acquisition');
     await start.click();
     assert.equal((await captured).status(), 200);
     await savedStatus.waitFor();
     const saved = JSON.parse(await readFile(projectFile, 'utf8'));
-    assert.deepEqual(saved.acquisition, {...sent.acquisition, exposureUs: 580, mode: 'autocorrelation'});
+    assert.deepEqual(saved.acquisition, {...sent.acquisition, exposureUs: 580, mode: 'single_exposure'});
     assert.equal(saved.revision, sent.revision + 1);
     assert.equal(await page.locator('html-import.oc-result').count(), 0);
 
@@ -66,7 +70,7 @@ async function verifyAcquisition(page, projectFile) {
     assert.equal(await frequency.inputValue(), '7.5');
     assert.ok(await frequency.isDisabled());
     assert.ok(await page.getByRole('radio', {name: 'Triggered'}).isChecked());
-    assert.equal(await page.getByRole('combobox', {name: 'Acquisition Mode'}).inputValue(), 'autocorrelation');
+    assert.equal(await page.getByRole('combobox', {name: 'Acquisition Mode'}).inputValue(), 'single_exposure');
     assert.equal(await page.getByRole('checkbox', {name: 'Save TIFFs'}).isChecked(), false);
     assert.ok(await page.getByRole('checkbox', {name: 'Send live'}).isChecked());
 

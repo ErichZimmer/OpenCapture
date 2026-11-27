@@ -152,7 +152,7 @@
                         <label><input type="checkbox" name="send-live"{% if acquisition_defaults.sendLive %} checked{% endif %}> Send live</label>
                     </div>
                     <div class="ws-capture-actions">
-                        <button class="ws-secondary" type="submit" title="Save acquisition settings to this project">Send</button>
+                        <button class="ws-secondary" type="button" data-command="send-settings" title="Save acquisition settings to this project">Send</button>
                         <button class="ws-primary" type="submit" id="sample-result-button">Start Capture</button>
                     </div>
                 </footer>

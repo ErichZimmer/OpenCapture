@@ -104,7 +104,11 @@ async function verifyInterframeControl(page) {
         const countLabel = label === 'Double Exposure' ? 'Pair count' : 'Samples';
         assert.equal(await page.locator('#samples-label').innerText(), countLabel);
 
-        await page.getByRole('button', {name: 'Start Capture'}).click();
+        if (label === 'Single exposure') {
+            await page.getByRole('spinbutton', {name: 'Exposure (µs)', exact: true}).press('Enter');
+        } else {
+            await page.getByRole('button', {name: 'Start Capture'}).click();
+        }
         const result = page.locator('html-import.oc-result');
         assert.equal(await result.locator('dd').first().innerText(), label);
         assert.equal(await result.locator('dt').nth(1).innerText(), countLabel);

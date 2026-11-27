@@ -325,18 +325,21 @@ export function mountWorkspace(element, actions) {
             sendLive: sendLive.checked
         };
         for (const [key, input] of Object.entries(acquisitionNumbers)) {
-            draft[key] = input.value === '' ? null : input.valueAsNumber;
+            const invalid = input.validity.badInput || (input.value !== '' && !input.validity.valid);
+            if (input.disabled && invalid) {
+                draft[key] = acquisitionProject.acquisition?.[key] ?? null;
+            } else {
+                draft[key] = input.value === '' ? null : input.valueAsNumber;
+            }
         }
         return draft;
     }
 
-    async function saveAcquisition(event) {
-        event.preventDefault();
-        if (!acquisitionProject || savingAcquisition) {
+    async function saveAcquisition(trigger) {
+        if (!acquisitionProject || savingAcquisition || !form.reportValidity()) {
             return;
         }
 
-        const trigger = event.submitter;
         const draft = readAcquisition();
         const previousStatus = status.textContent;
         savingAcquisition = true;
@@ -379,6 +382,10 @@ export function mountWorkspace(element, actions) {
     }
 
     function activate(command, trigger) {
+        if (command === 'send-settings') {
+            return saveAcquisition(trigger);
+        }
+
         if (command === 'frame-label') {
             showFilename = !showFilename;
             nav.querySelector('[data-command="frame-label"]').setAttribute('aria-checked', String(showFilename));
@@ -427,7 +434,10 @@ export function mountWorkspace(element, actions) {
         status.textContent = 'Unsaved acquisition settings';
         syncCaptureControls();
     });
-    form.addEventListener('submit', saveAcquisition);
+    form.addEventListener('submit', function startCapture(event) {
+        event.preventDefault();
+        return saveAcquisition(submit);
+    });
 
     syncCaptureControls();
     return function renderWorkspace(next, reloadAcquisition = false) {
