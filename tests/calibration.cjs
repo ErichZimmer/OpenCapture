@@ -42,7 +42,7 @@ test('calibration preview, timed and triggered groups, review, removal and confi
             return body.scrollHeight <= body.clientHeight + 1 &&
                 settings.getBoundingClientRect().bottom <= body.getBoundingClientRect().bottom + 1;
         });
-        assert.ok(fits, 'Calibration settings should be visible without scrolling at 1280 × 720.');
+        assert.ok(fits, 'Calibration settings should be visible without scrolling.');
     }
 
     const camera = dialog.getByLabel('Preview camera');
@@ -70,6 +70,9 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     await acquire.click();
     await dialog.getByRole('radio', {name: 'Timed', exact: true}).waitFor();
     await assertControlsFit();
+    await page.setViewportSize({width: 844, height: 390});
+    await assertControlsFit();
+    await page.setViewportSize({width: 1280, height: 720});
     assert.equal(await rate.inputValue(), '1');
     await dialog.getByLabel('Z position (optional)').fill('-1.5');
     await dialog.getByLabel('Z position (optional)').press('Tab');

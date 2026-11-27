@@ -38,3 +38,11 @@
     .oc-calibration .oc-dialog-body { grid-template-rows: auto minmax(300px, 1fr) auto; padding: 9px; }
     .oc-calibration .oc-dialog-actions { padding: 9px; flex-wrap: wrap; }
 }
+@media (min-width: 581px) and (max-height: 520px) {
+    .oc-calibration .oc-dialog-title, .oc-calibration .oc-dialog-actions,
+    .cal-modes button, .cal-review, .cal-settings { padding-block: 4px; }
+    .oc-calibration .oc-dialog-body { grid-template-rows: auto minmax(125px, 1fr) auto; gap: 4px; padding-block: 4px; }
+    .cal-kinds { padding-bottom: 4px; }
+    .cal-review-actions { gap: 4px; }
+    .cal-review-actions .oc-button { padding-inline: 4px; }
+}
