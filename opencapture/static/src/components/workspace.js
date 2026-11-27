@@ -308,11 +308,14 @@ export function mountWorkspace(element, actions) {
             for (const [key, input] of Object.entries(acquisitionNumbers)) {
                 input.value = acquisition[key] ?? '';
             }
+
             triggerMode.value = acquisition.triggerMode;
             mode.value = acquisition.mode;
             saveTiffs.checked = acquisition.saveTiffs;
-            sendLive.checked = acquisition.sendLive;
         }
+
+        sendLive.checked = false;
+        sendLive.disabled = true;
         syncCaptureControls();
         applySampleSettings();
     }
@@ -322,7 +325,7 @@ export function mountWorkspace(element, actions) {
             triggerMode: triggerMode.value,
             mode: mode.value,
             saveTiffs: saveTiffs.checked,
-            sendLive: sendLive.checked
+            sendLive: false
         };
         for (const [key, input] of Object.entries(acquisitionNumbers)) {
             const invalid = input.validity.badInput || (input.value !== '' && !input.validity.valid);
@@ -332,6 +335,7 @@ export function mountWorkspace(element, actions) {
                 draft[key] = input.value === '' ? null : input.valueAsNumber;
             }
         }
+
         return draft;
     }
 

@@ -152,6 +152,70 @@ class SetupTests(unittest.TestCase):
         self.assertEqual((final["opensync"]["devices"], final["opensync"]["cameraDevices"]), ([], []))
         self.assertFalse((Path(workspace["projectPath"]) / "opensync.json").exists())
 
+    def test_eight_camera_slots_with_more_discovered_devices(self):
+        self.detected['cameraDevices'] = [
+            {
+                'id': f'gentl:Basler:A{index}',
+                'name': 'Basler ace-test',
+                'model': 'ace-test',
+                'serial': f'A{index}',
+                'connection': 'USB3',
+                'port': 'USB3',
+                'connected': True,
+            }
+            for index in range(9)
+        ]
+        workspace = self.create()
+        project = workspace['project']
+        url = '/api/projects/' + project['id']
+        path = Path(workspace['projectPath']) / 'project.json'
+        discovered = workspace['opensync']['cameraDevices']
+        self.assertEqual(len(discovered), 9)
+
+        cameras = [
+            {
+                'deviceId': device['id'],
+                'profileId': 'camera-ace2',
+                'slot': f'cam{index}',
+            }
+            for index, device in enumerate(discovered[:8])
+        ]
+        response = self.client.put(
+            url + '/cameras',
+            json={
+                'revision': project['revision'],
+                'cameras': cameras,
+            },
+        )
+        saved = self.ok(response)
+        original = path.read_bytes()
+        self.assertEqual(saved['project']['cameras'], cameras)
+        reopened = self.ok(self.application().get(url))
+        self.assertEqual(reopened['project']['cameras'], cameras)
+
+        ninth = {
+            'deviceId': discovered[8]['id'],
+            'profileId': 'camera-ace2',
+            'slot': 'cam0',
+        }
+        invalid = [
+            ([{**cameras[0], 'slot': 'cam8'}], 'cam0 through cam7'),
+            ([*cameras, ninth], 'up to eight'),
+            ([cameras[0], {**cameras[1], 'slot': 'cam0'}], 'at most once'),
+        ]
+        for assignments, message in invalid:
+            with self.subTest(assignments=assignments):
+                response = self.client.put(
+                    url + '/cameras',
+                    json={
+                        'revision': saved['project']['revision'],
+                        'cameras': assignments,
+                    },
+                )
+                self.assertEqual(response.status_code, 422)
+                self.assertIn(message, response.get_json()['error'])
+                self.assertEqual(path.read_bytes(), original)
+
     def test_editing_a_returned_workspace_cannot_change_another_projects_routing_choices(self):
         store = ProjectStore(self.base / "projects", ProfileLibrary(self.base / "profiles"), self.inventory)
         first, _ = store.create({"name": "First"})

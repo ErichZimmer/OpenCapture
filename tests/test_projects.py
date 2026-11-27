@@ -96,25 +96,76 @@ class ProjectAPITests(unittest.TestCase):
         self.assertEqual(len(list(self.root.glob("p-*"))), 1)
 
     def test_acquisition_save_upgrades_a_legacy_project_on_write(self):
-        path = self.folder / "project.json"
-        legacy = json.loads(path.read_text(encoding="utf-8"))
-        defaults = legacy.pop("acquisition")
-        path.write_text(json.dumps(legacy), encoding="utf-8")
+        path = self.folder / 'project.json'
+        legacy = json.loads(path.read_text(encoding='utf-8'))
+        defaults = legacy.pop('acquisition')
+        path.write_text(json.dumps(legacy), encoding='utf-8')
         before = path.read_bytes()
+
         loaded = self.client.get(self.url)
         self.assertEqual(loaded.status_code, 200)
-        self.assertNotIn("acquisition", loaded.get_json()["project"])
+        self.assertNotIn('acquisition', loaded.get_json()['project'])
         self.assertEqual(path.read_bytes(), before)
 
-        settings = {**defaults, "exposureUs": 440, "triggerMode": "triggered", "triggerSkips": 0,
-                    "triggerDelayUs": 13.5, "mode": "autocorrelation", "saveTiffs": False, "sendLive": True}
-        saved = self.client.put(self.url + "/acquisition", json={"revision": legacy["revision"], "acquisition": settings})
+        settings = {
+            **defaults,
+            'exposureUs': 440,
+            'triggerMode': 'triggered',
+            'triggerSkips': 0,
+            'triggerDelayUs': 13.5,
+            'mode': 'autocorrelation',
+            'saveTiffs': False,
+            'sendLive': True,
+        }
+        saved = self.client.put(
+            self.url + '/acquisition',
+            json={
+                'revision': legacy['revision'],
+                'acquisition': settings,
+            },
+        )
+        expected = {
+            **legacy,
+            'revision': legacy['revision'] + 1,
+            'acquisition': {**settings, 'sendLive': False},
+        }
+
         self.assertEqual(saved.status_code, 200, saved.get_json())
-        expected = {**legacy, "revision": legacy["revision"] + 1, "acquisition": settings}
-        self.assertEqual(saved.get_json()["project"], expected)
-        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), expected)
+        self.assertEqual(saved.get_json()['project'], expected)
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8')), expected)
         restarted = create_app(self.root).test_client()
-        self.assertEqual(restarted.get(self.url).get_json()["project"], expected)
+        self.assertEqual(restarted.get(self.url).get_json()['project'], expected)
+
+    def test_saved_send_live_is_disabled_only_on_acquisition_save(self):
+        path = self.folder / 'project.json'
+        project = json.loads(path.read_text(encoding='utf-8'))
+        project['acquisition']['sendLive'] = True
+        path.write_text(json.dumps(project), encoding='utf-8')
+        original = path.read_bytes()
+
+        restarted = create_app(self.root).test_client()
+        loaded = restarted.get(self.url)
+        self.assertEqual(loaded.status_code, 200)
+        self.assertEqual(loaded.get_json()['project'], project)
+        self.assertEqual(path.read_bytes(), original)
+
+        settings = {**project['acquisition'], 'exposureUs': 520}
+        saved = restarted.put(
+            self.url + '/acquisition',
+            json={
+                'revision': project['revision'],
+                'acquisition': settings,
+            },
+        )
+        expected = {
+            **project,
+            'revision': project['revision'] + 1,
+            'acquisition': {**settings, 'sendLive': False},
+        }
+
+        self.assertEqual(saved.status_code, 200, saved.get_json())
+        self.assertEqual(saved.get_json()['project'], expected)
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8')), expected)
 
     def test_invalid_and_stale_acquisition_saves_leave_the_manifest_unchanged(self):
         project = self.client.get(self.url).get_json()["project"]
@@ -319,6 +370,89 @@ class ProjectAPITests(unittest.TestCase):
         reopened = create_app(self.root).test_client().get(self.url)
         self.assertEqual(reopened.get_json()["project"]["synchronizer"], assignment)
 
+    def test_camera_routes_are_bounded_without_rewriting_legacy_catalogs(self):
+        catalog_path = self.folder / 'opensync.json'
+        catalog = json.loads(catalog_path.read_text(encoding='utf-8'))
+        catalog['outputFunctions'].extend(
+            {'id': f'camera-{index}', 'name': f'cam{index}'}
+            for index in range(8, 12)
+        )
+        custom = {'id': 'lab/monitor', 'name': 'Bench monitor'}
+        catalog['outputFunctions'].append(custom)
+        catalog_path.write_text(json.dumps(catalog), encoding='utf-8')
+        original_catalog = catalog_path.read_bytes()
+        project_path = self.folder / 'project.json'
+        original_project = project_path.read_bytes()
+
+        loaded = self.client.get(self.url)
+        self.assertEqual(loaded.status_code, 200)
+        workspace = loaded.get_json()
+        functions = workspace['opensync']['outputFunctions']
+        expected = [
+            function
+            for function in catalog['outputFunctions']
+            if function['id'] not in {
+                'camera-8',
+                'camera-9',
+                'camera-10',
+                'camera-11',
+            }
+        ]
+        self.assertEqual(functions, expected)
+        self.assertEqual(project_path.read_bytes(), original_project)
+        self.assertEqual(catalog_path.read_bytes(), original_catalog)
+
+        project = workspace['project']
+        routes = [f'camera-{index}' for index in range(8)]
+        assignment = {**project['synchronizer'], 'outputs': routes}
+        response = self.client.put(
+            self.url + '/synchronizer',
+            json={
+                'revision': project['revision'],
+                'synchronizer': assignment,
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.get_json())
+        saved = response.get_json()['project']
+        self.assertEqual(saved['synchronizer'], assignment)
+        original_project = project_path.read_bytes()
+
+        for invalid in ('camera-8', 'camera-11'):
+            with self.subTest(output=invalid):
+                rejected = self.client.put(
+                    self.url + '/synchronizer',
+                    json={
+                        'revision': saved['revision'],
+                        'synchronizer': {
+                            **assignment,
+                            'outputs': [invalid, *routes[1:]],
+                        },
+                    },
+                )
+                self.assertEqual(rejected.status_code, 422)
+                self.assertEqual(project_path.read_bytes(), original_project)
+
+        non_camera = [
+            function['id']
+            for function in functions
+            if not function['id'].startswith('camera-')
+        ]
+        assignment['outputs'] = [*non_camera, 'camera-7']
+        response = self.client.put(
+            self.url + '/synchronizer',
+            json={
+                'revision': saved['revision'],
+                'synchronizer': assignment,
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.get_json())
+        reopened = create_app(self.root).test_client().get(self.url)
+        self.assertEqual(
+            reopened.get_json()['project']['synchronizer'],
+            assignment,
+        )
+        self.assertEqual(catalog_path.read_bytes(), original_catalog)
+
     def test_catalog_channel_counts_are_bounded_before_the_dialog_renders(self):
         path = self.folder / "opensync.json"
         catalog = json.loads(path.read_text("utf-8"))
@@ -510,7 +644,7 @@ class ProjectAPITests(unittest.TestCase):
 
         cameras = [
             {"deviceId": "camera-device-02", "profileId": "camera-ace2", "slot": "cam1"},
-            {"deviceId": "camera-device-07", "profileId": "camera-ace2", "slot": "cam8"},
+            {"deviceId": "camera-device-07", "profileId": "camera-ace2", "slot": "cam7"},
         ]
         saved = self.client.put(url + "/cameras", json={"revision": renamed["revision"], "cameras": cameras})
         self.assertEqual(saved.status_code, 200)

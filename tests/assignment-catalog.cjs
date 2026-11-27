@@ -36,7 +36,7 @@ async function configureSmallCatalog(folder) {
 
     const projectPath = path.join(folder, 'project.json');
     const project = await readRecord(projectPath);
-    project.cameras[0].slot = 'cam8';
+    project.cameras[0].slot = 'cam6';
     project.cameras.push(
         {
             deviceId: catalog.cameraDevices[1].id,
@@ -200,8 +200,11 @@ async function verifyAssignmentCatalog(t) {
     const cameras = page.locator('html-import.oc-cameras');
     const firstSlot = cameras.getByLabel('Project slot for 40192001');
     await firstSlot.waitFor();
-    assert.equal(await firstSlot.locator('option').count(), 13);
-    assert.equal(await firstSlot.inputValue(), 'cam8');
+    assert.deepEqual(
+        await firstSlot.locator('option').allTextContents(),
+        ['Unassigned', 'cam0', 'cam1', 'cam2', 'cam3', 'cam4', 'cam5', 'cam6', 'cam7']
+    );
+    assert.equal(await firstSlot.inputValue(), 'cam6');
     assert.equal(await cameras.getByLabel('Project slot for 40192002').inputValue(), 'cam7');
     await saveAndClose(cameras, 'Save Assignments');
     assert.deepEqual((await readRecord(projectFile)).cameras, original.cameras);
@@ -248,7 +251,11 @@ async function verifyAssignmentCatalog(t) {
     const second = assignment.getByLabel('Channel 2 function');
     const eighth = assignment.getByLabel('Channel 8 function');
     await second.selectOption('diode-1');
-    await eighth.selectOption('camera-8');
+    assert.deepEqual(
+        await eighth.locator('option[value^="camera-"]').allTextContents(),
+        ['cam7', 'cam6', 'cam5', 'cam4', 'cam3', 'cam2', 'cam1', 'cam0']
+    );
+    await eighth.selectOption('camera-6');
     await trigger.selectOption('rising');
 
     await deviceProfile.selectOption('sync-lab');
@@ -262,7 +269,7 @@ async function verifyAssignmentCatalog(t) {
 
     await mainDevice.check();
     assert.equal(await rows.count(), 8);
-    assert.equal(await eighth.inputValue(), 'camera-8');
+    assert.equal(await eighth.inputValue(), 'camera-6');
     assert.equal(await trigger.inputValue(), 'rising');
     await spare.check();
     assert.equal(await rows.count(), 4);

@@ -1,6 +1,5 @@
 """Validation at the JSON API and project-file boundaries."""
 
-import re
 from sys import float_info
 
 
@@ -48,6 +47,9 @@ CATALOGS = (
 
 # Bound the number of input controls a catalog can ask the prototype to render.
 MAX_PROFILE_CHANNELS = 256
+
+CAMERA_SLOTS = tuple(f'cam{index}' for index in range(8))
+CAMERA_OUTPUT_FUNCTIONS = tuple(f'camera-{index}' for index in range(len(CAMERA_SLOTS)))
 
 
 def object_fields(value, allowed, required=()):
@@ -290,6 +292,9 @@ def validate_synchronizer(value, ids, *, allow_legacy_inputs=False):
 
     for output in outputs:
         existing_id(output, ids['outputFunctions'], 'output function')
+        if output.startswith('camera-') and output not in CAMERA_OUTPUT_FUNCTIONS:
+            message = 'Choose a camera output from cam0 through cam7.'
+            raise ProjectError(message)
 
     for kind in ('trigger', 'gate'):
         validate_input_channels(
@@ -317,8 +322,8 @@ def camera_identity(device):
 
 
 def validate_cameras(value, ids, *, reading=False):
-    if not isinstance(value, list) or len(value) > 12:
-        raise ProjectError('Assign up to twelve project cameras.')
+    if not isinstance(value, list) or len(value) > len(CAMERA_SLOTS):
+        raise ProjectError('Assign up to eight project cameras.')
 
     devices = set()
     slots = set()
@@ -333,8 +338,9 @@ def validate_cameras(value, ids, *, reading=False):
         existing_id(device_id, ids['cameraDevices'], 'camera')
         existing_id(camera['profileId'], ids['cameraProfiles'], 'camera profile')
 
-        if not isinstance(slot, str) or not re.fullmatch(r'cam(?:[0-9]|1[01])', slot):
-            raise ProjectError('Choose an available camera slot from cam0 through cam11.')
+        if not isinstance(slot, str) or slot not in CAMERA_SLOTS:
+            message = 'Choose an available camera slot from cam0 through cam7.'
+            raise ProjectError(message)
         if slot in slots or device_id in devices:
             raise ProjectError('Assign each camera and project slot at most once.')
 

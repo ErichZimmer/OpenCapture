@@ -7,13 +7,71 @@ const {chromium} = require('playwright');
 const {startHost, openMenuCommand, stubFolderPicker} = require('./browser-host.cjs');
 
 async function verifyAcquisition(page, projectFile) {
-    const exposure = page.getByRole('spinbutton', {name: 'Exposure (µs)', exact: true});
-    const interframe = page.getByRole('spinbutton', {name: 'Interframe time (µs)', exact: true});
-    const send = page.getByRole('button', {name: 'Send', exact: true});
-    const start = page.getByRole('button', {name: 'Start Capture', exact: true});
+    const exposure = page.getByRole(
+        'spinbutton',
+        {
+            name: 'Exposure (µs)',
+            exact: true
+        }
+    );
+    const interframe = page.getByRole(
+        'spinbutton',
+        {
+            name: 'Interframe time (µs)',
+            exact: true
+        }
+    );
+    const send = page.getByRole(
+        'button',
+        {
+            name: 'Send',
+            exact: true
+        }
+    );
+    const start = page.getByRole(
+        'button',
+        {
+            name: 'Start Capture',
+            exact: true
+        }
+    );
     const savedStatus = page.getByText('Acquisition settings saved', {exact: true});
     const frequency = page.getByRole('spinbutton', {name: 'Rep. frequency (Hz)'});
+    const sendLive = page.getByRole('checkbox', {name: 'Send live'});
+    assert.ok(await sendLive.isVisible());
+    assert.ok(await sendLive.isDisabled());
+    assert.equal(await sendLive.isChecked(), false);
+
+    // Simulate an older project that enabled live sending before v2 disabled it.
+    const legacy = JSON.parse(await readFile(projectFile, 'utf8'));
+    legacy.acquisition.sendLive = true;
+    legacy.acquisition.exposureUs = 305;
+    await writeFile(projectFile, JSON.stringify(legacy), 'utf8');
     const original = await readFile(projectFile, 'utf8');
+    await stubFolderPicker(page, 'load', path.dirname(projectFile));
+    const opened = page.waitForResponse('**/api/projects/open');
+    await openMenuCommand(page, 'Projects', 'Load Project…');
+    assert.equal((await opened).status(), 200);
+    await page.waitForFunction(
+        function loadedProject() {
+            return document.querySelector('#exposure').value === '305';
+        }
+    );
+    assert.ok(await sendLive.isVisible());
+    assert.ok(await sendLive.isDisabled());
+    assert.equal(await sendLive.isChecked(), false);
+    assert.equal(await readFile(projectFile, 'utf8'), original);
+
+    await page.reload();
+    await page.waitForFunction(
+        function reloadedProject() {
+            return document.querySelector('#exposure').value === '305';
+        }
+    );
+    assert.ok(await sendLive.isVisible());
+    assert.ok(await sendLive.isDisabled());
+    assert.equal(await sendLive.isChecked(), false);
+    assert.equal(await readFile(projectFile, 'utf8'), original);
 
     await exposure.fill('420');
     await interframe.fill('80');
@@ -25,7 +83,6 @@ async function verifyAcquisition(page, projectFile) {
     await page.getByRole('spinbutton', {name: 'Warm-up triggers'}).fill('3');
     await page.getByRole('spinbutton', {name: 'Pair count'}).fill('27');
     await page.getByRole('checkbox', {name: 'Save TIFFs'}).uncheck();
-    await page.getByRole('checkbox', {name: 'Send live'}).check();
     await exposure.press('Enter');
     await start.press('Enter');
     assert.equal(await readFile(projectFile, 'utf8'), original);
@@ -33,20 +90,23 @@ async function verifyAcquisition(page, projectFile) {
     await send.click();
     await savedStatus.waitFor();
     const sent = JSON.parse(await readFile(projectFile, 'utf8'));
-    assert.deepEqual(sent.acquisition, {
-        exposureUs: 420,
-        interframeUs: 80,
-        pulseEnergyPercent: 0,
-        sampleCount: 27,
-        triggerMode: 'triggered',
-        repetitionFrequencyHz: 7.5,
-        triggerSkips: 0,
-        triggerDelayUs: 12.25,
-        warmUpTriggers: 3,
-        mode: 'double_exposure_ab',
-        saveTiffs: false,
-        sendLive: true
-    });
+    assert.deepEqual(
+        sent.acquisition,
+        {
+            exposureUs: 420,
+            interframeUs: 80,
+            pulseEnergyPercent: 0,
+            sampleCount: 27,
+            triggerMode: 'triggered',
+            repetitionFrequencyHz: 7.5,
+            triggerSkips: 0,
+            triggerDelayUs: 12.25,
+            warmUpTriggers: 3,
+            mode: 'double_exposure_ab',
+            saveTiffs: false,
+            sendLive: false
+        }
+    );
 
     await exposure.fill('580');
     await interframe.fill('0');
@@ -59,31 +119,48 @@ async function verifyAcquisition(page, projectFile) {
     assert.equal((await captured).status(), 200);
     await savedStatus.waitFor();
     const saved = JSON.parse(await readFile(projectFile, 'utf8'));
-    assert.deepEqual(saved.acquisition, {...sent.acquisition, exposureUs: 580, mode: 'single_exposure'});
+    assert.deepEqual(
+        saved.acquisition,
+        {
+            ...sent.acquisition,
+            exposureUs: 580,
+            mode: 'single_exposure'
+        }
+    );
     assert.equal(saved.revision, sent.revision + 1);
     assert.equal(await page.locator('html-import.oc-result').count(), 0);
 
     await page.reload();
     await exposure.waitFor();
-    await page.waitForFunction(function restored() {
-        return document.querySelector('#exposure').value === '580';
-    });
+    await page.waitForFunction(
+        function restored() {
+            return document.querySelector('#exposure').value === '580';
+        }
+    );
     assert.equal(await interframe.inputValue(), '80');
     assert.equal(await frequency.inputValue(), '7.5');
     assert.ok(await frequency.isDisabled());
     assert.ok(await page.getByRole('radio', {name: 'Triggered'}).isChecked());
     assert.equal(await page.getByRole('combobox', {name: 'Acquisition Mode'}).inputValue(), 'single_exposure');
     assert.equal(await page.getByRole('checkbox', {name: 'Save TIFFs'}).isChecked(), false);
-    assert.ok(await page.getByRole('checkbox', {name: 'Send live'}).isChecked());
+    assert.ok(await sendLive.isVisible());
+    assert.ok(await sendLive.isDisabled());
+    assert.equal(await sendLive.isChecked(), false);
 
     await exposure.fill('999');
     const acquisitionUrl = new URL('/api/projects/' + saved.id + '/acquisition', page.url());
-    const otherSave = await page.request.put(acquisitionUrl.href, {
-        data: {
-            revision: saved.revision,
-            acquisition: {...saved.acquisition, exposureUs: 610}
+    const otherSave = await page.request.put(
+        acquisitionUrl.href,
+        {
+            data: {
+                revision: saved.revision,
+                acquisition: {
+                    ...saved.acquisition,
+                    exposureUs: 610
+                }
+            }
         }
-    });
+    );
     assert.equal(otherSave.status(), 200);
     await openMenuCommand(page, 'Projects', 'Project Settings…');
     const projectSettings = page.locator('html-import.oc-project');
@@ -101,9 +178,14 @@ async function verifyAcquisition(page, projectFile) {
 
     await stubFolderPicker(page, 'load', path.dirname(projectFile));
     await openMenuCommand(page, 'Projects', 'Load Project…');
-    await page.waitForFunction(function loadedSavedSettings() {
-        return document.querySelector('#exposure').value === '610';
-    });
+    await page.waitForFunction(
+        function loadedSavedSettings() {
+            return document.querySelector('#exposure').value === '610';
+        }
+    );
+    assert.ok(await sendLive.isVisible());
+    assert.ok(await sendLive.isDisabled());
+    assert.equal(await sendLive.isChecked(), false);
 }
 
 test('v2 shared profile editing, host folders, empty discovery and offline assignments', async function setup(t) {
@@ -210,7 +292,12 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await writeFile(inventory, JSON.stringify(hardware));
     await cameras.getByRole('button', {name: 'Refresh'}).click();
     await cameras.getByText('1 device detected').waitFor();
-    await cameras.getByLabel('Project slot for A1').selectOption('cam0');
+    const projectSlot = cameras.getByLabel('Project slot for A1');
+    assert.deepEqual(
+        await projectSlot.locator('option').allTextContents(),
+        ['Unassigned', 'cam0', 'cam1', 'cam2', 'cam3', 'cam4', 'cam5', 'cam6', 'cam7']
+    );
+    await projectSlot.selectOption('cam0');
     await save(cameras, 'Save Assignments');
     await cameraEntry.waitFor();
     assert.equal(await syncEntry.count(), 0);
@@ -224,7 +311,12 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await sync.getByLabel('Registration profile').selectOption({label: 'Four outputs'});
     await sync.getByRole('button', {name: 'Register', exact: true}).click();
     await sync.getByLabel('Laser profile', {exact: true}).selectOption({label: 'Bench diode'});
-    await sync.getByLabel('Channel 1 function').selectOption('camera-0');
+    const cameraOutput = sync.getByLabel('Channel 1 function');
+    assert.deepEqual(
+        await cameraOutput.locator('option[value^="camera-"]').allTextContents(),
+        ['cam0', 'cam1', 'cam2', 'cam3', 'cam4', 'cam5', 'cam6', 'cam7']
+    );
+    await cameraOutput.selectOption('camera-7');
     await save(sync, 'Save Assignment');
     assert.deepEqual(await syncEntry.allTextContents(), ['opensync.json']);
     await page.reload();

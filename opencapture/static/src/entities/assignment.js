@@ -30,7 +30,7 @@ export function cameraSlots() {
             name: 'Unassigned'
         }
     ];
-    for (let index = 0; index < 12; index++) {
+    for (let index = 0; index < 8; index++) {
         const id = `cam${index}`;
         slots.push(
             {

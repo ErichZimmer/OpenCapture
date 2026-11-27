@@ -271,22 +271,6 @@
     {
       "id": "camera-7",
       "name": "cam7"
-    },
-    {
-      "id": "camera-8",
-      "name": "cam8"
-    },
-    {
-      "id": "camera-9",
-      "name": "cam9"
-    },
-    {
-      "id": "camera-10",
-      "name": "cam10"
-    },
-    {
-      "id": "camera-11",
-      "name": "cam11"
     }
   ],
   "triggerFunctions": [

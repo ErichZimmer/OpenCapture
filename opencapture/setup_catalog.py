@@ -1,6 +1,7 @@
 """Combine the shared setup library and live discovery with project-owned assignment records."""
 
 from .profiles import PROFILE_TYPES
+from .validation import CAMERA_OUTPUT_FUNCTIONS
 from .validation import camera_identity
 
 DEVICE_TYPES = ('cameraDevices', 'devices')
@@ -67,6 +68,12 @@ def reconcile_camera_ids(devices, saved, assigned):
 
 def workspace_catalog(saved, project, library, inventory, demo):
     result = dict(saved)
+    result['outputFunctions'] = [
+        function
+        for function in saved['outputFunctions']
+        if not function['id'].startswith('camera-') or function['id'] in CAMERA_OUTPUT_FUNCTIONS
+    ]
+
     used = profile_ids(project)
 
     for key in PROFILE_TYPES:

@@ -608,7 +608,8 @@ class ProjectStore:
                     raise ProjectError('Image layout can only be set when creating a project.')
                 project.update(settings)
             elif section == 'acquisition':
-                project['acquisition'] = acquisition_settings(changes)
+                acquisition = acquisition_settings(changes)
+                project['acquisition'] = {**acquisition, 'sendLive': False}
             else:
                 self._update_assignment(identifier, folder, section, workspace, ids, body)
 
