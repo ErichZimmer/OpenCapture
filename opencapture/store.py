@@ -30,6 +30,7 @@ SAMPLES = Path(__file__).parent / "samples"
 ROOT = {"id": "projects", "name": "Capture projects"}
 DEFAULT_PROJECT = "jet-experiment"
 MAX_RECORD_BYTES = 1024 * 1024
+STATE_TEMP_PREFIX = ".opencapture-temporary-"
 CREATION_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
@@ -91,10 +92,15 @@ def write_record(path, value, *, limit=MAX_RECORD_BYTES, staging_dir=None):
 
 
 def write_bytes(path, encoded, *, staging_dir=None):
+    prefix = ".write-"
+    if staging_dir is not None:
+        prefix = STATE_TEMP_PREFIX
+        if staging_dir.stat().st_dev != path.parent.stat().st_dev or not os.access(staging_dir, os.W_OK):
+            staging_dir = path.parent
     staged = None
     try:
         with tempfile.NamedTemporaryFile(
-            "wb", dir=staging_dir or path.parent, prefix=".write-", delete=False
+            "wb", dir=staging_dir or path.parent, prefix=prefix, delete=False
         ) as target:
             staged = Path(target.name)
             target.write(encoded)

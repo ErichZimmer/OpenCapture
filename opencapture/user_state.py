@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .project_folders import default_project_root, storage_lock
 from .profiles import PROFILE_CATEGORIES, check_profile_record
-from .store import MAX_RECORD_BYTES, contained_path, decode_record, encode_record, write_bytes, write_record
+from .store import MAX_RECORD_BYTES, STATE_TEMP_PREFIX, contained_path, decode_record, encode_record, write_bytes, write_record
 from .validation import ProjectError
 
 
@@ -142,7 +142,9 @@ class UserState:
                 if not self._manifest_path().exists():
                     self._initialize(profiles_only, legacy_profiles)
                 else:
-                    self.finish_pending(self.manifest())
+                    manifest = self.manifest()
+                    self._clear_staged_writes(manifest)
+                    self.finish_pending(manifest)
 
     def _manifest_path(self):
         return contained_path(self.root, self.manifest_name)
@@ -154,6 +156,17 @@ class UserState:
         manifest = self.manifest()
         self.finish_pending(manifest)
         return manifest
+
+    def _clear_staged_writes(self, manifest):
+        if self.staging_dir is None:
+            return
+        folders = (self.root, contained_path(self.root, "profiles"), contained_path(self.root, "adapters"))
+        pattern = re.escape(STATE_TEMP_PREFIX) + r"[a-z0-9_]{8}"
+        for folder in folders:
+            for path in folder.glob(f"{STATE_TEMP_PREFIX}*"):
+                if re.fullmatch(pattern, path.name) and path.relative_to(self.root).as_posix() not in manifest["files"]:
+                    regular_file(path)
+                    path.unlink()
 
     def read(self, manifest, file):
         return verify_bytes(self.root, file, manifest["files"][file])
@@ -199,7 +212,10 @@ class UserState:
         if not previous.is_dir() or destination.exists() or destination.is_symlink():
             raise ProjectError(f"Move the old project folder from {previous} to a separate directory before opening OpenCapture.", 409)
         # On a normal upgrade, the previous server has stopped. Rename preserves project bytes and is all-or-nothing.
-        previous.rename(destination)
+        try:
+            previous.rename(destination)
+        except OSError as error:
+            raise ProjectError(f"Could not move {previous} to {destination}. Move the project folder before upgrading.", 409) from error
 
     def _initialize(self, profiles_only, legacy_profiles):
         starter = checked_manifest(contained_path(STARTER, MANIFEST), "profiles/")

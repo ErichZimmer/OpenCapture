@@ -221,6 +221,15 @@ class UserStateTests(unittest.TestCase):
         self.assertEqual(UserState(self.root).verify(), 9)
         self.assertFalse((self.root / uncommitted).exists())
 
+    def test_staging_falls_back_when_the_parent_directory_is_not_writable(self):
+        with patch("opencapture.store.os.access", return_value=False):
+            state = UserState(self.root)
+            interrupted = self.root / "profiles" / ".opencapture-temporary-4bmed1zt"
+            interrupted.write_bytes(b"incomplete staged profile")
+            restored = UserState(self.root)
+        self.assertFalse(interrupted.exists())
+        self.assertEqual(restored.verify(), state.verify())
+
     def test_retired_profile_held_open_stays_indexed(self):
         state = UserState(self.root)
         library = ProfileLibrary(state=state)
