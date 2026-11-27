@@ -7,7 +7,14 @@ CAMERA_VALUES = ("triggerDelayUs", "triggerJitterUs", "exposureJitterUs", "blind
 CHANNEL_COUNTS = ("outputChannels", "triggerChannels", "gateChannels")
 OSCILLATOR_VALUES = ("flashlampWidthUs", "qSwitchWidthUs", "fullPowerDelayUs", "lowPowerDelayUs")
 LASER_COMMON = ("minSeparationUs", "maxSeparationUs", "minFrequencyHz")
-PROFILE_TYPES = ("cameraProfiles", "profiles", "laserProfiles")
+PROFILE_CATEGORIES = {"camera": "cameraProfiles", "synchronizer": "profiles", "laser": "laserProfiles"}
+PROFILE_TYPES = tuple(PROFILE_CATEGORIES.values())
+
+
+def check_profile_record(category, record):
+    if not isinstance(record, dict) or not isinstance(record.get("id"), str):
+        raise ProjectError("Invalid profile ID.", 409)
+    validate_profile(category, {key: value for key, value in record.items() if key != "id"}, record["id"])
 
 
 def optional_numbers(source, keys):

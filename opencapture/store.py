@@ -54,30 +54,40 @@ def finite_number(text):
     return value
 
 
+def decode_record(contents, name):
+    if len(contents) > MAX_RECORD_BYTES:
+        raise ProjectError(f"{name} exceeds the project file size limit.", 409)
+    try:
+        return json.loads(contents.decode("utf-8-sig"), parse_float=finite_number, parse_constant=finite_number)
+    except (UnicodeError, ValueError, RecursionError) as exc:
+        raise ProjectError(f"Cannot read {name} as JSON.", 409) from exc
+
+
 def read_record(path):
     try:
         with path.open("rb") as source:
             contents = source.read(MAX_RECORD_BYTES + 1)
     except FileNotFoundError as exc:
         raise ProjectError(f"The project is missing {path.name}.", 409) from exc
-    if len(contents) > MAX_RECORD_BYTES:
-        raise ProjectError(f"{path.name} exceeds the project file size limit.", 409)
-
-    try:
-        return json.loads(contents.decode("utf-8-sig"), parse_float=finite_number, parse_constant=finite_number)
-    except (UnicodeError, ValueError, RecursionError) as exc:
-        raise ProjectError(f"Cannot read {path.name} as JSON.", 409) from exc
+    return decode_record(contents, path.name)
 
 
-def write_record(path, value):
+def encode_record(value, name):
     text = json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
     try:
         encoded = text.encode("utf-8")
     except UnicodeError as exc:
-        raise ProjectError(f"{path.name} contains text that cannot be stored as UTF-8.") from exc
+        raise ProjectError(f"{name} contains text that cannot be stored as UTF-8.") from exc
     if len(encoded) > MAX_RECORD_BYTES:
-        raise ProjectError(f"Saving these changes would exceed the 1 MiB limit for {path.name}.")
+        raise ProjectError(f"Saving these changes would exceed the 1 MiB limit for {name}.")
+    return encoded
 
+
+def write_record(path, value):
+    write_bytes(path, encode_record(value, path.name))
+
+
+def write_bytes(path, encoded):
     staged = None
     try:
         with tempfile.NamedTemporaryFile(

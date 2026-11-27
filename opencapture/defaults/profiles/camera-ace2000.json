@@ -1,0 +1,14 @@
+{
+  "type": "camera",
+  "id": "camera-ace2000",
+  "name": "acA2000-165um",
+  "adapter": "GenICam",
+  "triggerDelayUs": null,
+  "triggerJitterUs": null,
+  "exposureJitterUs": null,
+  "blindTimeUs": null,
+  "minInterframeUs": null,
+  "minExposureUs": null,
+  "maxExposureUs": null,
+  "maxFrameRateHz": null
+}

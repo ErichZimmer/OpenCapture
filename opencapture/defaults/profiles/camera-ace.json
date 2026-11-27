@@ -1,0 +1,14 @@
+{
+  "type": "camera",
+  "id": "camera-ace",
+  "name": "acA1920-155um",
+  "adapter": "GenICam",
+  "triggerDelayUs": null,
+  "triggerJitterUs": null,
+  "exposureJitterUs": null,
+  "blindTimeUs": null,
+  "minInterframeUs": null,
+  "minExposureUs": null,
+  "maxExposureUs": null,
+  "maxFrameRateHz": null
+}

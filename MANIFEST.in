@@ -1,4 +1,5 @@
 recursive-include opencapture/templates *.html
 recursive-include opencapture/static *
 recursive-include opencapture/samples *.json
+recursive-include opencapture/defaults *.json *.py
 global-exclude *.py[cod]

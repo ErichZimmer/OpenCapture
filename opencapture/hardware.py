@@ -43,8 +43,10 @@ def load_wiring(path):
     return config
 
 
-def hardware_rig_factory(path):
+def hardware_rig_factory(path, registry=None):
     wiring = load_wiring(path)
+    camera_adapter = BaslerAdapter if registry is None else registry.load("genicam").camera_adapter
+    synchronizer_adapter = OpenSyncAdapter if registry is None else registry.load("opensync").synchronizer_adapter
     try:
         from pypylon import pylon
         from serial import Serial
@@ -52,7 +54,7 @@ def hardware_rig_factory(path):
         raise ValueError("Install OpenCapture's hardware extra with pypylon and pyserial for a physical rig.") from error
 
     def create_rig(workspace):
-        cameras = BaslerAdapter(wiring, pylon)
-        sync = OpenSyncAdapter(wiring, workspace["opensync"], Serial)
+        cameras = camera_adapter(wiring, pylon)
+        sync = synchronizer_adapter(wiring, workspace["opensync"], Serial)
         return BaslerOpenSyncRig(workspace, cameras, sync)
     return create_rig

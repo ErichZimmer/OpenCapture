@@ -114,7 +114,8 @@ def scan_genicam():
 
 
 class DeviceInventory:
-    def __init__(self, lock_path):
+    def __init__(self, lock_path, adapters=None):
+        self.adapters = adapters
         self.lock = threading.Lock()
         self.host = FileLock(lock_path, timeout=0, preserve_lock_file=os.name == "nt")
         self.latest = None
@@ -123,15 +124,19 @@ class DeviceInventory:
         with self.lock:
             if self.latest is not None and not refresh:
                 return self.latest
-            result = {"devices": [], "cameraDevices": [], "issues": []}
+            result = {"devices": [], "cameraDevices": [], "issues": [], "producers": []}
             try:
                 with self.host:
-                    for key, label, scan in (("devices", "OpenSync", scan_opensync),
-                                             ("cameraDevices", "GenICam", scan_genicam)):
+                    for key, label, identifier, scan in (("devices", "OpenSync", "opensync", scan_opensync),
+                                                         ("cameraDevices", "GenICam", "genicam", scan_genicam)):
                         try:
-                            records, issues = scan()
+                            adapter = self.adapters.load(identifier) if self.adapters is not None else None
+                            records, issues = (adapter.scan if adapter else scan)()
                             result[key] = records
                             result["issues"].extend(f"{label}: {issue}" for issue in issues)
+                            if identifier == "genicam":
+                                producers = adapter.producer_paths if adapter else basler_producers
+                                result["producers"] = [str(path) for path in producers()]
                         except Exception as error:
                             result["issues"].append(f"{label}: {error}")
             except Timeout:

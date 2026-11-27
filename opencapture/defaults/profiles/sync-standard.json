@@ -1,0 +1,9 @@
+{
+  "type": "synchronizer",
+  "id": "sync-standard",
+  "name": "OpenSync",
+  "adapter": "OpenSync",
+  "outputChannels": 8,
+  "triggerChannels": 1,
+  "gateChannels": 1
+}

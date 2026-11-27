@@ -26,9 +26,15 @@ In **Projects → Create Project**, **Browse...** opens the capture host’s sys
 
 ## Shared profiles
 
-Open **Profiles** to create, edit or delete camera, synchronizer and laser profiles. The library lives in `~/.opencapture/profiles/catalog.json` and is shared across capture roots and projects for that user. OpenCapture seeds a new library from the default profiles in the installed package. The optional `OPENCAPTURE_PROFILE_ROOT` overrides the location. **Laser Profiles** opens blank. Selecting a profile loads its Flashlamp or Diode fields. Deleting requires confirmation.
+Open **Profiles** to create, edit or delete camera, synchronizer and laser profiles. Each profile has its own JSON file in `~/.opencapture/profiles/` with a `type` of `camera`, `synchronizer` or `laser`. The library is shared across projects for that user. The optional `OPENCAPTURE_PROFILE_ROOT` points to a separate profile directory with its own manifest. **Laser Profiles** opens blank. Selecting a profile loads its Flashlamp or Diode fields. Deleting requires confirmation.
 
 Each project retains the definitions used for its saved assignments. Edits to the library are available throughout setup. If a shared profile is deleted, a project already using it can still resolve its assignment from the saved copy. Changing a synchronizer's channel counts takes effect in the routing editor when its assignment is saved.
+
+## Capture-host data
+
+The packaged [starter tree](opencapture/defaults/) has the layout of `~/.opencapture/`. OpenCapture copies its files on the first run. You can also copy the starter directory to `~/.opencapture/` before the first run. Existing installations with a `profiles/catalog.json` migrate on startup. Profile IDs and the library revision carry over. The original catalog remains on disk as a migration backup.
+
+The root `manifest.json` indexes profile and adapter files by ID and records their SHA-256 digests. OpenCapture verifies a file's digest when reading a profile or loading an adapter. Profile saves and deletions update the manifest automatically. Back up the manifest along with the files it indexes.
 
 ## Devices and adapters
 
@@ -36,6 +42,8 @@ Each project retains the definitions used for its saved assignments. Edits to th
 
 - **OpenSync** uses the PWA's USB serial filter, 19,200 baud and CRLF framing with an appended error query. Setup sends `*IDN?` to matching candidates and verifies the OpenPIV/OpenSync identity. Registration uses the serial number so changing COM ports preserves the assignment. [Upstream PWA transport](https://github.com/ErichZimmer/OpenSync/blob/92da88892d089379d3a3742a3151689e18cf5eec/software/pwa/modules/connectionManager.mjs)
 - **GenICam** loads the installed Basler USB3 and GigE GenTL producers (`ProducerU3V.cti` and `ProducerGEV.cti`) in place. It searches the matching `GENICAM_GENTL64_PATH` or `GENICAM_GENTL32_PATH` and standard pylon runtime locations. To select specific producers, set `OPENCAPTURE_GENTL_CTI` to an OS-path-separated list of absolute CTI filenames. The **Adapters** menu shows detected devices, producer paths and driver errors.
+
+The adapter entry points live in `~/.opencapture/adapters/`. To install a trusted local replacement and update the manifest, run `opencapture --install-adapter genicam path/to/genicam.py` or `opencapture --install-adapter opensync path/to/opensync.py`. The adapter source declares `scan()` and the corresponding rig factory (`camera_adapter` or `synchronizer_adapter`). GenICam also declares `producer_paths()`. Refresh device discovery to load an updated adapter. Restart a running hardware calibration server to use the new rig factory.
 
 The calibration utility retains its separate fixture and hardware backends. See the [calibration guide](docs/calibration.md) for its existing workflow.
 

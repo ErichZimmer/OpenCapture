@@ -9,7 +9,9 @@ from filelock import Timeout
 from flask import Flask, jsonify, render_template, request, send_file
 from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 
+from .adapter_registry import AdapterRegistry
 from .store import MAX_RECORD_BYTES, ProjectStore
+from .user_state import UserState
 from .profile_library import ProfileLibrary
 from .discovery import DeviceInventory, basler_producers
 from .folder_picker import DesktopPicker
@@ -47,19 +49,26 @@ def workspace_response(workspace):
     return jsonify({**workspace, "project": display_project})
 
 
-def create_app(project_root=None, *, profile_root=None, demo=False, inventory=None, capture_rig=FixtureRig, capture_lock=None):
+def create_app(project_root=None, *, profile_root=None, demo=False, inventory=None, capture_rig=FixtureRig,
+               capture_lock=None, user_state=None):
     app = Flask(__name__)
     app.config.update(
         MAX_CONTENT_LENGTH=MAX_RECORD_BYTES,
         TRUSTED_HOSTS=["localhost", "127.0.0.1", "[::1]"],
     )
-    root = project_root or os.environ.get("OPENCAPTURE_PROJECT_ROOT") or Path.home() / ".opencapture" / "projects"
+    home_state = Path.home() / ".opencapture"
+    root = project_root or os.environ.get("OPENCAPTURE_PROJECT_ROOT") or home_state / "projects"
     profile_root = profile_root or os.environ.get("OPENCAPTURE_PROFILE_ROOT")
-    if not profile_root:
-        profile_root = Path(root) / ".profiles" if demo else Path.home() / ".opencapture" / "profiles"
-    profiles = ProfileLibrary(profile_root)
+    if demo and not profile_root:
+        profile_root = Path(root) / ".profiles"
+    if profile_root and Path(profile_root).expanduser().resolve() != (home_state / "profiles").resolve():
+        profiles = ProfileLibrary(profile_root)
+    else:
+        user_state = user_state if user_state is not None else UserState(home_state)
+        profiles = ProfileLibrary(state=user_state)
     capture_lock = capture_lock or os.environ.get("OPENCAPTURE_HOST_LOCK") or Path(tempfile.gettempdir()) / "opencapture-acquisition.lock"
-    inventory = inventory or DeviceInventory(capture_lock)
+    if inventory is None:
+        inventory = DeviceInventory(capture_lock, AdapterRegistry(user_state) if user_state is not None else None)
     projects = ProjectStore(root, profiles, inventory, demo=demo)
     picker = DesktopPicker()
     calibration = CalibrationService(projects, capture_rig, capture_lock)
@@ -133,7 +142,9 @@ def create_app(project_root=None, *, profile_root=None, demo=False, inventory=No
     @app.get("/api/adapters")
     def adapters():
         result = inventory.snapshot(refresh=request.args.get("refresh") == "1")
-        return jsonify(**result, producers=[str(path) for path in basler_producers()])
+        if "producers" not in result:
+            result = {**result, "producers": [str(path) for path in basler_producers()]}
+        return jsonify(result)
 
     @app.get("/api/projects/<identifier>/devices")
     def project_devices(identifier):

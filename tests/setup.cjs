@@ -310,9 +310,11 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     const confirm = page.locator('html-import.oc-message');
     await confirm.getByRole('button', {name: 'Delete', exact: true}).click();
     await profiles.waitFor({state: 'detached'});
-    const shared = JSON.parse(await readFile(path.join(root, '.profiles', 'catalog.json')));
-    assert.ok(!shared.laserProfiles.some(function stillExists(profile) {
-        return profile.name === 'Renamed diode';
+    const profileRoot = path.join(root, '.profiles');
+    const shared = JSON.parse(await readFile(path.join(profileRoot, 'manifest.json')));
+    const remaining = await Promise.all(Object.values(shared.profiles.laser).map(async function readProfile(entry) {
+        return JSON.parse(await readFile(path.join(profileRoot, entry.file))).name;
     }));
+    assert.ok(!remaining.includes('Renamed diode'));
     assert.deepEqual(errors, []);
 });

@@ -2,10 +2,16 @@
 
 import argparse
 from importlib import import_module
+from pathlib import Path
 
+from filelock import Timeout
+
+from .adapter_registry import ADAPTER_EXPORTS, AdapterRegistry
 from .app import create_app
 from .capture_rig import BaslerOpenSyncRig, FixtureRig
 from .hardware import hardware_rig_factory
+from .user_state import UserState
+from .validation import ProjectError
 
 
 def main():
@@ -18,13 +24,31 @@ def main():
                         help="use connected Basler cameras and OpenSync with the supplied host wiring")
     source.add_argument("--calibration-adapters", metavar="MODULE:FACTORY",
                         help="use a host factory returning existing Basler and OpenSync adapters")
+    source.add_argument("--install-adapter", nargs=2, metavar=("ID", "FILE.py"),
+                        help="install a local GenICam or OpenSync adapter and update its SHA-256")
     args = parser.parse_args()
+
+    if args.install_adapter and args.install_adapter[0] not in ADAPTER_EXPORTS:
+        parser.error("Choose genicam or opensync for --install-adapter.")
+
+    user_state = None
+    registry = None
+    try:
+        if not args.demo or args.calibration_hardware or args.install_adapter:
+            user_state = UserState(Path.home() / ".opencapture")
+            registry = AdapterRegistry(user_state)
+        if args.install_adapter:
+            entry = registry.install(*args.install_adapter)
+            print(f"Installed {entry['file']} in {user_state.root}")
+            return
+    except (OSError, ProjectError, Timeout) as error:
+        parser.error(str(error))
 
     rig_factory = FixtureRig
     if args.calibration_hardware:
         try:
-            rig_factory = hardware_rig_factory(args.calibration_hardware)
-        except (ValueError, OSError) as error:
+            rig_factory = hardware_rig_factory(args.calibration_hardware, registry)
+        except (ValueError, OSError, ProjectError, Timeout) as error:
             parser.error(str(error))
     elif args.calibration_adapters:
         try:
@@ -39,7 +63,7 @@ def main():
             basler, opensync = adapters(workspace)
             return BaslerOpenSyncRig(workspace, basler, opensync)
 
-    app = create_app(args.projects, capture_rig=rig_factory, demo=args.demo)
+    app = create_app(args.projects, capture_rig=rig_factory, demo=args.demo, user_state=user_state)
     app.run(host="127.0.0.1", port=args.port, debug=False, use_reloader=False)
 
 

@@ -54,7 +54,9 @@ class SetupTests(unittest.TestCase):
             client = create_app(inventory=self.inventory).test_client()
             library = self.ok(client.get("/api/projects"))
             self.assertEqual(Path(library["root"]["path"]), state / "projects")
-            self.assertTrue((state / "profiles" / "catalog.json").is_file())
+            self.assertTrue((state / "manifest.json").is_file())
+            self.assertTrue((state / "profiles" / "camera-ace2.json").is_file())
+            self.assertTrue((state / "adapters" / "genicam.py").is_file())
             self.assertFalse((launch / ".opencapture").exists())
 
             created = self.ok(client.post("/api/projects", json={"name": "Installed capture"}))
@@ -114,7 +116,7 @@ class SetupTests(unittest.TestCase):
         self.assertIn("Renamed diode", [p["name"] for p in workspace["opensync"]["laserProfiles"]])
         self.ok(other.delete(url, json={"revision": changed["revision"]}))
         self.assertNotIn("laser-new", [p["id"] for p in self.ok(self.client.get("/api/profiles"))["laserProfiles"]])
-        self.assertTrue((self.base / "profiles/catalog.json").is_file())
+        self.assertTrue((self.base / "profiles/manifest.json").is_file())
 
     def test_assign_refresh_disconnect_restart_and_unregister(self):
         camera = {"id": "gentl:Basler:ABC", "connected": True, "serial": "ABC", "model": "ace-test",
