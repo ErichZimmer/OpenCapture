@@ -102,15 +102,20 @@ function oscillatorTable(oscillators) {
     return scroller;
 }
 
-function laserType(kind) {
+function laserType(kind, selectKind) {
     const group = element('div', 'oc-profile-laser-type');
-    group.setAttribute('role', 'group');
+    group.setAttribute('role', 'radiogroup');
     group.setAttribute('aria-label', 'Laser type');
     for (const [value, label] of [['flashlamp', 'Flashlamp'], ['diode', 'Diode']]) {
         const radio = input(value, 'radio');
         radio.name = 'profile-laser-type';
         radio.checked = kind === value;
-        radio.disabled = true;
+        radio.addEventListener(
+            'change',
+            function changeLaserType() {
+                selectKind(value);
+            }
+        );
 
         const choice = element('label');
         choice.append(radio, element('span', '', label));
@@ -120,10 +125,9 @@ function laserType(kind) {
     return group;
 }
 
-function laserDetails(profile) {
-    const isFlashlamp = profile.kind === 'flashlamp';
+function laserFields(profile, kind) {
+    const isFlashlamp = kind === 'flashlamp';
     const sections = [
-        laserType(profile.kind),
         section(
             'Pulse separation',
             [
@@ -135,7 +139,8 @@ function laserDetails(profile) {
     ];
 
     if (isFlashlamp) {
-        sections.push(oscillatorTable(profile.oscillators));
+        const oscillators = profile.oscillators ?? [{}, {}];
+        sections.push(oscillatorTable(oscillators));
     } else {
         sections.push(
             section(
@@ -164,6 +169,22 @@ function laserDetails(profile) {
     );
 
     return sections;
+}
+
+function laserDetails(profile = {}) {
+    const fields = element('div', 'oc-laser-fields');
+
+    function showKind(kind) {
+        const values = kind === profile.kind ? profile : {};
+        fields.dataset.kind = kind;
+        fields.replaceChildren(...laserFields(values, kind));
+    }
+
+    if (profile.kind) {
+        showKind(profile.kind);
+    }
+
+    return [laserType(profile.kind, showKind), fields];
 }
 
 function syncDetails(profile) {
@@ -205,13 +226,6 @@ export async function showProfiles(kind, snapshot, trigger) {
         records = catalog.profiles;
         showDetails = syncDetails;
         initial = snapshot.project.synchronizer.profileId;
-    } else {
-        const laserKind = kind === 'diode-profiles' ? 'diode' : 'flashlamp';
-        initial = records.find(
-            function matchesType(profile) {
-                return profile.kind === laserKind;
-            }
-        )?.id;
     }
 
     const dialog = await createDialog(title, 'profiles', trigger);
@@ -222,22 +236,22 @@ export async function showProfiles(kind, snapshot, trigger) {
     items.setAttribute('role', 'group');
     items.setAttribute('aria-label', 'Available profiles');
     const form = element('section', 'oc-profile-form');
+    form.dataset.kind = kind;
 
-    function selectProfile(profile) {
+    function displayProfile(profile) {
         for (const item of items.children) {
-            item.setAttribute('aria-pressed', String(item.dataset.profile === profile.id));
+            item.setAttribute('aria-pressed', String(item.dataset.profile === profile?.id));
         }
 
         const nameLabel = kind === 'camera-profiles' ? 'Profile Name' : 'Profile name';
-        form.dataset.kind = profile.kind ?? kind;
-        form.replaceChildren(profileName(nameLabel, profile.name), ...showDetails(profile));
+        form.replaceChildren(profileName(nameLabel, profile?.name ?? ''), ...showDetails(profile));
     }
 
     for (const record of records) {
         const item = button(
             record.name,
             function inspectProfile() {
-                selectProfile(record);
+                displayProfile(record);
             },
             'oc-profile-item'
         );
@@ -245,13 +259,15 @@ export async function showProfiles(kind, snapshot, trigger) {
         items.append(item);
     }
 
-    const selected = records.find(
-        function isInitial(record) {
-            return record.id === initial;
-        }
-    ) ?? records[0];
-    if (selected) {
-        selectProfile(selected);
+    if (kind === 'laser-profiles') {
+        displayProfile();
+    } else if (records.length) {
+        const selected = records.find(
+            function isInitial(record) {
+                return record.id === initial;
+            }
+        ) ?? records[0];
+        displayProfile(selected);
     } else {
         form.append(element('p', 'oc-empty', 'No sample profiles are defined.'));
     }
@@ -267,5 +283,5 @@ export async function showProfiles(kind, snapshot, trigger) {
         cancel,
         unavailableAction('Save Changes', 'oc-primary')
     );
-    await dialog.show(items.querySelector('[aria-pressed="true"]') ?? cancel);
+    await dialog.show(items.querySelector('[aria-pressed="true"]') ?? items.firstElementChild ?? cancel);
 }

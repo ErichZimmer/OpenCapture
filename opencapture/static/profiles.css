@@ -288,7 +288,11 @@
     padding-block: 1px;
 }
 
-.oc-profiles .oc-profile-form[data-kind='diode'] .oc-region {
+.oc-profiles .oc-laser-fields {
+    display: contents;
+}
+
+.oc-profiles .oc-laser-fields[data-kind='diode'] .oc-region {
     display: flex;
     flex-direction: column;
     justify-content: center;

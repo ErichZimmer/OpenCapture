@@ -15,6 +15,71 @@ async function screenshot(page, name) {
     }
 }
 
+async function verifyLaserProfiles(page) {
+    await page.getByRole('button', {name: /^Profiles$/}).click();
+    const menu = page.getByRole('menu', {name: 'Profiles'});
+    assert.equal(await menu.getByRole('menuitem', {name: /Laser Profiles/}).count(), 1);
+    await menu.getByRole('menuitem', {name: 'Laser Profiles…'}).click();
+
+    const dialog = page.locator('html-import.oc-profiles');
+    const name = dialog.getByLabel('Profile name', {exact: true});
+    const choices = dialog.getByRole('radiogroup', {name: 'Laser type'});
+    const flashlamp = choices.getByRole('radio', {name: 'Flashlamp'});
+    const diode = choices.getByRole('radio', {name: 'Diode'});
+    const oscillators = dialog.getByRole('table', {name: 'Oscillator timing'});
+    const duration = dialog.getByRole('heading', {name: 'Pulse duration'});
+    const minimum = dialog.getByLabel('Minimum separation (µs)');
+    const selected = dialog.getByRole('button', {pressed: true});
+
+    assert.equal(await name.inputValue(), '');
+    assert.equal(await selected.count(), 0);
+    assert.equal(await choices.getByRole('radio', {checked: true}).count(), 0);
+    assert.equal(await minimum.count(), 0);
+    await screenshot(page, 'laser-profiles-blank');
+
+    await diode.check();
+    assert.ok(await duration.isVisible());
+    assert.equal(await minimum.inputValue(), '');
+    await diode.press('ArrowLeft');
+    assert.ok(await flashlamp.isChecked());
+    assert.ok(await oscillators.isVisible());
+    assert.equal(await duration.count(), 0);
+    assert.equal(await selected.count(), 0);
+
+    await dialog.getByRole('button', {name: 'EverGreen 200'}).click();
+    assert.equal(await name.inputValue(), 'EverGreen 200');
+    assert.equal(await selected.innerText(), 'EverGreen 200');
+    assert.ok(await flashlamp.isChecked());
+    assert.equal(await minimum.inputValue(), '10');
+    await screenshot(page, 'flashlamp-profiles');
+
+    await dialog.getByRole('button', {name: 'OpenLDS'}).click();
+    assert.equal(await name.inputValue(), 'OpenLDS');
+    assert.equal(await selected.innerText(), 'OpenLDS');
+    assert.ok(await diode.isChecked());
+    assert.ok(await duration.isVisible());
+    assert.equal(await oscillators.count(), 0);
+    assert.equal(await minimum.inputValue(), '1');
+    await screenshot(page, 'diode-profiles');
+
+    await flashlamp.check();
+    assert.equal(await name.inputValue(), 'OpenLDS');
+    assert.ok(await oscillators.isVisible());
+    assert.equal(await minimum.inputValue(), '');
+    await diode.check();
+    assert.equal(await minimum.inputValue(), '1');
+    assert.ok(await dialog.getByRole('button', {name: 'Save Changes'}).isDisabled());
+    await dialog.getByRole('button', {name: 'Cancel'}).click();
+    await dialog.waitFor({state: 'detached'});
+
+    await openMenuCommand(page, 'Profiles', 'Laser Profiles…');
+    assert.equal(await name.inputValue(), '');
+    assert.equal(await selected.count(), 0);
+    assert.equal(await choices.getByRole('radio', {checked: true}).count(), 0);
+    await dialog.getByRole('button', {name: 'Cancel'}).click();
+    await dialog.waitFor({state: 'detached'});
+}
+
 async function verifyInterframeControl(page) {
     const mode = page.locator('select[name="mode"]');
     const interframe = page.getByRole(
@@ -358,9 +423,7 @@ async function verifyWorkspace(t) {
 
     for (const [item, profile, filename] of [
         ['Camera Profiles…', 'a2a1920-160um', 'camera-profiles'],
-        ['Synchronizer Profiles…', 'OpenSync lab', 'sync-profiles'],
-        ['Flashlamp Laser Profiles…', 'EverGreen 200', 'flashlamp-profiles'],
-        ['Diode Laser Profiles…', 'OpenLDS', 'diode-profiles']
+        ['Synchronizer Profiles…', 'OpenSync lab', 'sync-profiles']
     ]) {
         await openMenuCommand(page, 'Profiles', item);
         const profiles = page.locator('html-import.oc-profiles');
@@ -378,6 +441,8 @@ async function verifyWorkspace(t) {
         ).last().click();
         await profiles.waitFor({state: 'detached'});
     }
+
+    await verifyLaserProfiles(page);
 
     await openMenuCommand(page, 'Devices', 'Assign Cameras…');
     const cameras = page.locator('html-import.oc-cameras');
