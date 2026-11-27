@@ -15,35 +15,62 @@ from .validation import ProjectError
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Open the local OpenCapture project workspace.")
-    parser.add_argument("--projects", metavar="DIRECTORY", help="capture-host directory for project folders")
-    parser.add_argument("--demo", action="store_true", help="use the prototype sample projects and device inventory")
-    parser.add_argument("--port", type=int, default=5000, help="loopback HTTP port (default 5000)")
+    parser = argparse.ArgumentParser(description='Open the local OpenCapture project workspace.')
+    parser.add_argument(
+        '--projects',
+        metavar='DIRECTORY',
+        help='capture-host directory for project folders',
+    )
+    parser.add_argument(
+        '--demo',
+        action='store_true',
+        help='use the prototype sample projects and device inventory',
+    )
+    parser.add_argument('--port', type=int, default=5000, help='loopback HTTP port (default 5000)')
+
     source = parser.add_mutually_exclusive_group()
-    source.add_argument("--calibration-hardware", metavar="WIRING.json",
-                        help="use connected Basler cameras and OpenSync with the supplied host wiring")
-    source.add_argument("--calibration-adapters", metavar="MODULE:FACTORY",
-                        help="use a host factory returning existing Basler and OpenSync adapters")
-    source.add_argument("--install-adapter", nargs=2, metavar=("ID", "FILE.py"),
-                        help="install a local GenICam or OpenSync adapter and update its SHA-256")
-    source.add_argument("--verify-state", action="store_true", help="verify the complete local app-data manifest")
+    source.add_argument(
+        '--calibration-hardware',
+        metavar='WIRING.json',
+        help='use connected Basler cameras and OpenSync with the supplied host wiring',
+    )
+    source.add_argument(
+        '--calibration-adapters',
+        metavar='MODULE:FACTORY',
+        help='use a host factory returning existing Basler and OpenSync adapters',
+    )
+    source.add_argument(
+        '--install-adapter',
+        nargs=2,
+        metavar=('ID', 'FILE.py'),
+        help='install a local GenICam or OpenSync adapter and update its SHA-256',
+    )
+    source.add_argument(
+        '--verify-state',
+        action='store_true',
+        help='verify the complete local app-data manifest',
+    )
     args = parser.parse_args()
 
     if args.install_adapter and args.install_adapter[0] not in ADAPTER_EXPORTS:
-        parser.error("Choose genicam or opensync for --install-adapter.")
+        parser.error('Choose genicam or opensync for --install-adapter.')
 
     user_state = None
     registry = None
     try:
         if args.calibration_hardware or args.install_adapter or args.verify_state:
-            user_state = UserState(Path.home() / ".opencapture", initialize=not args.verify_state)
+            state_root = Path.home() / '.opencapture'
+            user_state = UserState(state_root, initialize=not args.verify_state)
             registry = AdapterRegistry(user_state)
+
         if args.install_adapter:
             file = registry.install(*args.install_adapter)
-            print(f"Installed {file} in {user_state.root}")
+            print(f'Installed {file} in {user_state.root}')
             return
+
         if args.verify_state:
-            print(f"Verified {user_state.verify()} files in {user_state.root}")
+            file_count = user_state.verify()
+            print(f'Verified {file_count} files in {user_state.root}')
             return
     except (OSError, ProjectError, Timeout) as error:
         parser.error(str(error))
@@ -56,23 +83,30 @@ def main():
             parser.error(str(error))
     elif args.calibration_adapters:
         try:
-            module, name = args.calibration_adapters.split(":", 1)
+            module, name = args.calibration_adapters.split(':', 1)
             adapters = getattr(import_module(module), name)
             if not callable(adapters):
-                raise ValueError("factory must be callable")
+                raise ValueError('factory must be callable')
         except (ImportError, AttributeError, ValueError) as error:
-            parser.error(f"Cannot load calibration adapters: {error}")
+            message = f'Cannot load calibration adapters: {error}'
+            parser.error(message)
 
         def rig_factory(workspace):
             basler, opensync = adapters(workspace)
             return BaslerOpenSyncRig(workspace, basler, opensync)
 
     try:
-        app = create_app(args.projects, capture_rig=rig_factory, demo=args.demo, user_state=user_state)
+        app = create_app(
+            args.projects,
+            capture_rig=rig_factory,
+            demo=args.demo,
+            user_state=user_state,
+        )
     except (OSError, ProjectError, Timeout) as error:
         parser.error(str(error))
-    app.run(host="127.0.0.1", port=args.port, debug=False, use_reloader=False)
+
+    app.run(host='127.0.0.1', port=args.port, debug=False, use_reloader=False)
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     main()

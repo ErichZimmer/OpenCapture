@@ -25,3 +25,14 @@ opencapture = "opencapture.__main__:main"
 [tool.setuptools]
 packages = ["opencapture"]
 include-package-data = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.format]
+quote-style = "single"
+
+[tool.ruff.lint.per-file-ignores]
+# The adapter registry loads these exports by name.
+"opencapture/defaults/adapters/*.py" = ["F401"]

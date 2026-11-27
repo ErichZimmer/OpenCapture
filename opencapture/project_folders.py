@@ -14,21 +14,31 @@ from .validation import ProjectError
 
 
 def default_project_root(state_root):
-    return state_root.parent / "OpenCapture Projects"
+    return state_root.parent / 'OpenCapture Projects'
 
 
 def outside_state(path, state_root):
     folder = Path(path).expanduser().resolve()
     if state_root is not None and folder.is_relative_to(state_root):
-        raise ProjectError("Choose a project directory outside the OpenCapture app-data folder.", 403)
+        raise ProjectError(
+            'Choose a project directory outside the OpenCapture app-data folder.',
+            403,
+        )
+
     return folder
 
 
 def folder_part(name):
-    if (not isinstance(name, str) or not name.strip() or name.startswith(".") or name.endswith((" ", "."))
-            or re.search(r'[<>:"/\\|?*\x00-\x1f]', name) or PureWindowsPath(name).is_reserved()
-            or len(name) > 120):
-        raise ProjectError("Choose a valid folder name.")
+    if (
+        not isinstance(name, str)
+        or not name.strip()
+        or name.startswith('.')
+        or name.endswith((' ', '.'))
+        or re.search(r'[<>:"/\\|?*\x00-\x1f]', name)
+        or PureWindowsPath(name).is_reserved()
+        or len(name) > 120
+    ):
+        raise ProjectError('Choose a valid folder name.')
     return name
 
 
@@ -36,38 +46,45 @@ def safe_child(parent, name):
     folder_part(name)
     candidate = parent / name
     if candidate.is_symlink() or candidate.resolve() != candidate:
-        raise ProjectError("The selected folder is outside the capture root.", 403)
+        raise ProjectError('The selected folder is outside the capture root.', 403)
     return candidate
 
 
 def choose_parent(root, relative):
     if not isinstance(relative, str):
-        raise ProjectError("Choose a capture-host parent folder.")
+        raise ProjectError('Choose a capture-host parent folder.')
     path = root
-    for part in relative.split("/") if relative else ():
+    parts = relative.split('/') if relative else ()
+
+    for part in parts:
         path = safe_child(path, part)
-        if not path.is_dir() or (path / "project.json").exists():
-            raise ProjectError("Choose an existing folder outside a project.")
+        if not path.is_dir() or (path / 'project.json').exists():
+            raise ProjectError('Choose an existing folder outside a project.')
+
     return path
 
 
 def host_directory(root, value):
-    if not isinstance(value, str) or "\x00" in value:
-        raise ProjectError("Enter an existing parent folder.")
-    if os.name == "nt" and len(value) >= 2 and value[0] == value[-1] == '"':
+    if not isinstance(value, str) or '\x00' in value:
+        raise ProjectError('Enter an existing parent folder.')
+    if os.name == 'nt' and len(value) >= 2 and value[0] == value[-1] == '"':
         value = value[1:-1]
+
     path = Path(value)
     if not path.is_absolute():
-        return choose_parent(root, value.replace(os.sep, "/"))
+        return choose_parent(root, value.replace(os.sep, '/'))
 
-    if os.name == "nt" and str(path).startswith(("\\\\.\\", "\\\\?\\")):
-        raise ProjectError("Choose a folder using a drive letter or a network share.")
+    if os.name == 'nt' and str(path).startswith(('\\\\.\\', '\\\\?\\')):
+        raise ProjectError('Choose a folder using a drive letter or a network share.')
     try:
         parent = path.resolve(strict=True)
         if not parent.is_dir():
-            raise ProjectError("The parent folder must be an existing directory.")
+            raise ProjectError('The parent folder must be an existing directory.')
     except (OSError, RuntimeError) as error:
-        raise ProjectError("The parent folder cannot be opened. Check the path and its permissions.") from error
+        raise ProjectError(
+            'The parent folder cannot be opened. Check the path and its permissions.'
+        ) from error
+
     return parent
 
 
@@ -77,13 +94,13 @@ def storage_lock(path):
     except FileNotFoundError:
         pass
     else:
-        attributes = getattr(metadata, "st_file_attributes", 0)
+        attributes = getattr(metadata, 'st_file_attributes', 0)
         if not stat.S_ISREG(metadata.st_mode) or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-            raise ProjectError("The storage lock must be a regular file.", 403)
+            raise ProjectError('The storage lock must be a regular file.', 403)
 
     # The parent is canonical. Keep the Windows lock file in place across unlocks
     # so an instance starting concurrently never has to resolve a delete-pending name.
-    return FileLock(path, timeout=5, preserve_lock_file=os.name == "nt")
+    return FileLock(path, timeout=5, preserve_lock_file=os.name == 'nt')
 
 
 def manifest_lock(folder):
@@ -91,52 +108,71 @@ def manifest_lock(folder):
     # Keeping locks in the host's temporary directory also permits listing a read-only project.
     name = os.fsencode(os.path.normcase(str(folder)))
     digest = hashlib.sha256(name).hexdigest()
-    path = Path(tempfile.gettempdir()) / ("opencapture-project-" + digest + ".lock")
+    filename = f'opencapture-project-{digest}.lock'
+    path = Path(tempfile.gettempdir()) / filename
+
     return storage_lock(path)
 
 
 def project_parent(root, value):
     parent = host_directory(root, value)
+
     for ancestor in (parent, *parent.parents):
         if ancestor == root:
             break
-        manifest = ancestor / "project.json"
+
+        manifest = ancestor / 'project.json'
         if not manifest.is_file():
             continue
         # The default-root navigator treats any project.json as the end of that branch.
         if ancestor.is_relative_to(root):
-            raise ProjectError("Choose a parent folder outside an existing project.")
+            raise ProjectError('Choose a parent folder outside an existing project.')
+
         with manifest_lock(ancestor):
             try:
-                with manifest.open("rb") as source:
+                with manifest.open('rb') as source:
                     record = json.loads(source.read(1024 * 1024 + 1))
             except FileNotFoundError:
                 continue
             except (UnicodeError, ValueError, RecursionError):
                 continue
-        if isinstance(record, dict) and record.get("schemaVersion") == 1 and "sampleFrames" in record and "id" in record:
-            raise ProjectError("Choose a parent folder outside an existing project.")
+
+        if (
+            isinstance(record, dict)
+            and record.get('schemaVersion') == 1
+            and 'sampleFrames' in record
+            and 'id' in record
+        ):
+            raise ProjectError('Choose a parent folder outside an existing project.')
+
     return parent
 
 
 def browse_directory(root, body):
-    value = body.get("path", str(root))
+    value = body.get('path', str(root))
     if value is None:
-        if os.name == "nt":
+        if os.name == 'nt':
             from ctypes import windll
             from string import ascii_uppercase
 
             mask = windll.kernel32.GetLogicalDrives()
-            folders = [letter + ":\\" for index, letter in enumerate(ascii_uppercase) if mask & (1 << index)]
+            folders = [
+                letter + ':\\'
+                for index, letter in enumerate(ascii_uppercase)
+                if mask & (1 << index)
+            ]
         else:
-            folders = ["/"]
-        return {"path": None, "parent": None, "folders": folders}
+            folders = ['/']
+
+        return {'path': None, 'parent': None, 'folders': folders}
+
     try:
         folder = host_directory(root, value)
     except ProjectError:
-        if body.get("initial") is not True:
+        if body.get('initial') is not True:
             raise
         folder = root
+
     folders = []
     try:
         with os.scandir(folder) as entries:
@@ -147,22 +183,31 @@ def browse_directory(root, body):
                 except OSError:
                     continue
     except OSError as error:
-        raise ProjectError("This folder could not be listed. Check its permissions.", 403) from error
-    return {"path": str(folder), "parent": str(folder.parent) if folder != folder.parent else None,
-            "folders": sorted(folders, key=str.casefold)}
+        raise ProjectError(
+            'This folder could not be listed. Check its permissions.',
+            403,
+        ) from error
+
+    return {
+        'path': str(folder),
+        'parent': str(folder.parent) if folder != folder.parent else None,
+        'folders': sorted(folders, key=str.casefold),
+    }
 
 
 def child_folders(root, relative):
     parent = choose_parent(root, relative)
     children = []
+
     for child in parent.iterdir():
         try:
             safe = safe_child(parent, child.name)
-            if safe.is_dir() and not (safe / "project.json").exists():
+            if safe.is_dir() and not (safe / 'project.json').exists():
                 children.append(child.name)
         except (OSError, ProjectError):
             continue
-    return {"path": relative, "folders": sorted(children, key=str.casefold)}
+
+    return {'path': relative, 'folders': sorted(children, key=str.casefold)}
 
 
 def browsable_project_path(root, folder):
@@ -180,10 +225,11 @@ def browsable_project_path(root, folder):
 def project_directories(root):
     for parent, children, files in os.walk(root):
         folder = Path(parent)
-        if folder != root and "project.json" in files:
+        if folder != root and 'project.json' in files:
             children.clear()
             yield folder
             continue
+
         allowed = []
         for name in children:
             try:
@@ -191,4 +237,5 @@ def project_directories(root):
                 allowed.append(name)
             except (OSError, ProjectError):
                 continue
+
         children[:] = allowed

@@ -10,24 +10,24 @@ from flask import Flask, jsonify, render_template, request, send_file
 from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 
 from .adapter_registry import AdapterRegistry
-from .store import MAX_RECORD_BYTES, ProjectStore
-from .user_state import UserState
-from .profile_library import ProfileLibrary
-from .discovery import DeviceInventory, basler_producers
-from .folder_picker import DesktopPicker
-from .project_folders import browse_directory, child_folders, default_project_root, outside_state
 from .calibration import CalibrationService
 from .calibration_api import calibration_routes
 from .capture_rig import FixtureRig
+from .discovery import DeviceInventory, basler_producers
+from .folder_picker import DesktopPicker
+from .profile_library import ProfileLibrary
+from .project_folders import browse_directory, child_folders, default_project_root, outside_state
+from .store import MAX_RECORD_BYTES, ProjectStore
+from .user_state import UserState
 from .validation import ACQUISITION_DEFAULTS, ProjectError, object_fields
 
 
 BROWSER_TYPES = {
-    ".js": "text/javascript",
-    ".mjs": "text/javascript",
-    ".css": "text/css",
-    ".html": "text/html",
-    ".svg": "image/svg+xml",
+    '.js': 'text/javascript',
+    '.mjs': 'text/javascript',
+    '.css': 'text/css',
+    '.html': 'text/html',
+    '.svg': 'image/svg+xml',
 }
 
 
@@ -39,166 +39,226 @@ def project_payload():
         request.max_content_length = limit + 1
         if len(request.get_data()) > limit:
             raise RequestEntityTooLarge()
+
     return request.get_json()
 
 
 def workspace_response(workspace):
-    project = workspace["project"]
+    project = workspace['project']
     # Older files may surround the layout with whitespace the browser does not recognize.
-    display_project = {**project, "imageLayout": project["imageLayout"].strip()}
-    return jsonify({**workspace, "project": display_project})
+    display_project = {**project, 'imageLayout': project['imageLayout'].strip()}
+
+    return jsonify({**workspace, 'project': display_project})
 
 
-def create_app(project_root=None, *, profile_root=None, demo=False, inventory=None, capture_rig=FixtureRig,
-               capture_lock=None, user_state=None):
+def create_app(
+    project_root=None,
+    *,
+    profile_root=None,
+    demo=False,
+    inventory=None,
+    capture_rig=FixtureRig,
+    capture_lock=None,
+    user_state=None,
+):
     app = Flask(__name__)
     app.config.update(
         MAX_CONTENT_LENGTH=MAX_RECORD_BYTES,
-        TRUSTED_HOSTS=["localhost", "127.0.0.1", "[::1]"],
+        TRUSTED_HOSTS=['localhost', '127.0.0.1', '[::1]'],
     )
-    home_state = user_state.root if user_state is not None else (Path.home() / ".opencapture").resolve()
-    default_root = home_state.parent / "OpenCapture Demo" if demo else default_project_root(home_state)
-    root = outside_state(project_root or os.environ.get("OPENCAPTURE_PROJECT_ROOT") or default_root, home_state)
-    capture_lock = capture_lock or os.environ.get("OPENCAPTURE_HOST_LOCK") or Path(tempfile.gettempdir()) / "opencapture-acquisition.lock"
+
+    home_state = (
+        user_state.root if user_state is not None else (Path.home() / '.opencapture').resolve()
+    )
+    default_root = (
+        home_state.parent / 'OpenCapture Demo' if demo else default_project_root(home_state)
+    )
+    requested_root = project_root or os.environ.get('OPENCAPTURE_PROJECT_ROOT') or default_root
+    root = outside_state(requested_root, home_state)
+
+    capture_lock = (
+        capture_lock
+        or os.environ.get('OPENCAPTURE_HOST_LOCK')
+        or Path(tempfile.gettempdir()) / 'opencapture-acquisition.lock'
+    )
     capture_lock = Path(capture_lock).expanduser().resolve()
     if capture_lock.is_relative_to(home_state):
-        raise ProjectError("Choose a capture-host lock path outside the OpenCapture app-data folder.", 403)
-    profile_root = profile_root or os.environ.get("OPENCAPTURE_PROFILE_ROOT")
+        message = 'Choose a capture-host lock path outside the OpenCapture app-data folder.'
+        raise ProjectError(message, 403)
+
+    profile_root = profile_root or os.environ.get('OPENCAPTURE_PROFILE_ROOT')
     if demo and not profile_root:
-        profile_root = Path(root) / ".profiles"
+        profile_root = root / '.profiles'
+
     profile_root = Path(profile_root).expanduser().resolve() if profile_root else None
-    home_profiles = profile_root is None or profile_root == home_state / "profiles"
+    home_profiles = profile_root is None or profile_root == home_state / 'profiles'
+
     if not home_profiles and profile_root.is_relative_to(home_state):
-        raise ProjectError("Choose a separate profile library outside the OpenCapture app-data folder.", 409)
+        message = 'Choose a separate profile library outside the OpenCapture app-data folder.'
+        raise ProjectError(message, 409)
+
     if user_state is None and (home_profiles or (not demo and inventory is None)):
         user_state = UserState(home_state)
     if user_state is not None and not demo:
         user_state.verify()
+
     profiles = ProfileLibrary(state=user_state) if home_profiles else ProfileLibrary(profile_root)
     if inventory is None:
-        inventory = DeviceInventory(capture_lock, AdapterRegistry(user_state) if user_state is not None else None)
+        registry = AdapterRegistry(user_state) if user_state is not None else None
+        inventory = DeviceInventory(capture_lock, registry)
+
     projects = ProjectStore(root, profiles, inventory, demo=demo, state_root=home_state)
     picker = DesktopPicker()
     calibration = CalibrationService(projects, capture_rig, capture_lock)
     app.register_blueprint(calibration_routes(calibration, project_payload))
 
-    @app.get("/")
+    @app.get('/')
     def workspace():
-        return render_template("index.html", acquisition_defaults=ACQUISITION_DEFAULTS)
+        return render_template('index.html', acquisition_defaults=ACQUISITION_DEFAULTS)
 
-    @app.get("/api/projects")
+    @app.get('/api/projects')
     def list_projects():
         return jsonify(projects.list_projects())
 
-    @app.get("/api/folders")
+    @app.get('/api/folders')
     def folders():
-        return jsonify(child_folders(projects.root, request.args.get("path", "")))
+        return jsonify(child_folders(projects.root, request.args.get('path', '')))
 
-    @app.post("/api/folders/pick")
+    @app.post('/api/folders/pick')
     def open_folder_picker():
         body = project_payload()
         # Accept the former path field from clients that have not refreshed yet.
-        object_fields(body, ("id", "purpose", "initial"))
-        purpose = body.get("purpose", "parent")
-        if purpose not in ("parent", "load"):
-            raise ProjectError("Unknown folder selection action.")
-        token = body.get("id", str(uuid.uuid4()))
+        object_fields(body, ('id', 'purpose', 'initial'))
+
+        purpose = body.get('purpose', 'parent')
+        if purpose not in ('parent', 'load'):
+            raise ProjectError('Unknown folder selection action.')
+
+        token = body.get('id', str(uuid.uuid4()))
         try:
             if not isinstance(token, str) or str(uuid.UUID(token)) != token:
                 raise ValueError
         except ValueError as error:
-            raise ProjectError("Invalid desktop picker ID.") from error
+            raise ProjectError('Invalid desktop picker ID.') from error
+
         try:
             home = Path.home()
             if not home.is_absolute() or not home.is_dir():
                 raise OSError("The capture host user's home directory is unavailable.")
-            return jsonify(id=picker.start(home, token, purpose))
+            picker_id = picker.start(home, token, purpose)
         except (OSError, RuntimeError) as error:
-            app.logger.warning("Cannot open the capture-host folder picker: %s", error)
-            raise ProjectError("The desktop folder picker is unavailable on the capture host.", 503) from error
+            app.logger.warning('Cannot open the capture-host folder picker: %s', error)
+            message = 'The desktop folder picker is unavailable on the capture host.'
+            raise ProjectError(message, 503) from error
 
-    @app.route("/api/folders/pick/<token>", methods=["GET", "DELETE"])
+        return jsonify(id=picker_id)
+
+    @app.route('/api/folders/pick/<token>', methods=['GET', 'DELETE'])
     def desktop_folder_result(token):
-        if request.method == "DELETE":
+        if request.method == 'DELETE':
             picker.cancel(token)
-            return "", 204
+            return '', 204
+
         try:
             result = picker.result(token)
         except ProjectError:
             raise
         except (OSError, ValueError) as error:
-            raise ProjectError("The desktop folder picker is unavailable on the capture host.", 503) from error
-        purpose = result.pop("purpose", None)
-        if purpose == "parent" and result.get("path"):
-            result["path"] = str(projects.parent(result["path"]))
+            message = 'The desktop folder picker is unavailable on the capture host.'
+            raise ProjectError(message, 503) from error
+
+        purpose = result.pop('purpose', None)
+        if purpose == 'parent' and result.get('path'):
+            result['path'] = str(projects.parent(result['path']))
+
         return jsonify(result)
 
-    @app.post("/api/folders/browse")
+    @app.post('/api/folders/browse')
     def browse_parent_folders():
         body = project_payload()
-        object_fields(body, ("path", "initial"))
+        object_fields(body, ('path', 'initial'))
+
         return jsonify(browse_directory(projects.root, body))
 
-    @app.get("/api/profiles")
+    @app.get('/api/profiles')
     def list_profiles():
         return jsonify(profiles.read())
 
-    @app.route("/api/profiles/<category>/<identifier>", methods=["PUT", "DELETE"])
+    @app.route('/api/profiles/<category>/<identifier>', methods=['PUT', 'DELETE'])
     def change_profile(category, identifier):
-        return jsonify(profiles.change(category, identifier, project_payload(), request.method == "DELETE"))
+        body = project_payload()
+        delete = request.method == 'DELETE'
+        library = profiles.change(category, identifier, body, delete)
 
-    @app.get("/api/adapters")
+        return jsonify(library)
+
+    @app.get('/api/adapters')
     def adapters():
-        result = inventory.snapshot(refresh=request.args.get("refresh") == "1")
-        if "producers" not in result:
-            result = {**result, "producers": [str(path) for path in basler_producers()]}
+        refresh = request.args.get('refresh') == '1'
+        result = inventory.snapshot(refresh=refresh)
+        if 'producers' not in result:
+            producers = [str(path) for path in basler_producers()]
+            result = {**result, 'producers': producers}
+
         return jsonify(result)
 
-    @app.get("/api/projects/<identifier>/devices")
+    @app.get('/api/projects/<identifier>/devices')
     def project_devices(identifier):
         if not demo:
             inventory.snapshot(refresh=True)
+
         return workspace_response(projects.load(identifier))
 
-    @app.post("/api/projects/open")
+    @app.post('/api/projects/open')
     def open_project_directory():
         body = project_payload()
-        object_fields(body, ("path",), ("path",))
-        return workspace_response(projects.open_directory(body["path"]))
+        object_fields(body, ('path',), ('path',))
+        return workspace_response(projects.open_directory(body['path']))
 
-    @app.get("/api/projects/<identifier>")
+    @app.get('/api/projects/<identifier>')
     def load_project(identifier):
         return workspace_response(projects.load(identifier))
 
-    @app.get("/api/projects/<identifier>/files")
+    @app.get('/api/projects/<identifier>/files')
     def list_files(identifier):
-        return jsonify(entries=projects.files(identifier, request.args.get("path", "")))
+        path = request.args.get('path', '')
+        entries = projects.files(identifier, path)
 
-    @app.get("/api/projects/<identifier>/file")
+        return jsonify(entries=entries)
+
+    @app.get('/api/projects/<identifier>/file')
     def download_file(identifier):
-        path = projects.data_path(identifier, request.args.get("path", ""))
-        if not path.is_file() or path.suffix.lower() not in (".tif", ".tiff"):
-            raise ProjectError("Unknown project image.", 404)
+        path = projects.data_path(identifier, request.args.get('path', ''))
+        if not path.is_file() or path.suffix.lower() not in ('.tif', '.tiff'):
+            raise ProjectError('Unknown project image.', 404)
+
         return send_file(path, as_attachment=True)
 
-    @app.post("/api/projects")
+    @app.post('/api/projects')
     def create_project():
-        workspace, created = projects.create(project_payload())
-        return workspace_response(workspace), 201 if created else 200
+        body = project_payload()
+        workspace, created = projects.create(body)
+        status = 201 if created else 200
 
-    @app.put("/api/projects/<identifier>/<section>")
+        return workspace_response(workspace), status
+
+    @app.put('/api/projects/<identifier>/<section>')
     def update_project(identifier, section):
-        return workspace_response(projects.update(identifier, section, project_payload()))
+        body = project_payload()
+        workspace = projects.update(identifier, section, body)
+
+        return workspace_response(workspace)
 
     @app.after_request
     def set_response_headers(response):
-        if request.path.startswith("/api/"):
+        if request.path.startswith('/api/'):
             response.cache_control.no_store = True
-        elif request.endpoint == "static" and response.status_code in (200, 206):
+        elif request.endpoint == 'static' and response.status_code in (200, 206):
             # Windows file associations can otherwise serve ES modules as text/plain.
             media_type = BROWSER_TYPES.get(Path(request.path).suffix.lower())
             if media_type:
                 response.mimetype = media_type
+
         return response
 
     @app.errorhandler(ProjectError)
@@ -207,21 +267,27 @@ def create_app(project_root=None, *, profile_root=None, demo=False, inventory=No
 
     @app.errorhandler(Timeout)
     def busy_project(_error):
-        return jsonify(error="Project storage is busy. Try again."), 503
+        return jsonify(error='Project storage is busy. Try again.'), 503
 
     @app.errorhandler(OSError)
     def storage_error(error):
-        app.logger.error("Capture-host project storage error", exc_info=error)
-        message = "The capture host could not access project storage. Check folder permissions and disk space."
+        app.logger.error('Capture-host project storage error', exc_info=error)
+        message = (
+            'The capture host could not access project storage. '
+            'Check folder permissions and disk space.'
+        )
+
         return jsonify(error=message), 500
 
     @app.errorhandler(HTTPException)
     def http_error(error):
-        if not request.path.startswith("/api/"):
+        if not request.path.startswith('/api/'):
             return error
+
         response = error.get_response()
-        response.data = app.json.dumps({"error": error.description})
-        response.content_type = "application/json"
+        response.data = app.json.dumps({'error': error.description})
+        response.content_type = 'application/json'
+
         return response
 
     return app
