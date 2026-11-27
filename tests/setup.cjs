@@ -258,12 +258,40 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await openMenuCommand(page, 'Projects', 'Create Project…');
     const editor = page.locator('html-import.oc-project');
     await editor.getByLabel('Project name').fill('Planar test');
-    const timeZone = editor.getByLabel('Time zone', {exact: true});
+
+    const timeZone = editor.getByRole(
+        'combobox',
+        {
+            name: 'Time zone',
+            exact: true
+        }
+    );
     assert.equal(await timeZone.inputValue(), 'America/Chicago');
-    for (const value of ['UTC', 'Africa/Nairobi', 'Asia/Singapore', 'Australia/Adelaide', 'Pacific/Auckland']) {
-        assert.equal(await editor.locator('#capture-time-zones option[value="' + value + '"]').count(), 1);
+
+    const options = await timeZone.locator('option').allTextContents();
+    const identifiers = new Set(options);
+    assert.equal(identifiers.size, options.length);
+    assert.equal(options[0], 'UTC');
+
+    const abidjanIndex = options.indexOf('Africa/Abidjan');
+    const commonZones = abidjanIndex === -1 ? options : options.slice(0, abidjanIndex);
+    for (const zone of ['America/Chicago', 'America/Denver', 'Europe/London', 'Asia/Tokyo']) {
+        assert.ok(commonZones.includes(zone), zone);
     }
-    await timeZone.fill('Pacific/Auckland');
+
+    const browserZones = await page.evaluate(
+        function supportedTimeZones() {
+            return Intl.supportedValuesOf?.('timeZone') ?? [];
+        }
+    );
+    for (const zone of browserZones) {
+        assert.ok(identifiers.has(zone), zone);
+    }
+
+    await timeZone.press('Home');
+    assert.equal(await timeZone.inputValue(), 'UTC');
+    await timeZone.selectOption('Pacific/Auckland');
+
     await stubFolderPicker(page, 'parent', lab);
     await editor.getByRole('button', {name: 'Browse...'}).click();
     await editor.getByText(path.join(lab, 'Planar test'), {exact: true}).waitFor();
@@ -372,19 +400,49 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await save(cameras, 'Save Assignments');
     assert.deepEqual(JSON.parse(await readFile(file)).cameras, []);
 
+    const projectEntry = page.getByRole(
+        'button',
+        {
+            name: 'project.json',
+            exact: true
+        }
+    );
+    await projectEntry.click();
+    assert.ok(await editor.getByLabel('Image layout').isDisabled());
+    assert.equal(await timeZone.inputValue(), 'Pacific/Auckland');
+    await timeZone.selectOption('Europe/London');
+    await save(editor);
+
+    await projectEntry.click();
+    assert.equal(await timeZone.inputValue(), 'Europe/London');
+    await save(editor, 'Cancel');
+
+    const legacy = JSON.parse(await readFile(file, 'utf8'));
+    assert.equal(legacy.timeZone, 'Europe/London');
+
+    legacy.timeZone = 'US/Eastern';
+    await writeFile(file, JSON.stringify(legacy), 'utf8');
+
+    await page.evaluate(
+        function omitBrowserZoneCatalog() {
+            Intl.supportedValuesOf = undefined;
+        }
+    );
+
     await stubFolderPicker(page, 'load', path.dirname(file));
     const opened = page.waitForResponse('**/api/projects/open');
     await openMenuCommand(page, 'Projects', 'Load Project…');
     assert.equal((await opened).status(), 200);
-    await page.getByRole('button', {name: 'project.json', exact: true}).click();
-    assert.ok(await editor.getByLabel('Image layout').isDisabled());
-    assert.equal(await timeZone.inputValue(), 'Pacific/Auckland');
-    await timeZone.fill('US/Eastern');
-    await save(editor);
-    await page.getByRole('button', {name: 'project.json', exact: true}).click();
+    await projectEntry.click();
+
     assert.equal(await timeZone.inputValue(), 'US/Eastern');
-    assert.equal(await editor.locator('#capture-time-zones option[value="US/Eastern"]').count(), 1);
-    await editor.getByRole('button', {name: 'Cancel'}).click();
+    assert.equal(await timeZone.locator('option[value="US/Eastern"]').count(), 1);
+    assert.equal(await timeZone.locator('option[value="America/Chicago"]').count(), 1);
+    await save(editor);
+
+    const saved = JSON.parse(await readFile(file, 'utf8'));
+    assert.equal(saved.timeZone, 'US/Eastern');
+
     await editProfiles('Laser');
     await profiles.getByRole('button', {name: 'Bench diode', exact: true}).click();
     assert.ok(await profiles.getByRole('radio', {name: 'Diode'}).isChecked());

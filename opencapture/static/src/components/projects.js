@@ -2,6 +2,26 @@ import {button, element, field, input, select} from './controls.js';
 import {chooseDirectory, hostPath} from './folders.js';
 import {addSaveActions, createDialog, holdDialog, showError} from './dialog.js';
 
+const commonTimeZones = [
+    'UTC',
+    'America/Chicago',
+    'America/New_York',
+    'America/Denver',
+    'America/Los_Angeles',
+    'America/Toronto',
+    'America/Vancouver',
+    'America/Mexico_City',
+    'Europe/London',
+    'Europe/Paris',
+    'Europe/Berlin',
+    'Asia/Kolkata',
+    'Asia/Shanghai',
+    'Asia/Singapore',
+    'Asia/Tokyo',
+    'Australia/Sydney',
+    'Pacific/Auckland'
+];
+
 function choices(values) {
     return values.map(
         function namedChoice(value) {
@@ -144,32 +164,17 @@ export async function showProjectEditor(project, root, commit, trigger, openNote
     const layoutRow = element('div', 'oc-two-columns');
     layoutRow.append(field('Project type', type), field('Image layout', layout));
 
-    const zone = input(project?.timeZone ?? 'America/Chicago');
-    zone.setAttribute('list', 'capture-time-zones');
-    const zones = element('datalist');
-    zones.id = 'capture-time-zones';
+    const selectedZone = project?.timeZone ?? 'America/Chicago';
     const browserZones = Intl.supportedValuesOf?.('timeZone') ?? [];
-    const timeZones = new Set([
-        'UTC',
-        'America/Chicago',
-        'America/New_York',
-        'America/Los_Angeles',
-        'Europe/London',
-        'Asia/Tokyo',
-        ...browserZones,
-        zone.value
-    ]);
-    for (const value of timeZones) {
-        const option = element('option');
-        option.value = value;
-        zones.append(option);
-    }
+    const timeZones = new Set([...commonTimeZones, ...browserZones, selectedZone]);
+    const zone = select(choices([...timeZones]), selectedZone, 'Time zone');
 
     const experimentId = input(project?.experimentId);
     const operator = input(project?.operator);
     const identityRow = element('div', 'oc-two-columns');
     identityRow.append(field('Experiment ID (optional)', experimentId), field('Operator (optional)', operator));
-    properties.append(layoutRow, field('Time zone', zone), zones, identityRow);
+
+    properties.append(layoutRow, field('Time zone', zone), identityRow);
 
     const notes = document.createElement('textarea');
     notes.rows = 11;
