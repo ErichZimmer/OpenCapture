@@ -47,6 +47,8 @@ An existing capture service can supply its shared adapters through `--calibratio
 
 The built-in adapter also checks the camera exposure-start timestamp against a common host clock. Set each camera’s timestamp frequency, measured trigger-to-exposure delay and its uncertainty, and qualify the clock drift and maximum frame skew for the bench. Host timestamp latches bracket transport delay. OpenSync separates camera edges by at least twice the qualified skew. Frames from different physical pulses can therefore be rejected even if their camera-local counters happen to match. A Z edit that overlaps the trigger-time uncertainty is reported and the group is discarded. [Basler timestamp latch](https://docs.baslerweb.com/timestamp)
 
+Timed acquisition and acknowledged software triggers have host-side deadlines. When every camera misses such an event, the service reports the missing group and re-arms the cameras. In external-trigger mode, an upstream pulse that reaches neither a camera input nor any host-readable trigger monitor cannot be observed. Confirm the physical trigger feed during bench qualification.
+
 ## Verification
 
 Run the Python and browser checks from the README with two fixture cameras to exercise timed capture, external-trigger events, firmware gating, frame loss and overtrigger recovery, 16-bit TIFFs, exposure restoration, grouped deletion, reopen, and stop failures. For physical qualification, verify the input counter and common edge on the wired cameras, then acquire a freehand group and a group at a stage position. Inspect each TIFF and its indexed camera, exposure and Z values. Verify stop and exposure readback before returning the bench to the experiment.

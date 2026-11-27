@@ -214,6 +214,15 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
             await action();
         } catch (error) {
             if (snapshot) {
+                try {
+                    const latest = await request(base);
+                    if (latest.error === error.message) {
+                        reportedError = latest.errorId;
+                    }
+                    snapshot = latest;
+                } catch {
+                    // Keep the last confirmed state if the host is unavailable.
+                }
                 render();
             }
             await showError('Calibration action failed', error, focus);

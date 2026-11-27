@@ -4,10 +4,10 @@ import unittest
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from opencapture.basler_adapter import BaslerAdapter
-from opencapture.capture_rig import SynchronizationLost
+from opencapture.capture_rig import BaslerOpenSyncRig, SynchronizationLost
 from opencapture.hardware import load_wiring
 from opencapture.opensync_adapter import OpenSyncAdapter
 
@@ -48,8 +48,20 @@ class SerialFixture:
 class AdapterTests(unittest.TestCase):
     def test_camera_open_preserves_preexisting_trigger_mode(self):
         camera = Mock()
-        camera.TriggerMode.Value = "On"
-        camera.TriggerMode.SetValue.side_effect = lambda mode: setattr(camera.TriggerMode, "Value", mode)
+        modes = {"FrameStart": "On", "FrameBurstStart": "On"}
+        camera.TriggerSelector.Symbolics = list(modes)
+        def select(name):
+            camera.TriggerSelector.Value = name
+            camera.TriggerMode.Value = modes[name]
+        def configure(mode):
+            modes[camera.TriggerSelector.Value] = mode
+            camera.TriggerMode.Value = mode
+        def restore(*_):
+            modes.update(settings[0])
+            select("FrameStart")
+        select("FrameStart")
+        camera.TriggerSelector.SetValue.side_effect = select
+        camera.TriggerMode.SetValue.side_effect = configure
         camera.PixelFormat.Value = "Mono8"
         camera.Open.side_effect = lambda: None if camera.RegisterConfiguration.called else camera.TriggerMode.SetValue("Off")
         info = Mock()
@@ -58,16 +70,16 @@ class AdapterTests(unittest.TestCase):
         pylon.TlFactory.GetInstance.return_value.EnumerateDevices.return_value = [info]
         pylon.InstantCamera.return_value = camera
         settings = []
-        pylon.FeaturePersistence.Save.side_effect = lambda *_: settings.append(camera.TriggerMode.Value)
-        pylon.FeaturePersistence.Load.side_effect = lambda *_: camera.TriggerMode.SetValue(settings[0])
+        pylon.FeaturePersistence.Save.side_effect = lambda *_: settings.append(modes.copy())
+        pylon.FeaturePersistence.Load.side_effect = restore
         basler = BaslerAdapter({"cameras": {"111": {}}}, pylon)
         try:
             basler.open([{"deviceId": "left", "serial": "111"}])
-            self.assertEqual(settings, ["On"])
-            self.assertEqual(camera.TriggerMode.Value, "Off")
+            self.assertEqual(settings, [{"FrameStart": "On", "FrameBurstStart": "On"}])
+            self.assertEqual(modes, {"FrameStart": "Off", "FrameBurstStart": "Off"})
         finally:
             basler.close()
-        self.assertEqual(camera.TriggerMode.Value, "On")
+        self.assertEqual(modes, {"FrameStart": "On", "FrameBurstStart": "On"})
 
     def test_opensync_common_camera_sequence_and_verified_firmware(self):
         transport = SerialFixture()
@@ -154,6 +166,33 @@ class AdapterTests(unittest.TestCase):
         second.GetTimeStamp.return_value = 20100
         with self.assertRaisesRegex(SynchronizationLost, "timestamps"):
             basler.poll_trigger_group()
+
+    def test_known_opensync_triggers_time_out_even_if_no_camera_saw_an_edge(self):
+        workspace = {"project": {"cameras": []}, "opensync": {"cameraDevices": []}}
+        camera, sync = Mock(), Mock()
+        camera.poll_trigger_group.return_value = None
+        camera.drain_trigger_groups.return_value = ()
+        rig = BaslerOpenSyncRig(workspace, camera, sync)
+        rig.exposures, rig.supports_trigger = {"left": 300}, True
+        clock = 1000000000
+        with patch("opencapture.capture_rig.time.perf_counter_ns", side_effect=lambda: clock):
+            rig.start("triggered", 1)
+            clock += 10000000000
+            self.assertIsNone(rig.next_group())  # Waiting for an external event has no idle timeout.
+            rig.software_trigger()
+            sync.trigger.assert_called_once()
+            self.assertIsNone(rig.next_group())
+            clock += 2000000000
+            with self.assertRaisesRegex(SynchronizationLost, "acknowledged"):
+                rig.next_group()
+            with self.assertRaisesRegex(SynchronizationLost, "acknowledged"):
+                list(rig.finish_groups())
+            rig.start("timed", 1)
+            clock += 3000000000
+            with self.assertRaisesRegex(SynchronizationLost, "timed"):
+                rig.next_group()
+            with self.assertRaisesRegex(SynchronizationLost, "timed"):
+                list(rig.finish_groups())
 
     def test_wiring_rejects_an_unknown_logic_level(self):
         with tempfile.TemporaryDirectory() as root:

@@ -156,11 +156,15 @@ class CalibrationService:
         if (identity is None or identity == self.last_trigger or set(frames) != expected
                 or any(frame["triggerId"] != identity for frame in frames.values())):
             raise SynchronizationLost("A frame was missing or out of sequence.")
-        position, units = self._trigger_position(frames)
+        pose = self._trigger_position(frames)
+        self.last_trigger = identity
+        if pose is None:
+            self._report(f"Capture discarded because Z changed within the uncertainty of trigger {identity}.")
+            return
+        position, units = pose
         group = self.dataset.save(self.rig.cameras, frames, identity, position, units, self.rig.source, self.state)
         self.groups = [group, *self.groups]
         self.last_frames = frames
-        self.last_trigger = identity
 
     def _trigger_position(self, frames):
         windows = [frame["triggerWindowNs"] for frame in frames.values()]
@@ -169,7 +173,7 @@ class CalibrationService:
         position_index = bisect_right(self.positions, first, key=lambda entry: entry[0]) - 1
         if position_index < 0 or (position_index + 1 < len(self.positions)
                                   and self.positions[position_index + 1][0] <= last):
-            raise SynchronizationLost("Z changed within the uncertainty of the trigger time.")
+            return None
         _, position, units = self.positions[position_index]
         self.positions = self.positions[position_index:]
         return position, units
@@ -194,6 +198,7 @@ class CalibrationService:
         self._release()
 
     def _finish(self):
+        previous_error = self.error_id
         try:
             if self.state in ("timed", "triggered"):
                 for packet in self.rig.finish_groups():
@@ -202,6 +207,8 @@ class CalibrationService:
             self.rig.stop()
         self.state = "idle"
         self.last_frames = {}
+        if self.error_id > previous_error:
+            raise ProjectError(self.error, 409)
 
     def action(self, project_id, token, action, data):
         with self.guard:
@@ -217,9 +224,12 @@ class CalibrationService:
                         self._close()
                         return {"state": "closed"}
                     self._finish()
-                except Exception:
-                    self.state = "fault"
+                except ProjectError:
                     raise
+                except Exception as error:
+                    self.state = "fault"
+                    self._report(error)
+                    raise ProjectError(self.error, 503) from error
             elif action == "settings":
                 object_fields(data, ("exposures", "z", "units"), ("exposures", "z", "units"))
                 exposures = data["exposures"]

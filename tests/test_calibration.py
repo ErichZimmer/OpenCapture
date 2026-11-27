@@ -165,6 +165,33 @@ class CalibrationTests(unittest.TestCase):
                     pixels.append(view.getpixel((0, 0)))
         self.assertEqual(pixels, [62, 124])
 
+    def test_stop_keeps_complete_groups_after_an_ambiguous_pose(self):
+        exposures = self.good("")["exposures"]
+        self.good("start", {"mode": "triggered", "rate": 1})
+        with patch.object(self.rig, "next_group", return_value=None):
+            first = time.perf_counter_ns()
+            self.good("settings", {"exposures": exposures, "z": 2, "units": "mm"})
+            last = time.perf_counter_ns()
+            packets = []
+            for trigger, window in [(1, (first, last)), (2, (last + 1, last + 1))]:
+                frames = {key: {"triggerId": trigger, "triggerWindowNs": window, "exposureUs": value,
+                                "image": Image.new("L", (8, 8), trigger)} for key, value in exposures.items()}
+                packets.append((trigger, frames))
+            with patch.object(self.rig, "finish_groups", return_value=iter(packets)):
+                response = self.post("stop")
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("Z changed", response.json["error"])
+        state = self.client.get(self.url).json
+        self.assertEqual(state["state"], "idle")
+        self.assertEqual([(g["triggerId"], g["z"]) for g in state["groups"]], [(2, 2)])
+        self.good("stop")
+        self.good("start", {"mode": "triggered", "rate": 1})
+        with patch.object(self.rig, "finish_groups", side_effect=SynchronizationLost("Missing common edge")):
+            response = self.post("stop")
+        self.assertEqual((response.status_code, response.json["error"]), (503, "Missing common edge"))
+        self.assertEqual(self.client.get(self.url).json["state"], "fault")
+        self.good("stop")
+
     def test_partial_tiffs_never_publish_and_mono16_outputs_round_trip(self):
         self.good("")
         dataset = CalibrationDataset(self.folder / "calibration")

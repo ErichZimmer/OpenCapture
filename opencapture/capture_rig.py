@@ -152,17 +152,44 @@ class BaslerOpenSyncRig:
         self.opensync.prepare_camera_triggers(self.cameras, mode, rate)
         self.basler.arm(self.cameras)
         self.opensync.start()
+        self.software_wait = deque()
+        self.transfer_ns = 1000000000 + round(max(self.exposures.values()) * 1000)
+        self.period_ns = round(1000000000 / rate) if mode == "timed" else 0
+        self.timed_by = time.perf_counter_ns() + self.period_ns * 3 // 2
 
     def software_trigger(self):
         if not self.supports_trigger:
             raise RuntimeError("The connected OpenSync firmware does not support *TRG.")
+        sent = time.perf_counter_ns()
         self.opensync.trigger()
+        self.software_wait.append((sent, time.perf_counter_ns() + self.transfer_ns))
+
+    def _observe(self, packet, now):
+        if packet:
+            _, frames = packet
+            first = min(frame["triggerWindowNs"][0] for frame in frames.values())
+            last = max(frame["triggerWindowNs"][1] for frame in frames.values())
+            if self.period_ns:
+                if first > self.timed_by:
+                    raise SynchronizationLost("The cameras missed a timed OpenSync trigger.")
+                self.timed_by = last + self.period_ns * 3 // 2
+            if self.software_wait:
+                sent, deadline = self.software_wait[0]
+                if first > deadline:
+                    raise SynchronizationLost("An acknowledged OpenSync trigger produced no camera group.")
+                if last >= sent:
+                    self.software_wait.popleft()
+        elif self.software_wait and now >= self.software_wait[0][1]:
+            raise SynchronizationLost("An acknowledged OpenSync trigger produced no camera group.")
+        elif self.period_ns and now >= self.timed_by + self.transfer_ns:
+            raise SynchronizationLost("The cameras missed a timed OpenSync trigger.")
+        return packet
 
     def next_group(self):
         # The adapter returns None while waiting. A missing/overtriggered frame raises
         # SynchronizationLost. A camera-local frame counter is not a common trigger ID.
         self.opensync.check_running()
-        return self.basler.poll_trigger_group()
+        return self._observe(self.basler.poll_trigger_group(), time.perf_counter_ns())
 
     def stop(self):
         if self.sync_open:
@@ -171,8 +198,18 @@ class BaslerOpenSyncRig:
             self.basler.disarm_and_drain()
 
     def finish_groups(self):
+        stop_requested = time.perf_counter_ns()
         self.opensync.stop_and_verify()
-        yield from self.basler.drain_trigger_groups()
+        for packet in self.basler.drain_trigger_groups():
+            yield self._observe(packet, time.perf_counter_ns())
+        # If every camera missed an issued edge, no camera counter can start a timeout.
+        # Let in-flight frames finish even if Stop immediately followed the command.
+        while self.software_wait or (self.period_ns and self.timed_by <= stop_requested):
+            packet = self._observe(self.basler.poll_trigger_group(), time.perf_counter_ns())
+            if packet:
+                yield packet
+            else:
+                time.sleep(.002)
 
     def close(self):
         self.stop()

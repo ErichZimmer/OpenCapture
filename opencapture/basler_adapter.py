@@ -47,8 +47,11 @@ class BaslerAdapter:
             camera.ExposureAuto.SetValue("Off")
             camera.ExposureMode.SetValue("Timed")
             camera.AcquisitionMode.SetValue("Continuous")
+            for selector in camera.TriggerSelector.Symbolics:
+                camera.TriggerSelector.SetValue(selector)
+                if camera.TriggerMode.Value != "Off":
+                    camera.TriggerMode.SetValue("Off")
             camera.TriggerSelector.SetValue("FrameStart")
-            camera.TriggerMode.SetValue("Off")
 
     def exposures(self):
         return {device: camera.ExposureTime.Value for device, camera in self.devices.items()}
