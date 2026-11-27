@@ -353,6 +353,18 @@ class ExperimentTests(unittest.TestCase):
 
         reads.assert_called_once_with(profile.resolve())
 
+    def test_json_profile_preserves_supplementary_unicode(self):
+        camera = self.document['cameras'][0]
+        identifier = 'camera-\U0001f4f7'
+        profile = {**camera['profile'], 'id': identifier}
+        path = self.root / 'camera.json'
+        contents = json.dumps(profile, ensure_ascii=True)
+        path.write_text(contents, encoding='utf-8')
+
+        camera['profile'] = path.name
+        plan = self.resolve().as_dict()
+        self.assertEqual(plan['cameras'][0]['profile']['id'], identifier)
+
     @unittest.skipUnless(os.name == 'nt', 'Windows file handle paths')
     def test_profile_reader_checks_the_open_handle_before_reading(self):
         expected = self.root / 'selected.yaml'

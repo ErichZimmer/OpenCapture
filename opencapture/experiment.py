@@ -58,8 +58,13 @@ class _ExperimentLoader(yaml.SafeLoader):
         event = self.peek_event()
         if event.anchor is not None or event.tag is not None:
             raise ProjectError('YAML anchors, aliases and tags are unsupported.')
-        if isinstance(event, yaml.ScalarEvent) and len(event.value) > 4096:
-            raise ProjectError('The YAML scalar is too long.')
+        if isinstance(event, yaml.ScalarEvent):
+            if len(event.value) > 4096:
+                raise ProjectError('The YAML scalar is too long.')
+            if re.search(r'[\ud800-\udfff]', event.value):
+                # JSON exports can escape one character as a UTF-16 pair.
+                units = event.value.encode('utf-16-le', errors='surrogatepass')
+                event.value = units.decode('utf-16-le')
 
         self.depth += 1
         try:
@@ -157,7 +162,7 @@ def _read_profile_bytes(path):
 def _parse_yaml(path, contents):
     try:
         return yaml.load(contents.decode('utf-8-sig'), Loader=_ExperimentLoader)
-    except (UnicodeError, ValueError, yaml.YAMLError) as error:
+    except (ValueError, OverflowError, yaml.YAMLError) as error:
         raise ProjectError(f'Invalid {path.name}: {error}') from error
 
 

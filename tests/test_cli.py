@@ -110,6 +110,14 @@ class CommandTests(unittest.TestCase):
         self.assert_invalid('capture: {')
         self.assert_invalid('capture: &loop [*loop]')
 
+    def test_validate_rejects_invalid_unicode_escapes(self):
+        document = yaml.safe_dump(experiment_document())
+        for escape in (r'\UFFFFFFFF', r'\uD800', r'\uDC00'):
+            with self.subTest(escape=escape):
+                profile_name = f'name: "{escape}"'
+                contents = document.replace('name: OpenSync', profile_name)
+                self.assert_invalid(contents)
+
     def assert_invalid(self, contents):
         self.path.write_text(contents, encoding='utf-8')
         with (
