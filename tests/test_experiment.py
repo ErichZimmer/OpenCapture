@@ -11,6 +11,7 @@ import yaml
 
 from opencapture import experiment
 from opencapture.experiment import MAX_YAML_BYTES, load_experiment, load_project_plan
+from opencapture.project_folders import capture_destination
 from opencapture.store import SAMPLES, read_record
 from opencapture.validation import ACQUISITION_DEFAULTS, ProjectError
 
@@ -24,7 +25,7 @@ def experiment_document():
             'mode': 'double_exposure_ab',
             'samples': 3,
             'timing': 'free_run',
-            'interframe_us': 60,
+            'interframe_us': 400,
         },
         'cameras': [
             {
@@ -85,12 +86,12 @@ class ExperimentTests(unittest.TestCase):
         self.document['opensync']['outputs'][5] = 'camera-0'
         cases = (
             ('single_exposure', ['single_exposure'], [0], [1], None),
-            ('double_exposure_ab', ['A', 'B'], [0, 60], [1, 1], 60),
+            ('double_exposure_ab', ['A', 'B'], [0, 400], [1, 1], 400),
             ('autocorrelation', ['autocorrelation'], [0, 60], [1, 1], None),
         )
         for mode, roles, offsets, lights, ab_spacing in cases:
             with self.subTest(mode=mode):
-                self.document['capture']['mode'] = mode
+                self.document['capture'].update(mode=mode, interframe_us=offsets[-1] or None)
                 plan = self.resolve().as_dict()
                 sequence = plan['sequence']
                 events = sequence['events_per_sample']
@@ -99,7 +100,7 @@ class ExperimentTests(unittest.TestCase):
                 light_outputs = [event['illumination_output'] for event in events]
                 self.assertEqual(light_outputs, lights)
                 self.assertEqual(sequence['programmed_ab_spacing_us'], ab_spacing)
-                separation = 60 if len(lights) == 2 else None
+                separation = offsets[-1] if len(lights) == 2 else None
                 self.assertEqual(
                     sequence['programmed_illumination_separation_us'],
                     separation,
@@ -116,6 +117,83 @@ class ExperimentTests(unittest.TestCase):
                     ]
                     self.assertEqual(exposed, roles)
                     self.assertEqual(camera['expected_frames'], 3 * len(roles))
+
+    def test_b_requires_completed_exposure_and_camera_recovery(self):
+        camera = self.document['cameras'][0]
+        self.document['capture']['interframe_us'] = 60
+        with self.assertRaises(ProjectError):
+            self.resolve()
+
+        camera['profile']['blindTimeUs'] = 25
+        self.document['capture']['interframe_us'] = 324
+        with self.assertRaises(ProjectError):
+            self.resolve()
+
+        self.document['capture']['interframe_us'] = 325
+        plan = self.resolve().as_dict()
+        self.assertEqual(plan['cameras'][0]['expected_frames'], 6)
+
+    def test_camera_and_light_limits_apply_across_repeated_samples(self):
+        capture = self.document['capture']
+        capture.update(repetition_frequency_hz=1000, interframe_us=900)
+        camera = self.document['cameras'][0]
+        camera['exposure_us'] = 20
+        laser = self.document['opensync']['laser_profile']
+
+        for profile, field in (
+            (camera['profile'], 'minInterframeUs'),
+            (laser, 'minSeparationUs'),
+        ):
+            with self.subTest(field=field):
+                profile[field] = 200
+                capture['samples'] = 1
+                self.assertEqual(self.resolve().as_dict()['cameras'][0]['expected_frames'], 2)
+
+                capture['samples'] = 2
+                with self.assertRaises(ProjectError):
+                    self.resolve()
+                profile[field] = 100
+                self.assertEqual(self.resolve().as_dict()['cameras'][0]['expected_frames'], 4)
+
+    def test_autocorrelation_requires_two_complete_distinct_light_pulses(self):
+        capture = self.document['capture']
+        capture.update(mode='autocorrelation', interframe_us=60)
+        laser = self.document['opensync']['laser_profile']
+        for duration in (60, 80):
+            with self.subTest(duration=duration):
+                laser['minDurationUs'] = duration
+                with self.assertRaises(ProjectError):
+                    self.resolve()
+
+        laser['minDurationUs'] = 20
+        capture['interframe_us'] = 281
+        with self.assertRaises(ProjectError):
+            self.resolve()
+
+        capture['interframe_us'] = 280
+        events = self.resolve().as_dict()['sequence']['events_per_sample']
+        self.assertEqual([event['illumination_duration_us'] for event in events], [20, 20])
+
+    def test_light_is_scheduled_inside_the_common_exposure_window(self):
+        self.document['capture'].update(mode='autocorrelation', interframe_us=60)
+        first = self.document['cameras'][0]
+        first['profile'].update(triggerDelayUs=100, triggerJitterUs=5)
+        second = copy.deepcopy(first)
+        second.update(alias='cam1', serial='42')
+        second['profile']['triggerDelayUs'] = 10
+        self.document['cameras'].append(second)
+        self.document['opensync']['outputs'][3] = 'camera-1'
+
+        plan = self.resolve().as_dict()
+        events = plan['sequence']['events_per_sample']
+        self.assertEqual([event['offset_us'] for event in events], [0, 105, 165])
+        self.assertEqual([event['illumination_output'] for event in events], [None, 1, 1])
+        self.assertEqual([event['camera_outputs'] for event in events], [[4, 2], [], []])
+        self.assertEqual([row['expected_frames'] for row in plan['cameras']], [3, 3])
+
+        second['exposure_us'] = 150
+        with self.assertRaises(ProjectError):
+            self.resolve()
 
     def test_start_policy_is_independent_of_sample_timing(self):
         for timing in ('free_run', 'hardware'):
@@ -177,12 +255,14 @@ class ExperimentTests(unittest.TestCase):
             'laserProfiles': catalog['laserProfiles'][1:],
         }
         saved['cameraProfiles'][0]['triggerJitterUs'] = 1e-6
+        saved['profiles'][0].update(triggerChannels=2, gateChannels=0)
         project.update(
             setupVersion=2,
             setupRecords=saved,
             acquisition={
                 **ACQUISITION_DEFAULTS,
                 'sampleCount': 3,
+                'interframeUs': 400,
                 'triggerMode': 'triggered',
                 'triggerDelayUs': 10,
                 'triggerSkips': 1,
@@ -204,7 +284,9 @@ class ExperimentTests(unittest.TestCase):
             trigger_delay_us=10,
             trigger_skips=1,
         )
-        self.document['opensync'].update(device='opensync:sync01', trigger=['falling'])
+        opensync = self.document['opensync']
+        opensync.update(device='opensync:sync01', trigger=['falling', 'disabled'], gate=[])
+        opensync['profile'].update(triggerChannels=2, gateChannels=0)
         profile = self.root / 'camera.json'
         camera = self.document['cameras'][0]
         camera['profile']['triggerJitterUs'] = 1e-6
@@ -240,6 +322,13 @@ class ExperimentTests(unittest.TestCase):
         for filename in ('project.json', 'opensync.json'):
             (self.root / filename).write_bytes((SAMPLES / filename).read_bytes())
         destination = self.document['destination']
+        with self.assertRaises(ProjectError):
+            load_project_plan(self.root, self.roots, destination)
+
+        manifest = self.root / 'project.json'
+        project = read_record(manifest)
+        project['acquisition'] = {**ACQUISITION_DEFAULTS, 'interframeUs': 400}
+        manifest.write_text(json.dumps(project), encoding='utf-8')
         plan = load_project_plan(self.root, self.roots, destination).as_dict()
 
         self.assertEqual(plan['cameras'][0]['expected_frames'], 200)
@@ -257,13 +346,28 @@ class ExperimentTests(unittest.TestCase):
 
         with patch.object(
             experiment,
-            'read_regular_file',
-            wraps=experiment.read_regular_file,
+            '_read_profile_bytes',
+            wraps=experiment._read_profile_bytes,
         ) as reads:
             self.resolve()
 
-        paths = [call.args[0] for call in reads.call_args_list]
-        self.assertEqual(paths, [self.path, profile])
+        reads.assert_called_once_with(profile.resolve())
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows file handle paths')
+    def test_profile_reader_checks_the_open_handle_before_reading(self):
+        expected = self.root / 'selected.yaml'
+        other = self.root / 'other.yaml'
+        other.write_text('name: Other profile', encoding='utf-8')
+
+        with (
+            other.open('rb') as source,
+            patch.object(Path, 'open', return_value=source),
+            patch.object(source, 'read') as read,
+            self.assertRaises(ProjectError),
+        ):
+            experiment._read_profile_bytes(expected)
+
+        read.assert_not_called()
 
     def test_rejects_unsafe_yaml_before_resolving(self):
         cases = (
@@ -307,7 +411,7 @@ class ExperimentTests(unittest.TestCase):
                     self.resolve()
 
         destination['folder'] = 'runs'
-        with patch('opencapture.project_folders.os.access', return_value=False):
+        with patch('opencapture.project_folders._allows_run_directory', return_value=False):
             with self.assertRaises(ProjectError):
                 self.resolve()
         state = self.root / '.opencapture'
@@ -315,6 +419,58 @@ class ExperimentTests(unittest.TestCase):
         with patch.object(Path, 'home', return_value=self.root):
             with self.assertRaises(ProjectError):
                 load_experiment(self.path, {'projects': state})
+
+    def test_destination_checks_the_path_it_returns(self):
+        with tempfile.TemporaryDirectory() as other:
+            with patch(
+                'opencapture.project_folders.safe_child',
+                return_value=Path(other).resolve(),
+            ):
+                with self.assertRaises(ProjectError):
+                    capture_destination(self.roots, 'projects', 'runs')
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows directory creation right')
+    def test_browsable_directory_can_deny_child_creation(self):
+        import ctypes
+        from ctypes import wintypes
+
+        class SecurityAttributes(ctypes.Structure):
+            _fields_ = [
+                ('length', wintypes.DWORD),
+                ('descriptor', ctypes.c_void_p),
+                ('inherit', wintypes.BOOL),
+            ]
+
+        folder = self.root / 'restricted'
+        security = ctypes.WinDLL('advapi32', use_last_error=True)
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        descriptor = ctypes.c_void_p()
+        # Deny FILE_ADD_SUBDIRECTORY to everyone. Give the owner cleanup rights.
+        dacl = 'D:(D;;0x4;;;WD)(A;;FA;;;OW)(A;;FA;;;SY)'
+        converted = security.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            dacl,
+            1,
+            ctypes.byref(descriptor),
+            None,
+        )
+        if not converted:
+            raise ctypes.WinError(ctypes.get_last_error())
+
+        try:
+            attributes = SecurityAttributes(
+                ctypes.sizeof(SecurityAttributes),
+                descriptor,
+                False,
+            )
+            if not kernel.CreateDirectoryW(str(folder), ctypes.byref(attributes)):
+                raise ctypes.WinError(ctypes.get_last_error())
+        finally:
+            kernel.LocalFree(descriptor)
+
+        self.assertEqual(list(folder.iterdir()), [])
+        with self.assertRaises(ProjectError):
+            capture_destination(self.roots, 'projects', folder.name)
+        self.assertEqual(list(folder.iterdir()), [])
 
     def test_destination_and_profile_reject_symlink_escape(self):
         with tempfile.TemporaryDirectory() as outside:
@@ -328,6 +484,12 @@ class ExperimentTests(unittest.TestCase):
                     self.skipTest(f'Directory junctions unavailable: {error}')
             else:
                 link.symlink_to(outside, target_is_directory=True)
+
+            profile = Path(outside) / 'sync.yaml'
+            contents = yaml.safe_dump(self.document['opensync']['profile'])
+            profile.write_text(contents, encoding='utf-8')
+            with self.assertRaises((OSError, ProjectError)):
+                experiment._read_profile_bytes(link / profile.name)
 
             self.document['destination']['folder'] = 'external'
             with self.assertRaises(ProjectError):

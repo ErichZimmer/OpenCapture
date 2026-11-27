@@ -16,7 +16,7 @@ from .experiment import load_experiment
 from .hardware import hardware_rig_factory
 from .project_folders import default_project_root, outside_state
 from .store import ROOT
-from .user_state import UserState
+from .user_state import MANIFEST, UserState
 from .validation import ProjectError
 
 
@@ -50,16 +50,26 @@ def main(argv=None):
             plan = load_experiment(args.experiment, {ROOT['id']: root})
             print(json.dumps(plan.as_dict(), indent=2))
         elif args.command == 'devices':
-            lock = os.environ.get('OPENCAPTURE_HOST_LOCK')
-            if not lock:
-                lock = Path(tempfile.gettempdir()) / 'opencapture-acquisition.lock'
-            state = (Path.home() / '.opencapture').resolve()
-            inventory = DeviceInventory(outside_state(lock, state))
-            print(json.dumps(inventory.snapshot(refresh=True), indent=2))
+            print(json.dumps(_discover_devices(), indent=2))
         else:
             _serve(serve, args)
     except (OSError, ProjectError, Timeout) as error:
         parser.error(str(error))
+
+
+def _discover_devices():
+    state_root = (Path.home() / '.opencapture').resolve()
+    registry = None
+    if (state_root / MANIFEST).exists():
+        state = UserState(state_root, initialize=False)
+        registry = AdapterRegistry(state)
+
+    lock = os.environ.get('OPENCAPTURE_HOST_LOCK')
+    if not lock:
+        lock = Path(tempfile.gettempdir()) / 'opencapture-acquisition.lock'
+
+    inventory = DeviceInventory(outside_state(lock, state_root), registry)
+    return inventory.snapshot(refresh=True)
 
 
 def _serve_options(parser):

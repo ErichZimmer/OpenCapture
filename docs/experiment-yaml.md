@@ -75,17 +75,37 @@ records `programmed_ab_spacing_us` for A/B and
 edge timing, camera latency and successful frame receipt require bench or
 run evidence.
 
+Each event gives its `offset_us` from the first camera trigger. A camera
+trigger carries a frame role. A light pulse carries an illumination output
+and `illumination_duration_us`. Coincident edges share one event.
+The planner delays illumination until every camera shutter is open. It
+uses the camera profile's trigger delay and jitter bounds to find the
+common exposure window. Both autocorrelation pulses must finish within
+that window. Unspecified delay, jitter and blind time contribute zero to
+these nominal calculations.
+
+For a diode, the plan uses the positive minimum pulse duration in its
+profile. Otherwise it uses 1 µs, reduced to the profile maximum if
+necessary. For a flashlamp, it reserves the oscillator's Q-switch width,
+defaulting to 1 µs. These widths describe the programmed output signals.
+A reused illumination output needs time to go low before its next pulse.
+
 - `samples` is an integer from 1 to 1,000,000. Double Exposure uses **Pair
   count**. Each camera exposure is 1–1,000,000 whole µs. Two-pulse spacing
   uses the same range and defaults to 60 µs. Single exposure ignores spacing.
 - `timing: free_run` uses the OpenSync repetition frequency in Hz. A blank
   or omitted frequency resolves to 1 Hz. The minimum is 0.001 Hz. The
   exposure must fit in the sample period, including the offset of B.
+  Each trigger must allow the preceding exposure and camera recovery to
+  finish. In a repeated sequence the planner also checks camera and
+  illumination spacing from the last event to the next sample.
 - `timing: hardware` requires one active OpenSync trigger input
   (`rising` or `falling`). Omit the repetition frequency. Optional
   `trigger_delay_us` and `trigger_skips` specify a nonnegative delay and
   a whole number of skipped input triggers. Free run uses disabled trigger
   inputs. Each gate input takes `disabled`, `active-high` or `active-low`.
+  With hardware timing, the external source determines the interval
+  between samples.
 - `start` independently selects `software` (default) or `physical` run
   start. `on_overtrigger` accepts `stop` (default) or `continue`.
 - `pulse_energy_percent` defaults to 25 and accepts whole percentages from
@@ -147,16 +167,23 @@ precedence over the local `opensync.json` catalog. V2 projects can supply
 all assigned equipment in `setupRecords` alone. Existing projects supply
 the exposure, sample timing, slot and output assignments. V2 has no stored
 pixel format, camera input or camera edge, so its plan uses Mono8, Line1
-and rising. The OpenSync selector uses the saved serial when available
-and the saved port for older registrations. The caller can select `start`
-and `on_overtrigger` when resolving a project.
+and rising. Legacy scalar trigger and gate assignments select the first
+available input. Additional inputs default to disabled and a zero-channel
+profile has an empty assignment. The OpenSync selector uses the saved
+serial when available and the saved port for older registrations. The
+caller can select `start` and `on_overtrigger` when resolving a project.
+
+A saved A/B setup with 300 µs exposures and 60 µs interframe time fails
+validation because B would start during A. Set **Interframe time (µs)**
+to allow the exposure and the camera profile's recovery time.
 
 ## Device inventory and server
 
 `opencapture devices` prints the host inventory and any discovery issues.
-It uses the host acquisition lock, identifies OpenSync over serial and
-enumerates GenTL device information with the cameras closed. The only
-serial commands are identification and its associated error query.
+It uses the host acquisition lock and the workspace's indexed discovery
+adapters. On a fresh host it uses built-in discovery without initializing
+app data. Built-in discovery enumerates GenTL information with cameras
+closed and sends OpenSync only identification and its associated error query.
 
 `opencapture serve --port 5107` starts the existing workspace.
 `python -m opencapture --port 5107` and the other existing workspace flags

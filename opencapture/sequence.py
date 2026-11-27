@@ -10,7 +10,7 @@ def _check_range(label, value, minimum, maximum):
         raise ProjectError(f'{label} exceeds the equipment profile maximum.')
 
 
-def _validate_camera_timing(camera, capture):
+def _exposure_window(camera, capture, period):
     profile = camera['profile']
     exposure = camera['exposure_us']
     _check_range(
@@ -20,26 +20,41 @@ def _validate_camera_timing(camera, capture):
         profile['maxExposureUs'],
     )
 
-    mode = capture['mode']
-    spacing = capture['interframe_us']
-    if mode == 'autocorrelation' and exposure <= spacing:
-        message = 'Both illumination pulses must fit in the camera exposure.'
-        raise ProjectError(message)
-    if mode == 'double_exposure_ab':
-        _check_range('A–B spacing', spacing, profile['minInterframeUs'], None)
+    delay = profile['triggerDelayUs'] or 0
+    trigger_jitter = profile['triggerJitterUs'] or 0
+    exposure_jitter = profile['exposureJitterUs'] or 0
+    latest_open = delay + trigger_jitter
+    earliest_close = max(0, delay - trigger_jitter) + exposure - exposure_jitter
+    latest_close = latest_open + exposure + exposure_jitter
 
-    frequency = capture['repetition_frequency_hz']
-    if frequency is not None:
-        frames_per_sample = 2 if mode == 'double_exposure_ab' else 1
+    paired = capture['mode'] == 'double_exposure_ab'
+    last_trigger = capture['interframe_us'] if paired else 0
+    intervals = [last_trigger] if paired else []
+    if period is not None:
+        frame_rate = capture['repetition_frequency_hz'] * (2 if paired else 1)
+        _check_range('Camera frame rate', frame_rate, None, profile['maxFrameRateHz'])
+        if last_trigger + latest_close > period:
+            raise ProjectError('The exposures exceed the sample period.')
+        if capture['samples'] > 1:
+            intervals.append(period - last_trigger)
+
+    if intervals:
+        shortest = min(intervals)
+        ready = latest_close + (profile['blindTimeUs'] or 0)
+        if shortest < ready:
+            message = 'The camera must finish recovery before its next trigger.'
+            raise ProjectError(message)
+
+        minimum = profile['minInterframeUs']
+        _check_range('Camera trigger spacing', shortest, minimum, None)
         _check_range(
             'Camera frame rate',
-            frequency * frames_per_sample,
+            1_000_000 / shortest,
             None,
             profile['maxFrameRateHz'],
         )
-        last_start = spacing if mode == 'double_exposure_ab' else 0
-        if last_start + exposure > 1_000_000 / frequency:
-            raise ProjectError('The exposures exceed the sample period.')
+
+    return latest_open, earliest_close
 
 
 def _output_routes(cameras, opensync, pulses):
@@ -81,6 +96,80 @@ def _output_routes(cameras, opensync, pulses):
     return [routes[function] for function in light]
 
 
+def _pulse_durations(laser, count):
+    if laser['kind'] == 'diode':
+        maximum = laser['maxDurationUs']
+        default = 1 if maximum is None else min(1, maximum)
+        durations = [laser['minDurationUs'] or default] * count
+    else:
+        durations = []
+        for oscillator in laser['oscillators'][:count]:
+            width = oscillator['qSwitchWidthUs']
+            durations.append(1 if width is None else width)
+
+    if any(width <= 0 for width in durations):
+        raise ProjectError('Set a positive illumination pulse duration.')
+
+    return durations
+
+
+def _validate_light_timing(capture, laser, outputs, durations, period):
+    spacing = capture['interframe_us']
+    minimum = laser['minSeparationUs']
+    if len(outputs) == 2:
+        maximum = laser['maxSeparationUs']
+        _check_range('Illumination pulse separation', spacing, minimum, maximum)
+        if outputs[0] == outputs[1] and durations[0] >= spacing:
+            raise ProjectError('The light output must go low between pulses.')
+
+    if period is None:
+        return
+
+    frequency = capture['repetition_frequency_hz']
+    maximum = laser.get('maxFrequencyHz', laser.get('fundamentalFrequencyHz'))
+    _check_range('Sample frequency', frequency, laser['minFrequencyHz'], maximum)
+
+    if capture['samples'] > 1:
+        gap = period - spacing if len(outputs) == 2 else period
+        _check_range('Between-sample pulse spacing', gap, minimum, None)
+        reuse_gap = gap if outputs[-1] == outputs[0] else period
+        if max(durations) >= reuse_gap:
+            raise ProjectError('A light output is still active at its next pulse.')
+
+
+def _sample_events(capture, cameras, light_outputs, durations, window):
+    paired = capture['mode'] == 'double_exposure_ab'
+    spacing = capture['interframe_us']
+    triggers = {0: 'A', spacing: 'B'} if paired else {0: capture['mode']}
+    camera_outputs = [camera['opensync_output'] for camera in cameras]
+
+    light_start, shutter_close = window
+    lights = {}
+    for index, output in enumerate(light_outputs):
+        offset = spacing if index else 0
+        within_exposure = 0 if paired else offset
+        if within_exposure + durations[index] > shutter_close - light_start:
+            message = 'The light pulses must fit in every camera exposure.'
+            raise ProjectError(message)
+        lights[light_start + offset] = output, durations[index]
+
+    events = []
+    for offset in sorted(triggers.keys() | lights.keys()):
+        role = triggers.get(offset)
+        output, duration = lights.get(offset, (None, None))
+        events.append(
+            {
+                'offset_us': offset,
+                'camera_outputs': camera_outputs if role is not None else [],
+                'frame_role': role,
+                'illumination_output': output,
+                'illumination_duration_us': duration,
+            }
+        )
+
+    return events
+
+
 def plan_sequence(capture, cameras, opensync):
     """
     Derive the nominal events and image ordering for one sample.
@@ -96,42 +185,33 @@ def plan_sequence(capture, cameras, opensync):
     light_outputs = _output_routes(cameras, opensync, pulses)
 
     laser = opensync['laser_profile']
-    spacing = capture['interframe_us']
-    if pulses == 2:
-        _check_range(
-            'Illumination pulse separation',
-            spacing,
-            laser['minSeparationUs'],
-            laser['maxSeparationUs'],
-        )
-
+    durations = _pulse_durations(laser, pulses)
     frequency = capture['repetition_frequency_hz']
-    if frequency is not None:
-        maximum = laser.get('maxFrequencyHz', laser.get('fundamentalFrequencyHz'))
-        _check_range('Sample frequency', frequency, laser['minFrequencyHz'], maximum)
+    period = None if frequency is None else 1_000_000 / frequency
+    _validate_light_timing(capture, laser, light_outputs, durations, period)
 
-    camera_outputs = [camera['opensync_output'] for camera in cameras]
-    roles = ['A', 'B'] if paired else [mode]
-    events = []
-    for index, light_output in enumerate(light_outputs):
-        triggers_camera = index < len(roles)
-        events.append(
-            {
-                'offset_us': 0 if index == 0 else spacing,
-                'camera_outputs': camera_outputs if triggers_camera else [],
-                'frame_role': roles[index] if triggers_camera else None,
-                'illumination_output': light_output,
-            }
-        )
+    windows = [_exposure_window(camera, capture, period) for camera in cameras]
+    common_window = (
+        max(start for start, _ in windows),
+        min(end for _, end in windows),
+    )
+    events = _sample_events(
+        capture,
+        cameras,
+        light_outputs,
+        durations,
+        common_window,
+    )
 
     for camera in cameras:
-        _validate_camera_timing(camera, capture)
         edges = sum(
             camera['opensync_output'] in event['camera_outputs']
             for event in events
         )
         camera['expected_frames'] = capture['samples'] * edges
 
+    roles = [event['frame_role'] for event in events if event['camera_outputs']]
+    spacing = capture['interframe_us']
     return {
         'profile': SEQUENCE_PROFILE,
         'events_per_sample': events,

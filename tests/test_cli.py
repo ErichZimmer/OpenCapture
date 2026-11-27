@@ -12,6 +12,8 @@ from unittest.mock import patch
 import yaml
 
 from opencapture.__main__ import main
+from opencapture.adapter_registry import AdapterRegistry
+from opencapture.user_state import UserState
 from tests.test_experiment import experiment_document
 
 
@@ -28,13 +30,13 @@ class CommandTests(unittest.TestCase):
     def test_validate_modes_with_no_acquisition_or_dataset_writes(self):
         document = experiment_document()
         modes = (
-            ('single_exposure', 3),
-            ('double_exposure_ab', 6),
-            ('autocorrelation', 3),
+            ('single_exposure', None, 3),
+            ('double_exposure_ab', 400, 6),
+            ('autocorrelation', 60, 3),
         )
-        for mode, count in modes:
+        for mode, spacing, count in modes:
             with self.subTest(mode=mode):
-                document['capture']['mode'] = mode
+                document['capture'].update(mode=mode, interframe_us=spacing)
                 self.path.write_text(yaml.safe_dump(document), encoding='utf-8')
                 output = io.StringIO()
                 with (
@@ -69,6 +71,7 @@ class CommandTests(unittest.TestCase):
             (('capture', 'pulse_energy_percent'), 101),
             (('capture', 'repetition_frequency_hz'), 1e100),
             (('capture', 'interframe_us'), 0),
+            (('capture', 'interframe_us'), 60),
             (('capture', 'timing'), 'hardware'),
             (('opensync', 'sequence_profile'), 'unverified'),
             (('opensync', 'trigger'), ['invalid']),
@@ -80,7 +83,7 @@ class CommandTests(unittest.TestCase):
             (('opensync', 'outputs', 2), 'camera-7'),
             (('opensync', 'outputs', 0), 'camera-0'),
             (('opensync', 'outputs', 3), 'q-switch-1'),
-            (('opensync', 'laser_profile', 'minSeparationUs'), 100),
+            (('opensync', 'laser_profile', 'minSeparationUs'), 401),
             (('opensync', 'laser_profile', 'kind'), 'flashlamp'),
             (('cameras', 0, 'alias'), 'cam8'),
             (('cameras', 0, 'pixel_format'), 'Mono12Packed'),
@@ -88,7 +91,7 @@ class CommandTests(unittest.TestCase):
             (('cameras', 0, 'trigger_input'), 2),
             (('cameras', 0, 'trigger_edge'), 'disabled'),
             (('cameras', 0, 'profile', 'maxExposureUs'), 299),
-            (('cameras', 0, 'profile', 'minInterframeUs'), 100),
+            (('cameras', 0, 'profile', 'minInterframeUs'), 401),
             (('cameras', 0, 'profile', 'maxFrameRateHz'), 1),
             (('cameras', 0, 'profile', 'minExposureUs'), float('nan')),
             (('destination', 'root'), 'unapproved'),
@@ -135,6 +138,7 @@ class CommandTests(unittest.TestCase):
         lock = self.root / 'host.lock'
         port = SimpleNamespace(vid=0x2E8A, pid=0x000A, device='fixture')
         with (
+            patch.object(Path, 'home', return_value=self.root),
             patch.dict(os.environ, {'OPENCAPTURE_HOST_LOCK': str(lock)}),
             patch('serial.tools.list_ports.comports', return_value=[port]),
             patch('serial.Serial') as serial,
@@ -152,6 +156,35 @@ class CommandTests(unittest.TestCase):
         connection.write.assert_called_once_with(b'*IDN?;:SYST:ERR?\r\n')
         serial.return_value.__exit__.assert_called_once()
         create.assert_not_called()
+        self.assertFalse((self.root / '.opencapture').exists())
+
+    def test_devices_scans_the_indexed_adapter_without_changing_state(self):
+        state = UserState(self.root / '.opencapture')
+        adapter = self.root / 'fixture.py'
+        adapter.write_text(
+            "def scan():\n    return [{'serial': 'fixture-camera'}], []\n\n"
+            "def producer_paths():\n    return ['fixture.cti']\n\n"
+            "def camera_adapter():\n    raise AssertionError('Camera opened')\n",
+            encoding='utf-8',
+        )
+        AdapterRegistry(state).install('genicam', adapter)
+        manifest = state.manifest()
+        lock = self.root / 'host.lock'
+
+        with (
+            patch.object(Path, 'home', return_value=self.root),
+            patch.dict(os.environ, {'OPENCAPTURE_HOST_LOCK': str(lock)}),
+            patch('serial.tools.list_ports.comports', return_value=[]),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            main(['devices'])
+
+        result = json.loads(output.getvalue())
+        self.assertEqual(result['cameraDevices'], [{'serial': 'fixture-camera'}])
+        self.assertEqual(result['producers'], ['fixture.cti'])
+        self.assertEqual(result['issues'], [])
+        self.assertEqual(state.manifest(), manifest)
+        self.assertEqual(state.verify(), len(manifest['files']))
 
     def test_explicit_serve_and_legacy_flags(self):
         for argv in (['serve', '--port', '5107'], ['--port', '5107']):

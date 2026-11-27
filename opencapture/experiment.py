@@ -1,12 +1,20 @@
 import json
+import os
 import re
+import stat
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
 
 from .profiles import PROFILE_CATEGORIES, validate_profile
-from .project_folders import capture_destination, outside_state, safe_child
+from .project_folders import (
+    capture_destination,
+    folder_part,
+    outside_state,
+    resolve_selection,
+)
 from .sequence import SEQUENCE_PROFILE, plan_sequence
 from .setup_catalog import DEVICE_TYPES, with_saved_records
 from .store import SAMPLES, contained_path, finite_number
@@ -85,8 +93,68 @@ _ExperimentLoader.add_implicit_resolver(
 )
 
 
-def _read_yaml(path):
-    contents = read_regular_file(path, limit=MAX_YAML_BYTES)
+def _windows_profile_path(source):
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    final_path = kernel.GetFinalPathNameByHandleW
+    final_path.argtypes = (
+        wintypes.HANDLE,
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+    )
+    final_path.restype = wintypes.DWORD
+
+    handle = msvcrt.get_osfhandle(source.fileno())
+    buffer = ctypes.create_unicode_buffer(32768)
+    size = final_path(handle, buffer, len(buffer), 0)
+    if not size:
+        raise ctypes.WinError(ctypes.get_last_error())
+    if size >= len(buffer):
+        raise ProjectError('The resolved equipment profile path is too long.')
+
+    return buffer.value
+
+
+def _read_profile_bytes(path):
+    with ExitStack() as files:
+        if os.name == 'nt':
+            source = files.enter_context(path.open('rb'))
+            expected = str(path)
+            if not expected.startswith('\\\\?\\'):
+                if expected.startswith('\\\\'):
+                    expected = 'UNC\\' + expected[2:]
+                expected = '\\\\?\\' + expected
+
+            if _windows_profile_path(source) != expected:
+                raise ProjectError('The opened equipment profile path changed.')
+        else:
+            # Open each component relative to its pinned parent descriptor.
+            flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            parent = os.open(path.anchor, flags)
+            files.callback(os.close, parent)
+            for part in path.parent.parts[1:]:
+                parent = os.open(part, flags, dir_fd=parent)
+                files.callback(os.close, parent)
+
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            descriptor = os.open(path.name, flags, dir_fd=parent)
+            files.callback(os.close, descriptor)
+            source = files.enter_context(os.fdopen(descriptor, 'rb', closefd=False))
+
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            raise ProjectError('An equipment profile must be a regular file.')
+        contents = source.read(MAX_YAML_BYTES + 1)
+
+    if len(contents) > MAX_YAML_BYTES:
+        raise ProjectError('The equipment profile exceeds the YAML size limit.')
+    return contents
+
+
+def _parse_yaml(path, contents):
     try:
         return yaml.load(contents.decode('utf-8-sig'), Loader=_ExperimentLoader)
     except (UnicodeError, ValueError, yaml.YAMLError) as error:
@@ -125,13 +193,17 @@ def _profile(source, kind, directory, cache):
         if directory is None:
             raise ProjectError('Saved project profiles must be embedded.')
 
-        path = directory
-        for part in source.split('/'):
-            path = safe_child(path, part)
-
-        if path not in cache:
-            cache[path] = _read_yaml(path)
-        source = cache[path]
+        parts = [folder_part(part) for part in source.split('/')]
+        path = directory.joinpath(*parts)
+        key = str(path)
+        if key not in cache:
+            canonical = resolve_selection(directory, path)
+            target = str(canonical)
+            if target not in cache:
+                contents = _read_profile_bytes(canonical)
+                cache[target] = _parse_yaml(canonical, contents)
+            cache[key] = cache[target]
+        source = cache[key]
 
     if not isinstance(source, dict):
         raise ProjectError(f'Expected a {kind} profile record.')
@@ -329,7 +401,10 @@ def load_experiment(path, roots):
     filesystem failures may raise OSError. Resolution only reads files.
     """
     path = Path(path)
-    return _resolve(_read_yaml(path), roots, path.parent.resolve())
+    directory = path.parent.resolve(strict=True)
+    contents = read_regular_file(path, limit=MAX_YAML_BYTES)
+    document = _parse_yaml(path, contents)
+    return _resolve(document, roots, directory)
 
 
 def _project_document(project, ids, destination, start, on_overtrigger):
@@ -379,10 +454,17 @@ def _project_document(project, ids, destination, start, on_overtrigger):
     elif device['id'].startswith('opensync:'):
         selector = device['id']
 
+    profile = ids['profiles'][sync['profileId']]
     inputs = {}
     for kind in ('trigger', 'gate'):
         selection = sync[kind]
-        inputs[kind] = [selection] if isinstance(selection, str) else selection
+        if isinstance(selection, str):
+            count = profile[f'{kind}Channels']
+            channels = ['disabled'] * count
+            if channels:
+                channels[0] = selection
+            selection = channels
+        inputs[kind] = selection
 
     return {
         'schema_version': 1,
@@ -392,7 +474,7 @@ def _project_document(project, ids, destination, start, on_overtrigger):
         'cameras': cameras,
         'opensync': {
             'device': selector,
-            'profile': ids['profiles'][sync['profileId']],
+            'profile': profile,
             'laser_profile': ids['laserProfiles'][sync['laserProfileId']],
             'outputs': sync['outputs'],
             **inputs,
