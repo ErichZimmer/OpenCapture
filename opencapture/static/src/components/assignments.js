@@ -31,7 +31,8 @@ function addDeviceSelection(parent, draft, catalog, showProfile) {
     const registeredPanel = region('Registered Devices');
     const availableList = element('div', 'oc-device-list');
     const registeredList = element('div', 'oc-device-list');
-    const newProfile = select(catalog.profiles, catalog.profiles[0].id, 'Registration profile');
+    const registrationProfile = draft.deviceId === null ? draft.profileId : catalog.profiles[0].id;
+    const newProfile = select(catalog.profiles, registrationProfile, 'Registration profile');
     const activeProfile = select(catalog.profiles, draft.profileId, 'Assigned device profile');
     const unassigned = new Option('Unassigned', '');
     unassigned.disabled = true;
@@ -41,7 +42,6 @@ function addDeviceSelection(parent, draft, catalog, showProfile) {
 
     function chooseDevice(deviceId, profileId) {
         draft.deviceId = deviceId;
-        draft.profileId = profileId;
         activeProfile.disabled = deviceId === null;
         activeProfile.value = deviceId === null ? '' : profileId;
         showProfile(profileId);
@@ -221,7 +221,9 @@ export async function showSynchronizer(snapshot, save, trigger) {
     inputs.append(inputGrid);
 
     function showProfile(profileId) {
-        profile = profiles.get(profileId);
+        // An unassigned project uses its saved channel plan even after inspecting another device.
+        draft.profileId = draft.deviceId === null ? savedAssignment.profileId : profileId;
+        profile = profiles.get(draft.profileId);
         includeProfileChannels(channels, profile, catalog);
         showOutputs(rows, channels.outputs, profile.outputChannels, catalog.outputFunctions);
 
@@ -235,21 +237,12 @@ export async function showSynchronizer(snapshot, save, trigger) {
 
     dialog.host.querySelector('.oc-dialog-title').append(element('small', 'oc-sample-tag', 'Sample inventory'));
     addDeviceSelection(dialog.body, draft, catalog, showProfile);
+    const initialChannels = assignedChannels(channels, profile);
 
     const laserPanel = element('div', 'oc-laser-row');
     const laser = select(catalog.laserProfiles, draft.laserProfileId, 'Laser profile');
     laserPanel.append(field('Laser profile', laser), element('small', '', 'TTL widths applied from profile'));
-    const routing = element('div', 'oc-sync-routing');
-    routing.append(laserPanel, outputs, inputs);
-    dialog.body.append(routing);
-
-    let routingEdited = false;
-    routing.addEventListener(
-        'change',
-        function markRoutingEdit() {
-            routingEdited = true;
-        }
-    );
+    dialog.body.append(laserPanel, outputs, inputs);
 
     addSaveActions(
         dialog,
@@ -263,7 +256,11 @@ export async function showSynchronizer(snapshot, save, trigger) {
                 );
             const membershipOnly = draft.deviceId === null
                 || (devicesChanged && draft.deviceId === savedAssignment.deviceId);
-            if (membershipOnly && !routingEdited && draft.profileId === savedAssignment.profileId) {
+            const routing = assignedChannels(channels, profile);
+            const sameRouting = draft.profileId === savedAssignment.profileId
+                && laser.value === savedAssignment.laserProfileId
+                && JSON.stringify(routing) === JSON.stringify(initialChannels);
+            if (membershipOnly && sameRouting) {
                 await save(
                     'synchronizer',
                     {
@@ -278,7 +275,7 @@ export async function showSynchronizer(snapshot, save, trigger) {
                 'synchronizer',
                 {
                     ...draft,
-                    ...assignedChannels(channels, profile),
+                    ...routing,
                     laserProfileId: laser.value
                 }
             );

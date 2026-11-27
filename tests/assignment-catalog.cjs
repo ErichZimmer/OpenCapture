@@ -74,10 +74,15 @@ async function verifyUnregistration(page, projectFile, original) {
     assert.deepEqual((await readRecord(projectFile)).synchronizer, original);
 
     await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
-    await spare.waitFor();
-    await removeMain.click();
+    await spare.check();
+    assert.equal(await dialog.locator('.oc-outputs tbody tr').count(), 4);
+    const firstChannel = dialog.getByLabel('Channel 1 function', {exact: true});
+    await firstChannel.selectOption('unassigned');
+    await firstChannel.selectOption(original.outputs[0]);
+    await removeSpare.click();
     assert.ok(await profile.isDisabled());
     assert.equal(await dialog.locator('[name="selected-device"]:checked').count(), 0);
+    assert.equal(await dialog.getByLabel('Channel 8 function').inputValue(), original.outputs[7]);
     await saveAndClose(dialog, 'Save Assignment');
     const unassigned = (await readRecord(projectFile)).synchronizer;
     const spareRegistration = {
@@ -89,7 +94,11 @@ async function verifyUnregistration(page, projectFile, original) {
         {
             ...original,
             deviceId: null,
-            registrations: [spareRegistration]
+            registrations: original.registrations.filter(
+                function isMain(registration) {
+                    return registration.deviceId === 'sync-main';
+                }
+            )
         }
     );
 
@@ -98,9 +107,9 @@ async function verifyUnregistration(page, projectFile, original) {
     await syncCard.getByText('No sample synchronizer assigned').waitFor();
     await syncCard.click();
     assert.ok(await profile.isDisabled());
-    assert.equal(await spare.isChecked(), false);
+    assert.equal(await main.isChecked(), false);
     await dialog.getByLabel('Laser profile', {exact: true}).selectOption('laser-openlds');
-    await removeSpare.click();
+    await removeMain.click();
     await dialog.getByText('No registered devices.', {exact: true}).waitFor();
     await saveAndClose(dialog, 'Save Assignment');
     assert.deepEqual(
@@ -125,8 +134,19 @@ async function verifyUnregistration(page, projectFile, original) {
     assert.equal(restored.deviceId, 'sync-spare');
     assert.equal(restored.laserProfileId, 'laser-openlds');
     assert.deepEqual(restored.outputs, original.outputs.slice(0, 4));
-    assert.deepEqual(restored.registrations, unassigned.registrations);
+    assert.deepEqual(restored.registrations, [spareRegistration]);
     await syncCard.getByText('Connected', {exact: true}).waitFor();
+
+    await syncCard.click();
+    await removeSpare.click();
+    await saveAndClose(dialog, 'Save Assignment');
+    await page.reload();
+    await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
+    await dialog.getByRole('radio', {name: 'COM9 OpenSync spare', exact: true}).check();
+    assert.equal(await dialog.getByLabel('Registration profile').inputValue(), restored.profileId);
+    await dialog.getByRole('button', {name: 'Register', exact: true}).click();
+    await saveAndClose(dialog, 'Save Assignment');
+    assert.deepEqual((await readRecord(projectFile)).synchronizer, restored);
 }
 
 async function verifyAssignmentCatalog(t) {
