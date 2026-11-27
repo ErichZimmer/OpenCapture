@@ -17,7 +17,7 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     });
     host = await startHost(root);
     browser = await chromium.launch({executablePath: process.env.OPENCAPTURE_BROWSER_EXECUTABLE, headless: true});
-    const page = await browser.newPage({viewport: {width: 1380, height: 900}});
+    const page = await browser.newPage({viewport: {width: 1280, height: 720}});
     page.setDefaultTimeout(6000);
     const errors = [];
     page.on('pageerror', function record(error) {
@@ -35,6 +35,16 @@ test('calibration preview, timed and triggered groups, review, removal and confi
         await dialog.getByText('Fixture cameras', {exact: true}).waitFor();
     }
     const dialog = page.locator('html-import.oc-calibration');
+    async function assertControlsFit() {
+        const fits = await dialog.evaluate(function measureWindow(host) {
+            const body = host.shadowRoot.querySelector('[part="body"]');
+            const settings = host.querySelector('.cal-settings');
+            return body.scrollHeight <= body.clientHeight + 1 &&
+                settings.getBoundingClientRect().bottom <= body.getBoundingClientRect().bottom + 1;
+        });
+        assert.ok(fits, 'Calibration settings should be visible without scrolling at 1280 × 720.');
+    }
+
     const camera = dialog.getByLabel('Preview camera');
     const rate = dialog.getByLabel('Rate (Hz)');
     const exposure = dialog.getByLabel('Exposure (µs)');
@@ -44,6 +54,7 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     const image = dialog.getByRole('img');
     await open();
     await image.waitFor();
+    await assertControlsFit();
     assert.equal(await rate.inputValue(), '1');
     assert.equal(await groupRows.count(), 0);
     await camera.selectOption('cam1');
@@ -57,6 +68,8 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     await rate.press('Tab');
 
     await acquire.click();
+    await dialog.getByRole('radio', {name: 'Timed', exact: true}).waitFor();
+    await assertControlsFit();
     assert.equal(await rate.inputValue(), '1');
     await dialog.getByLabel('Z position (optional)').fill('-1.5');
     await dialog.getByLabel('Z position (optional)').press('Tab');
