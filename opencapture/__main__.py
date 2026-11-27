@@ -45,7 +45,7 @@ def main(argv=None):
             root = (
                 args.projects
                 or os.environ.get('OPENCAPTURE_PROJECT_ROOT')
-                or default_project_root(Path.home() / '.opencapture')
+                or default_project_root((Path.home() / '.opencapture').resolve())
             )
             plan = load_experiment(args.experiment, {ROOT['id']: root})
             print(json.dumps(plan.as_dict(), indent=2))

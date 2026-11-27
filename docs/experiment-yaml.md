@@ -87,8 +87,10 @@ these nominal calculations.
 For a diode, the plan uses the positive minimum pulse duration in its
 profile. Otherwise it uses 1 µs, reduced to the profile maximum if
 necessary. For a flashlamp, it reserves the oscillator's Q-switch width,
-defaulting to 1 µs. These widths describe the programmed output signals.
-A reused illumination output needs time to go low before its next pulse.
+defaulting to 1 µs. Each active oscillator also needs a positive flashlamp
+pulse width (default 1 µs). For repeated free-run samples that width must
+be shorter than the sample period so the lamp can fire again. The event
+offsets must preserve the programmed spacing between light pulses.
 
 - `samples` is an integer from 1 to 1,000,000. Double Exposure uses **Pair
   count**. Each camera exposure is 1–1,000,000 whole µs. Two-pulse spacing
@@ -149,7 +151,9 @@ than 32 nesting levels, more than 8,192 nodes, and scalars longer than
 
 The host authorizes the root. The CLI's `projects` root comes from
 `--projects DIRECTORY`, `OPENCAPTURE_PROJECT_ROOT`, or the existing
-`~/OpenCapture Projects` directory, in that order. Use an empty `folder`
+`OpenCapture Projects` directory beside the resolved app-data directory,
+in that order. With the default app-data location this is
+`~/OpenCapture Projects`. Use an empty `folder`
 for the root itself or a slash-separated relative path to an existing,
 writable directory. The planner checks each component for traversal,
 links and unsafe folder names, and keeps datasets outside

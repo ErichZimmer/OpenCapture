@@ -17,13 +17,16 @@ def default_project_root(state_root):
 
 def outside_state(path, state_root):
     folder = Path(path).expanduser().resolve()
+    _check_outside_state(folder, state_root)
+    return folder
+
+
+def _check_outside_state(folder, state_root):
     if state_root is not None and folder.is_relative_to(state_root):
         raise ProjectError(
             'Choose a project directory outside the OpenCapture app-data folder.',
             403,
         )
-
-    return folder
 
 
 def folder_part(name):
@@ -149,7 +152,9 @@ def capture_destination(roots, root_id, relative):
     if not folder.is_dir() or not _allows_run_directory(folder):
         raise ProjectError('Choose an existing, writable capture folder.')
 
-    return resolve_selection(root, folder)
+    destination = resolve_selection(root, folder)
+    _check_outside_state(destination, state)
+    return destination
 
 
 def storage_lock(path):

@@ -3,17 +3,35 @@ import json
 import os
 import tempfile
 import unittest
+from contextlib import contextmanager
 from dataclasses import FrozenInstanceError
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import yaml
 
 from opencapture import experiment
 from opencapture.experiment import MAX_YAML_BYTES, load_experiment, load_project_plan
 from opencapture.project_folders import capture_destination
-from opencapture.store import SAMPLES, read_record
+from opencapture.store import MAX_RECORD_BYTES, SAMPLES, read_record
 from opencapture.validation import ACQUISITION_DEFAULTS, ProjectError
+
+
+@contextmanager
+def redirected_app_data(home, target):
+    state_link = home / '.opencapture'
+    resolve = Path.resolve
+
+    def resolve_path(path, strict=False):
+        if path == state_link:
+            return resolve(target, strict=strict)
+        return resolve(path, strict=strict)
+
+    with (
+        patch.object(Path, 'home', return_value=home),
+        patch.object(Path, 'resolve', resolve_path),
+    ):
+        yield
 
 
 def experiment_document():
@@ -195,6 +213,63 @@ class ExperimentTests(unittest.TestCase):
         with self.assertRaises(ProjectError):
             self.resolve()
 
+    def test_hardware_timing_preserves_both_programmed_pulse_offsets(self):
+        self.document['capture'].update(
+            mode='autocorrelation',
+            timing='hardware',
+            interframe_us=60,
+        )
+        self.document['opensync']['trigger'] = ['rising']
+        profile = self.document['cameras'][0]['profile']
+
+        profile['triggerDelayUs'] = 100.25
+        events = self.resolve().as_dict()['sequence']['events_per_sample']
+        pulses = [
+            event['offset_us']
+            for event in events
+            if event['illumination_output'] is not None
+        ]
+        self.assertEqual(pulses, [100.25, 160.25])
+
+        # Both an altered separation and coincident edges are invalid.
+        for delay in (1e17, 1e18):
+            with self.subTest(delay=delay), self.assertRaises(ProjectError):
+                profile['triggerDelayUs'] = delay
+                self.resolve()
+
+    def test_each_active_flashlamp_needs_a_distinct_pulse_per_sample(self):
+        opensync = self.document['opensync']
+        laser = read_record(SAMPLES / 'opensync.json')['laserProfiles'][0]
+        opensync['laser_profile'] = laser
+        opensync['outputs'] = [
+            'flashlamp-1',
+            'q-switch-1',
+            'flashlamp-2',
+            'q-switch-2',
+            'camera-7',
+        ] + ['unassigned'] * 3
+        capture = self.document['capture']
+        capture.update(samples=2, repetition_frequency_hz=10)
+
+        for oscillator in laser['oscillators']:
+            for width in (0, 100_000, 100_001):
+                with self.subTest(width=width), self.assertRaises(ProjectError):
+                    oscillator['flashlampWidthUs'] = width
+                    self.resolve()
+
+            oscillator['flashlampWidthUs'] = 99_999
+            plan = self.resolve().as_dict()
+            self.assertEqual(plan['cameras'][0]['expected_frames'], 4)
+
+        laser['oscillators'][1]['flashlampWidthUs'] = 100_001
+        capture['samples'] = 1
+        plan = self.resolve().as_dict()
+        self.assertEqual(plan['cameras'][0]['expected_frames'], 2)
+
+        capture.update(mode='single_exposure', samples=2)
+        plan = self.resolve().as_dict()
+        self.assertEqual(plan['cameras'][0]['expected_frames'], 2)
+
     def test_start_policy_is_independent_of_sample_timing(self):
         for timing in ('free_run', 'hardware'):
             trigger = 'rising' if timing == 'hardware' else 'disabled'
@@ -346,12 +421,38 @@ class ExperimentTests(unittest.TestCase):
 
         with patch.object(
             experiment,
-            '_read_profile_bytes',
-            wraps=experiment._read_profile_bytes,
+            '_read_input_bytes',
+            wraps=experiment._read_input_bytes,
         ) as reads:
             self.resolve()
 
-        reads.assert_called_once_with(profile.resolve())
+        self.assertCountEqual(
+            reads.call_args_list,
+            [
+                call(self.path.resolve(), MAX_YAML_BYTES),
+                call(profile.resolve(), MAX_YAML_BYTES),
+            ],
+        )
+
+    @unittest.skipUnless(
+        hasattr(os, 'O_SEARCH') or hasattr(os, 'O_PATH'),
+        'Search-only directory descriptors required',
+    )
+    def test_relative_profile_under_a_traverse_only_directory(self):
+        parent = self.root / 'equipment'
+        parent.mkdir()
+        camera = self.document['cameras'][0]
+        contents = yaml.safe_dump(camera['profile'])
+        (parent / 'camera.yaml').write_text(contents, encoding='utf-8')
+        camera['profile'] = 'equipment/camera.yaml'
+
+        parent.chmod(0o111)
+        self.addCleanup(parent.chmod, 0o700)
+        if os.access(parent, os.R_OK):
+            self.skipTest('This account can list the traverse-only directory.')
+
+        plan = self.resolve().as_dict()
+        self.assertEqual(plan['cameras'][0]['profile']['id'], 'camera-ace2')
 
     def test_json_profile_preserves_supplementary_unicode(self):
         camera = self.document['cameras'][0]
@@ -366,8 +467,9 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual(plan['cameras'][0]['profile']['id'], identifier)
 
     @unittest.skipUnless(os.name == 'nt', 'Windows file handle paths')
-    def test_profile_reader_checks_the_open_handle_before_reading(self):
+    def test_input_reader_checks_the_open_handle_before_reading(self):
         expected = self.root / 'selected.yaml'
+        expected.write_text('name: Selected profile', encoding='utf-8')
         other = self.root / 'other.yaml'
         other.write_text('name: Other profile', encoding='utf-8')
 
@@ -377,9 +479,48 @@ class ExperimentTests(unittest.TestCase):
             patch.object(source, 'read') as read,
             self.assertRaises(ProjectError),
         ):
-            experiment._read_profile_bytes(expected)
+            experiment._read_input_bytes(expected, MAX_YAML_BYTES)
 
         read.assert_not_called()
+
+    def test_plan_inputs_are_read_from_the_selected_regular_file(self):
+        self.resolve()
+        manifest = self.root / 'project.json'
+        catalog = self.root / 'opensync.json'
+        for path in (manifest, catalog):
+            path.write_bytes((SAMPLES / path.name).read_bytes())
+
+        original_fstat = os.fstat
+        other_file = self.root / 'other.json'
+        other_file.write_bytes(b'{}')
+        other = other_file.stat()
+        destination = self.document['destination']
+        for path in (self.path, manifest, catalog):
+            selected = path.stat()
+
+            def opened_stat(descriptor):
+                opened = original_fstat(descriptor)
+                return other if os.path.samestat(selected, opened) else opened
+
+            with (
+                self.subTest(name=path.name),
+                patch.object(os, 'fstat', side_effect=opened_stat),
+                self.assertRaisesRegex(ProjectError, path.name),
+            ):
+                if path == self.path:
+                    load_experiment(path, self.roots)
+                else:
+                    load_project_plan(self.root, self.roots, destination)
+
+    def test_saved_records_keep_their_one_mib_read_limit(self):
+        path = self.root / 'project.json'
+        contents = b'{"name": "project"}'.ljust(MAX_RECORD_BYTES)
+        path.write_bytes(contents)
+        self.assertEqual(experiment._saved_record(path), {'name': 'project'})
+
+        path.write_bytes(contents + b' ')
+        with self.assertRaises(ProjectError):
+            experiment._saved_record(path)
 
     def test_rejects_unsafe_yaml_before_resolving(self):
         cases = (
@@ -441,6 +582,18 @@ class ExperimentTests(unittest.TestCase):
                 with self.assertRaises(ProjectError):
                     capture_destination(self.roots, 'projects', 'runs')
 
+    def test_destination_excludes_redirected_state_and_its_children(self):
+        state = self.root / 'app-state'
+        (state / 'files').mkdir(parents=True)
+
+        with redirected_app_data(self.root, state):
+            for folder in ('app-state', 'app-state/files'):
+                with self.subTest(folder=folder), self.assertRaises(ProjectError):
+                    capture_destination(self.roots, 'projects', folder)
+
+            selected = capture_destination(self.roots, 'projects', 'runs')
+            self.assertEqual(selected, (self.root / 'runs').resolve())
+
     @unittest.skipUnless(os.name == 'nt', 'Windows directory creation right')
     def test_browsable_directory_can_deny_child_creation(self):
         import ctypes
@@ -501,7 +654,7 @@ class ExperimentTests(unittest.TestCase):
             contents = yaml.safe_dump(self.document['opensync']['profile'])
             profile.write_text(contents, encoding='utf-8')
             with self.assertRaises((OSError, ProjectError)):
-                experiment._read_profile_bytes(link / profile.name)
+                experiment._read_input_bytes(link / profile.name, MAX_YAML_BYTES)
 
             self.document['destination']['folder'] = 'external'
             with self.assertRaises(ProjectError):

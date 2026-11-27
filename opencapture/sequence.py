@@ -1,3 +1,5 @@
+import math
+
 from .validation import CAMERA_OUTPUT_FUNCTIONS, CAMERA_SLOTS, ProjectError
 
 SEQUENCE_PROFILE = 'piv-v1'
@@ -122,6 +124,16 @@ def _validate_light_timing(capture, laser, outputs, durations, period):
         if outputs[0] == outputs[1] and durations[0] >= spacing:
             raise ProjectError('The light output must go low between pulses.')
 
+    for oscillator in laser.get('oscillators', [])[: len(outputs)]:
+        width = oscillator['flashlampWidthUs']
+        if width is None:
+            width = 1
+        if width <= 0:
+            raise ProjectError('Set a positive flashlamp pulse width.')
+        if period is not None and capture['samples'] > 1 and width >= period:
+            message = 'The flashlamp output must go low before its next pulse.'
+            raise ProjectError(message)
+
     if period is None:
         return
 
@@ -151,7 +163,19 @@ def _sample_events(capture, cameras, light_outputs, durations, window):
         if within_exposure + durations[index] > shutter_close - light_start:
             message = 'The light pulses must fit in every camera exposure.'
             raise ProjectError(message)
-        lights[light_start + offset] = output, durations[index]
+
+        pulse_start = light_start + offset
+        # Allow roundoff at the requested spacing's own precision.
+        if not math.isclose(
+            pulse_start - light_start,
+            offset,
+            rel_tol=0,
+            abs_tol=math.ulp(offset),
+        ):
+            message = 'The pulse offsets cannot represent the programmed spacing.'
+            raise ProjectError(message)
+
+        lights[pulse_start] = output, durations[index]
 
     events = []
     for offset in sorted(triggers.keys() | lights.keys()):
@@ -202,6 +226,12 @@ def plan_sequence(capture, cameras, opensync):
         durations,
         common_window,
     )
+    emitted_pulses = sum(
+        event['illumination_output'] is not None for event in events
+    )
+    if emitted_pulses != pulses:
+        message = 'The sequence must emit one edge per illumination pulse.'
+        raise ProjectError(message)
 
     for camera in cameras:
         edges = sum(

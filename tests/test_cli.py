@@ -14,7 +14,7 @@ import yaml
 from opencapture.__main__ import main
 from opencapture.adapter_registry import AdapterRegistry
 from opencapture.user_state import UserState
-from tests.test_experiment import experiment_document
+from tests.test_experiment import experiment_document, redirected_app_data
 
 
 class CommandTests(unittest.TestCase):
@@ -57,6 +57,26 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(list(self.destination.iterdir()), [])
                 expected_files = {self.path, self.destination}
                 self.assertEqual(set(self.root.iterdir()), expected_files)
+
+    def test_validate_uses_the_workspace_root_with_redirected_app_data(self):
+        state = self.root / 'volume' / 'app-state'
+        state.mkdir(parents=True)
+        destination = state.parent / 'OpenCapture Projects' / 'runs'
+        destination.mkdir(parents=True)
+        contents = yaml.safe_dump(experiment_document())
+        self.path.write_text(contents, encoding='utf-8')
+
+        with (
+            redirected_app_data(self.root, state),
+            patch.dict(os.environ),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            os.environ.pop('OPENCAPTURE_PROJECT_ROOT', None)
+            main(['validate', str(self.path)])
+
+        plan = json.loads(output.getvalue())
+        self.assertEqual(plan['destination']['path'], str(destination.resolve()))
+        self.assertEqual(list(destination.iterdir()), [])
 
     def test_validate_rejects_malformed_experiments(self):
         invalid = (

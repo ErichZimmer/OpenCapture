@@ -17,8 +17,7 @@ from .project_folders import (
 )
 from .sequence import SEQUENCE_PROFILE, plan_sequence
 from .setup_catalog import DEVICE_TYPES, with_saved_records
-from .store import SAMPLES, contained_path, finite_number
-from .user_state import read_regular_file
+from .store import MAX_RECORD_BYTES, SAMPLES, contained_path, finite_number
 from .validation import (
     ACQUISITION_DEFAULTS,
     CAMERA_SLOTS,
@@ -98,7 +97,7 @@ _ExperimentLoader.add_implicit_resolver(
 )
 
 
-def _windows_profile_path(source):
+def _windows_handle_path(source):
     import ctypes
     import msvcrt
     from ctypes import wintypes
@@ -119,12 +118,18 @@ def _windows_profile_path(source):
     if not size:
         raise ctypes.WinError(ctypes.get_last_error())
     if size >= len(buffer):
-        raise ProjectError('The resolved equipment profile path is too long.')
+        raise ProjectError('The resolved input path is too long.')
 
     return buffer.value
 
 
-def _read_profile_bytes(path):
+def _read_input_bytes(path, limit):
+    selected = path.lstat()
+    attributes = getattr(selected, 'st_file_attributes', 0)
+    is_link = attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    if not stat.S_ISREG(selected.st_mode) or is_link:
+        raise ProjectError(f'{path.name} must be a regular file.')
+
     with ExitStack() as files:
         if os.name == 'nt':
             source = files.enter_context(path.open('rb'))
@@ -134,11 +139,12 @@ def _read_profile_bytes(path):
                     expected = 'UNC\\' + expected[2:]
                 expected = '\\\\?\\' + expected
 
-            if _windows_profile_path(source) != expected:
-                raise ProjectError('The opened equipment profile path changed.')
+            if _windows_handle_path(source) != expected:
+                raise ProjectError(f'The opened path for {path.name} changed.')
         else:
             # Open each component relative to its pinned parent descriptor.
-            flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            search = getattr(os, 'O_SEARCH', getattr(os, 'O_PATH', os.O_RDONLY))
+            flags = search | os.O_DIRECTORY | os.O_NOFOLLOW
             parent = os.open(path.anchor, flags)
             files.callback(os.close, parent)
             for part in path.parent.parts[1:]:
@@ -150,12 +156,17 @@ def _read_profile_bytes(path):
             files.callback(os.close, descriptor)
             source = files.enter_context(os.fdopen(descriptor, 'rb', closefd=False))
 
-        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
-            raise ProjectError('An equipment profile must be a regular file.')
-        contents = source.read(MAX_YAML_BYTES + 1)
+        opened = os.fstat(source.fileno())
+        same_file = os.path.samestat(selected, opened)
+        if not stat.S_ISREG(opened.st_mode) or not same_file:
+            raise ProjectError(f'The selected file for {path.name} changed.')
 
-    if len(contents) > MAX_YAML_BYTES:
-        raise ProjectError('The equipment profile exceeds the YAML size limit.')
+        contents = source.read(limit + 1)
+
+    if len(contents) > limit:
+        message = f'{path.name} exceeds the {limit:,}-byte size limit.'
+        raise ProjectError(message)
+
     return contents
 
 
@@ -205,7 +216,7 @@ def _profile(source, kind, directory, cache):
             canonical = resolve_selection(directory, path)
             target = str(canonical)
             if target not in cache:
-                contents = _read_profile_bytes(canonical)
+                contents = _read_input_bytes(canonical, MAX_YAML_BYTES)
                 cache[target] = _parse_yaml(canonical, contents)
             cache[key] = cache[target]
         source = cache[key]
@@ -407,7 +418,9 @@ def load_experiment(path, roots):
     """
     path = Path(path)
     directory = path.parent.resolve(strict=True)
-    contents = read_regular_file(path, limit=MAX_YAML_BYTES)
+    path = resolve_selection(directory, directory / path.name)
+
+    contents = _read_input_bytes(path, MAX_YAML_BYTES)
     document = _parse_yaml(path, contents)
     return _resolve(document, roots, directory)
 
@@ -498,7 +511,9 @@ def _unique_fields(pairs):
 
 
 def _saved_record(path):
-    contents = read_regular_file(path)
+    canonical = resolve_selection(path.parent, path)
+    contents = _read_input_bytes(canonical, MAX_RECORD_BYTES)
+
     try:
         return json.loads(
             contents.decode('utf-8-sig'),
