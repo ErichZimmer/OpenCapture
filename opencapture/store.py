@@ -5,17 +5,17 @@ import json
 import math
 import os
 import re
-import stat
 import tempfile
 import uuid
+from contextlib import contextmanager
 from copy import deepcopy
 from itertools import chain
 from pathlib import Path
 
-from filelock import FileLock
+from filelock import Timeout
 
 from .profiles import PROFILE_TYPES
-from .project_folders import browsable_project_path, open_manifest, project_directories, project_parent, safe_child
+from .project_folders import browsable_project_path, manifest_lock, project_directories, project_parent, safe_child, storage_lock
 from .setup_catalog import DEVICE_TYPES, device_ids, remember_assignment, with_saved_records, workspace_catalog
 from .validation import (
     SETTINGS, ProjectError, catalog_index, object_fields, settings_changes,
@@ -44,19 +44,7 @@ def contained_path(parent, name):
 
 
 def project_lock(root):
-    path = root / ".opencapture.lock"
-    try:
-        metadata = path.lstat()
-    except FileNotFoundError:
-        pass
-    else:
-        attributes = getattr(metadata, "st_file_attributes", 0)
-        if not stat.S_ISREG(metadata.st_mode) or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-            raise ProjectError("The capture-root lock must be a regular file.", 403)
-
-    # The parent is canonical. Keep the Windows lock file in place across unlocks
-    # so an instance starting concurrently never has to resolve a delete-pending name.
-    return FileLock(path, timeout=5, preserve_lock_file=os.name == "nt")
+    return storage_lock(root / ".opencapture.lock")
 
 
 def finite_number(text):
@@ -68,7 +56,7 @@ def finite_number(text):
 
 def read_record(path):
     try:
-        with (open_manifest(path) if path.name == "project.json" else path.open("rb")) as source:
+        with path.open("rb") as source:
             contents = source.read(MAX_RECORD_BYTES + 1)
     except FileNotFoundError as exc:
         raise ProjectError(f"The project is missing {path.name}.", 409) from exc
@@ -152,6 +140,12 @@ class ProjectStore:
             raise ProjectError("Invalid saved project locations.", 409)
         return locations
 
+    @contextmanager
+    def _locked_folder(self, identifier):
+        folder = self._folder(identifier)
+        with manifest_lock(folder):
+            yield folder
+
     def _locations(self, identifier=None):
         local = ((None, folder) for folder in project_directories(self.root))
         linked = ((key, Path(path)) for key, path in self._saved_locations().items()
@@ -161,11 +155,14 @@ class ProjectStore:
             if folder in seen:
                 continue
             try:
-                record = read_record(contained_path(folder, "project.json"))
+                with manifest_lock(folder):
+                    record = read_record(contained_path(folder, "project.json"))
                 if (isinstance(record, dict) and isinstance(record.get("id"), str) and valid_folder_id(record["id"])
                         and (expected is None or expected == record["id"])):
                     seen.add(folder)
                     yield folder, record
+            except Timeout:
+                raise
             except (OSError, ProjectError, RuntimeError) as error:
                 if (self.demo and expected is None and folder.parent == self.root and valid_folder_id(folder.name)
                         and getattr(error, "status", None) != 403):
@@ -196,8 +193,7 @@ class ProjectStore:
             return read_record(legacy)
         return deepcopy(self.default_definitions)
 
-    def _records(self, identifier):
-        folder = self._folder(identifier)
+    def _records(self, identifier, folder):
         project = read_record(contained_path(folder, "project.json"))
         if (
             not isinstance(project, dict) or type(project.get("schemaVersion")) is not int
@@ -224,8 +220,8 @@ class ProjectStore:
                 "projectPath": str(folder), "demo": self.demo, "inventoryIssues": inventory["issues"]}, catalog_index(catalog)
 
     def load(self, identifier):
-        with self.lock:
-            workspace, _ = self._records(identifier)
+        with self.lock, self._locked_folder(identifier) as folder:
+            workspace, _ = self._records(identifier, folder)
         return workspace
 
     def data_path(self, identifier, relative):
@@ -318,7 +314,7 @@ class ProjectStore:
         with self.lock:
             exists = any(data["id"] == identifier for _, data in self._locations(identifier))
             if exists:
-                workspace, _ = self._records(identifier)
+                workspace = self.load(identifier)
                 if workspace["project"].get("creationFingerprint") != fingerprint:
                     name = workspace["project"]["name"]
                     raise ProjectError(
@@ -346,8 +342,8 @@ class ProjectStore:
             raise ProjectError("A valid project revision is required.")
 
         # The selected directory can also be opened by an instance with a different capture root.
-        with self.lock, project_lock(self._folder(identifier)):
-            workspace, ids = self._records(identifier)
+        with self.lock, self._locked_folder(identifier) as folder:
+            workspace, ids = self._records(identifier, folder)
             project = workspace["project"]
             if body["revision"] != project["revision"]:
                 raise ProjectError("Another save changed this project. Reopen it to load the latest revision.", 409)
@@ -372,7 +368,7 @@ class ProjectStore:
                         # Preserve the saved channel plan, including valid legacy input representations.
                         changes = {**project[section], **changes}
                     if registration_only:
-                        stored = self._definitions(self._folder(identifier), project)
+                        stored = self._definitions(folder, project)
                         frozen = with_saved_records(stored, project)
                         ids["profiles"].update({p["id"]: p for p in frozen["profiles"] if p["id"] == changes["profileId"]})
                     validate_synchronizer(changes, ids, allow_legacy_inputs=registration_only)
@@ -382,7 +378,7 @@ class ProjectStore:
                 added = device_ids({**project, section: changes})[category] - device_ids(project)[category]
                 if added and not self.demo:
                     self.inventory.snapshot(refresh=True)
-                    fresh, fresh_ids = self._records(identifier)
+                    fresh, fresh_ids = self._records(identifier, folder)
                     if fresh["profileRevision"] != workspace["profileRevision"]:
                         raise ProjectError("The profile library changed during discovery. Reopen the assignment.", 409)
                     if any(not fresh_ids[category].get(key, {}).get("connected") for key in added):
@@ -403,6 +399,6 @@ class ProjectStore:
                     remember_assignment(project, section, catalog, registration_only=registration_only)
 
             project["revision"] += 1
-            path = contained_path(self._folder(identifier), "project.json")
+            path = contained_path(folder, "project.json")
             write_record(path, project)
-            return self._records(identifier)[0]
+            return self._records(identifier, folder)[0]

@@ -41,22 +41,24 @@ test('the parent folder picker preserves the draft and accepts selected and type
 
     const pending = Promise.withResolvers();
     let requests = 0;
+    let selectedTicket;
     await page.route('**/api/folders/pick', async function chooseFolder(route) {
         requests++;
         assert.equal(route.request().method(), 'POST');
         if (requests === 1) {
             assert.equal(route.request().postDataJSON().initial, root);
+            selectedTicket = route.request().postDataJSON().id;
             await pending.promise;
-            await route.fulfill({json: {id: 'selected'}});
+            await route.fulfill({json: {id: selectedTicket}});
         } else if (requests === 2) {
             assert.equal(route.request().postDataJSON().initial, selected);
-            await route.fulfill({json: {id: 'cancelled'}});
+            await route.fulfill({json: {id: route.request().postDataJSON().id}});
         } else {
             await route.fulfill({status: 503, json: {error: 'Desktop unavailable'}});
         }
     });
     await page.route('**/api/folders/pick/*', async function readResult(route) {
-        const path = route.request().url().endsWith('/selected') ? selected : null;
+        const path = route.request().url().endsWith('/' + selectedTicket) ? selected : null;
         await route.fulfill({json: {pending: false, path}});
     });
     await browse.click();
@@ -129,6 +131,7 @@ test('the parent folder picker preserves the draft and accepts selected and type
     assert.equal(requests, 3);
 
     await openMenuCommand(page, 'Projects', 'Create Project…');
+    await name.waitFor();
     const modal = '**/vendor/arcane-os/runtime/arcane/components/modal.html';
     const late = Promise.withResolvers();
     await page.route(modal, async function delayChooser(route) {

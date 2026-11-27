@@ -1,9 +1,14 @@
 """Capture-host folder browsing and portable project lookup inside the configured root."""
 
+import hashlib
 import json
 import os
 import re
+import stat
+import tempfile
 from pathlib import Path, PureWindowsPath
+
+from filelock import FileLock
 
 from .validation import ProjectError
 
@@ -55,30 +60,28 @@ def host_directory(root, value):
     return parent
 
 
-def open_manifest(path):
-    """Allow atomic replacement while another capture root is reading this project on Windows."""
-    if os.name != "nt":
-        return path.open("rb")
-
-    import ctypes as ct
-    import msvcrt
-    from ctypes import wintypes
-
-    kernel = ct.WinDLL("kernel32", use_last_error=True)
-    kernel.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
-                                   wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
-    kernel.CreateFileW.restype = wintypes.HANDLE
-    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
-    # GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING.
-    handle = kernel.CreateFileW(str(path), 0x80000000, 7, None, 3, 0, None)
-    if handle == ct.c_void_p(-1).value:
-        raise ct.WinError(ct.get_last_error())
+def storage_lock(path):
     try:
-        descriptor = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
-    except OSError:
-        kernel.CloseHandle(handle)
-        raise
-    return os.fdopen(descriptor, "rb")
+        metadata = path.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        attributes = getattr(metadata, "st_file_attributes", 0)
+        if not stat.S_ISREG(metadata.st_mode) or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ProjectError("The storage lock must be a regular file.", 403)
+
+    # The parent is canonical. Keep the Windows lock file in place across unlocks
+    # so an instance starting concurrently never has to resolve a delete-pending name.
+    return FileLock(path, timeout=5, preserve_lock_file=os.name == "nt")
+
+
+def manifest_lock(folder):
+    # All capture roots that refer to this physical directory must share its manifest lock.
+    # Keeping locks in the host's temporary directory also permits listing a read-only project.
+    name = os.fsencode(os.path.normcase(str(folder)))
+    digest = hashlib.sha256(name).hexdigest()
+    path = Path(tempfile.gettempdir()) / ("opencapture-project-" + digest + ".lock")
+    return storage_lock(path)
 
 
 def project_parent(root, value):
@@ -93,7 +96,7 @@ def project_parent(root, value):
         if ancestor.is_relative_to(root):
             raise ProjectError("Choose a parent folder outside an existing project.")
         try:
-            with open_manifest(manifest) as source:
+            with manifest_lock(ancestor), manifest.open("rb") as source:
                 record = json.loads(source.read(1024 * 1024 + 1))
         except (OSError, UnicodeError, ValueError, RecursionError):
             continue

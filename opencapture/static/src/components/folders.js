@@ -128,11 +128,10 @@ export async function chooseParentFolder(root, initial, trigger, owner) {
 
     const desktop = button('Open File Explorer…', async function nativePicker() {
         desktop.disabled = true;
-        const attempt = {cancelled: false, id: null};
+        const attempt = {cancelled: false, id: crypto.randomUUID()};
         activePicker = attempt;
         try {
-            const started = await request('/api/folders/pick', 'POST', {initial: current ? current.path ?? root.path : initial});
-            attempt.id = started.id;
+            await request('/api/folders/pick', 'POST', {id: attempt.id, initial: current ? current.path ?? root.path : initial});
             while (!attempt.cancelled && dialog.host.opened) {
                 const response = await request('/api/folders/pick/' + encodeURIComponent(attempt.id));
                 if (!response.pending) {

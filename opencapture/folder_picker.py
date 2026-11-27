@@ -4,14 +4,15 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
-import uuid
+from collections import deque
 from pathlib import Path
 
 from .validation import ProjectError
 
 
-def launch_picker(initial):
+def launch_picker(initial, output):
     executable = Path(sys.executable)
     startup = None
     if os.name == "nt":
@@ -23,53 +24,63 @@ def launch_picker(initial):
         startup.wShowWindow = 1  # SW_SHOWNORMAL, including when Flask has a hidden console.
     return subprocess.Popen(
         [str(executable), "-I", str(Path(__file__).with_name("native_directory.py").resolve()), str(initial)],
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8", startupinfo=startup,
+        stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL, startupinfo=startup,
     )
 
 
 class DesktopPicker:
     def __init__(self):
         self.lock = threading.Lock()
-        self.token = None
-        self.process = None
-        self.timer = None
+        self.jobs = {}
+        # A tab may send its cancellation before a slow initial path has finished resolving.
+        self.cancelled = deque(maxlen=256)
 
-    def start(self, initial):
+    def start(self, initial, token):
         with self.lock:
-            if self.token is not None:
+            if token in self.cancelled:
+                raise ProjectError("The desktop folder picker has closed.", 410)
+            if token in self.jobs:
+                return token
+            if any(process.poll() is None for process, _, _ in self.jobs.values()):
                 raise ProjectError("A folder picker is already open on the capture host.", 409)
-            self.process = launch_picker(initial)
-            self.token = uuid.uuid4().hex
-            # Recover a native window orphaned by a browser or network failure.
-            self.timer = threading.Timer(600, self.cancel, args=(self.token,))
-            self.timer.daemon = True
-            self.timer.start()
-            return self.token
+
+            # A long Unicode path can exceed the capacity of a Windows anonymous pipe.
+            output = tempfile.TemporaryFile()
+            try:
+                process = launch_picker(initial, output)
+            except OSError:
+                output.close()
+                raise
+            timer = threading.Timer(600, self.cancel, args=(token,))
+            timer.daemon = True
+            self.jobs[token] = (process, output, timer)
+            timer.start()
+            return token
 
     def result(self, token):
         with self.lock:
-            if self.token != token:
+            if token not in self.jobs:
                 raise ProjectError("The desktop folder picker has closed.", 410)
-            if self.process.poll() is None:
+            process, output, timer = self.jobs[token]
+            code = process.poll()
+            if code is None:
                 return {"pending": True}
-            try:
-                output, _ = self.process.communicate()
-                if self.process.returncode:
+            del self.jobs[token]
+            timer.cancel()
+            with output:
+                if code:
                     raise OSError("The desktop folder picker exited without a result.")
-                return {"pending": False, "path": json.loads(output)}
-            finally:
-                self._clear()
+                output.seek(0)
+                return {"pending": False, "path": json.load(output)}
 
     def cancel(self, token):
         with self.lock:
-            if self.token == token:
-                try:
-                    if self.process.poll() is None:
-                        self.process.kill()
-                    self.process.communicate()
-                finally:
-                    self._clear()
-
-    def _clear(self):
-        self.timer.cancel()
-        self.token = self.process = self.timer = None
+            self.cancelled.append(token)
+            job = self.jobs.pop(token, None)
+            if job:
+                process, output, timer = job
+                timer.cancel()
+                with output:
+                    if process.poll() is None:
+                        process.kill()
+                    process.wait()

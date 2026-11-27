@@ -2,6 +2,7 @@
 
 import os
 import tempfile
+import uuid
 from pathlib import Path
 
 from filelock import Timeout
@@ -79,14 +80,20 @@ def create_app(project_root=None, *, profile_root=None, demo=False, inventory=No
     @app.post("/api/folders/pick")
     def pick_parent_folder():
         body = project_payload()
-        object_fields(body, ("initial",))
+        object_fields(body, ("initial", "id"))
+        token = body.get("id", str(uuid.uuid4()))
+        try:
+            if not isinstance(token, str) or str(uuid.UUID(token)) != token:
+                raise ValueError
+        except ValueError as error:
+            raise ProjectError("Invalid desktop picker ID.") from error
         try:
             initial = host_directory(projects.root, body.get("initial", ""))
         except ProjectError:
             initial = projects.root
 
         try:
-            return jsonify(id=picker.start(initial))
+            return jsonify(id=picker.start(initial, token))
         except OSError as error:
             app.logger.warning("Cannot open the capture-host folder picker: %s", error)
             raise ProjectError("The desktop folder picker is unavailable. Use the folder list or enter a path.", 503) from error
@@ -98,6 +105,8 @@ def create_app(project_root=None, *, profile_root=None, demo=False, inventory=No
             return "", 204
         try:
             result = picker.result(token)
+        except ProjectError:
+            raise
         except (OSError, ValueError) as error:
             raise ProjectError("The desktop folder picker is unavailable. Use the folder list or enter a path.", 503) from error
         if result.get("path"):

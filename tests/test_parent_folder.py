@@ -7,7 +7,6 @@ from threading import Barrier
 from unittest.mock import Mock, patch
 
 from opencapture.app import create_app
-from opencapture.project_folders import open_manifest
 from opencapture.store import write_record
 
 
@@ -75,11 +74,6 @@ class ParentFolderTests(unittest.TestCase):
             self.assertEqual(sorted(result.result() for result in results), [200, 409])
         with (folder / "project.json").open(encoding="utf-8") as source:
             self.assertEqual(json.load(source)["revision"], 2)
-        with open_manifest(folder / "project.json") as reader:
-            updated = alternate.put(url + "/settings", json={"revision": 2, "settings": {"notes": "While listed"}})
-            self.assertEqual(updated.status_code, 200, updated.get_json())
-            self.assertEqual(json.load(reader)["revision"], 2)
-        self.assertEqual(restarted.get(url).get_json()["project"]["revision"], 3)
 
     def test_index_failure_and_disconnected_external_folder(self):
         def cannot_save_location(path, value):
@@ -108,7 +102,7 @@ class ParentFolderTests(unittest.TestCase):
             process = launch.return_value
             process.poll.return_value = None
             token = self.client.post(route, json={"initial": str(self.lab / "missing")}).get_json()["id"]
-            launch.assert_called_once_with(self.root)
+            self.assertEqual(launch.call_args.args[0], self.root)
             url = route + "/" + token
             self.assertEqual(self.client.get(url).get_json(), {"pending": True})
             self.assertEqual(self.client.post(route, json={}).status_code, 409)
@@ -116,13 +110,21 @@ class ParentFolderTests(unittest.TestCase):
             self.assertEqual(self.client.delete(url).status_code, 204)
             process.kill.assert_called_once()
             self.assertEqual(self.client.get(url).status_code, 410)
-            process.poll.return_value = process.returncode = 0
-            for answer in (str(self.lab), None):
-                process.communicate.return_value = (json.dumps(answer), None)
-                token = self.client.post(route, json={"initial": str(self.lab)}).get_json()["id"]
-                self.assertEqual(self.client.get(route + "/" + token).get_json(), {"pending": False, "path": answer})
-                launch.assert_called_with(self.lab)
-            process.returncode = 1
+            self.assertEqual(self.client.post(route, json={"id": token}).status_code, 410)
+            early = "09b8355a-6c73-42d1-b501-0e6f6db6e622"
+            self.assertEqual(self.client.delete(route + "/" + early).status_code, 204)
+            self.assertEqual(self.client.post(route, json={"id": early}).status_code, 410)
+
+            process.poll.return_value = 0
+            previous = self.client.post(route, json={"initial": str(self.lab)}).get_json()["id"]
+            self.assertEqual(launch.call_args.args[0], self.lab)
+            launch.call_args.args[1].write(json.dumps(str(self.lab)).encode("ascii"))
+            current = self.client.post(route, json={}).get_json()["id"]
+            launch.call_args.args[1].write(b"null")
+            for handle, answer in ((previous, str(self.lab)), (current, None)):
+                self.assertEqual(self.client.get(route + "/" + handle).get_json(), {"pending": False, "path": answer})
+
+            process.poll.return_value = 1
             token = self.client.post(route, json={}).get_json()["id"]
             self.assertEqual(self.client.get(route + "/" + token).status_code, 503)
             launch.side_effect = OSError("picker unavailable")
