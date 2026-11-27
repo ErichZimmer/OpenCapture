@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from filelock import Timeout
 
 from opencapture.app import create_app
-from opencapture.store import write_record
+from opencapture.store import SAMPLES, write_record
 
 
 class ParentFolderTests(unittest.TestCase):
@@ -133,6 +133,23 @@ class ParentFolderTests(unittest.TestCase):
                 self.assertIn("does not appear to be an OpenCapture project", response.get_json()["error"])
                 self.assertIn(str(self.lab), response.get_json()["error"])
                 self.assertFalse((self.root / ".project-locations.json").exists())
+
+    def test_open_portable_legacy_project_with_an_unknown_camera_model(self):
+        for name in ("project.json", "opensync.json"):
+            shutil.copyfile(SAMPLES / name, self.lab / name)
+        catalog = self.lab / "opensync.json"
+        records = json.loads(catalog.read_text(encoding="utf-8"))
+        camera = records["cameraDevices"][0]
+        camera.update(model=None, defaultProfileId=None)
+        write_record(catalog, records)
+        response = self.client.post("/api/projects/open", json={"path": str(self.lab)})
+        self.assertEqual(response.status_code, 200, response.get_json())
+
+        camera["model"] = {"label": "invalid"}
+        write_record(catalog, records)
+        rejected = self.client.post("/api/projects/open", json={"path": str(self.lab)})
+        self.assertEqual(rejected.status_code, 409)
+        self.assertIn("does not appear to be an OpenCapture project", rejected.get_json()["error"])
 
     def test_picker_uses_load_title_and_allows_the_selected_project_folder(self):
         created = self.client.post("/api/projects", json=self.draft).get_json()

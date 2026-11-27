@@ -77,7 +77,7 @@ def workspace_catalog(saved, project, library, inventory, demo):
     for camera in result["cameraDevices"]:
         default = camera.get("defaultProfileId")
         if default is None or default not in known:
-            camera["defaultProfileId"] = matches.get(camera.get("model", "").casefold())
+            camera["defaultProfileId"] = matches.get((camera.get("model") or "").casefold())
     return result
 
 

@@ -108,6 +108,9 @@ def catalog_index(definitions):
                 raise ProjectError("Missing flashlamp oscillator definitions in the device catalog.", 409)
 
     for camera in definitions["cameraDevices"]:
+        for key in ("vendor", "model"):
+            if camera.get(key) is not None and not isinstance(camera[key], str):
+                raise ProjectError(f"The camera {key} must be text in the device catalog.", 409)
         default = camera.get("defaultProfileId")
         if default is not None and (not isinstance(default, str) or default not in ids["cameraProfiles"]):
             raise ProjectError("Unknown default camera profile in the device catalog.", 409)
