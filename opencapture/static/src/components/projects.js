@@ -164,7 +164,7 @@ export async function showProjectEditor(project, root, commit, trigger, openNote
     const type = select(choices(['Planar', 'Stereo']), project?.projectType ?? 'Planar', 'Project type');
     const layout = select(
         choices(['Single folder', 'Per camera']),
-        project?.imageLayout?.trim() ?? 'Single folder',
+        project?.imageLayout ?? 'Single folder',
         'Image layout'
     );
     layout.disabled = !creating;

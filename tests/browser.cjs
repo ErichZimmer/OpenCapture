@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const {mkdtemp, mkdir, readFile, rm} = require('node:fs/promises');
+const {mkdtemp, mkdir, readFile, rm, writeFile} = require('node:fs/promises');
 const {tmpdir} = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
@@ -410,6 +410,13 @@ async function verifyWorkspace(t) {
     );
     assert.equal(matching.length, 1);
     assert.equal(matching[0].id, createdId);
+
+    const createdFile = path.join(projectRoot, createdId, 'project.json');
+    const legacyProject = JSON.parse(await readFile(createdFile, 'utf8'));
+    assert.equal(legacyProject.imageLayout, 'Per camera');
+    // The host accepts U+0085 as whitespace in an existing project's layout.
+    legacyProject.imageLayout = '\u0085Per camera\u0085';
+    await writeFile(createdFile, JSON.stringify(legacyProject), 'utf8');
     await page.reload();
 
     await openMenuCommand(page, 'Projects', 'Project Settings…');
@@ -422,6 +429,8 @@ async function verifyWorkspace(t) {
     assert.equal(await editor.getByLabel('Project notes').inputValue(), 'Notes from the sample workspace');
     await editor.getByRole('button', {name: 'Save Changes'}).click();
     await editor.waitFor({state: 'detached'});
+    const savedProject = JSON.parse(await readFile(createdFile, 'utf8'));
+    assert.equal(savedProject.imageLayout, legacyProject.imageLayout);
 
     await page.getByRole('button', {name: 'project.json', exact: true}).click();
     assert.equal(await operator.inputValue(), 'Lab operator');

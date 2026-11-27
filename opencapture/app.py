@@ -31,6 +31,13 @@ def project_payload():
     return request.get_json()
 
 
+def workspace_response(workspace):
+    project = workspace["project"]
+    # Older files may surround the layout with whitespace the browser does not recognize.
+    display_project = {**project, "imageLayout": project["imageLayout"].strip()}
+    return jsonify({**workspace, "project": display_project})
+
+
 def create_app(project_root=None):
     app = Flask(__name__)
     app.config.update(
@@ -50,16 +57,16 @@ def create_app(project_root=None):
 
     @app.get("/api/projects/<identifier>")
     def load_project(identifier):
-        return jsonify(projects.load(identifier))
+        return workspace_response(projects.load(identifier))
 
     @app.post("/api/projects")
     def create_project():
         workspace, created = projects.create(project_payload())
-        return jsonify(workspace), 201 if created else 200
+        return workspace_response(workspace), 201 if created else 200
 
     @app.put("/api/projects/<identifier>/<section>")
     def update_project(identifier, section):
-        return jsonify(projects.update(identifier, section, project_payload()))
+        return workspace_response(projects.update(identifier, section, project_payload()))
 
     @app.after_request
     def set_response_headers(response):
