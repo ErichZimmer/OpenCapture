@@ -20,6 +20,8 @@ On Linux or macOS, use `python3 -m venv .venv` and `.venv/bin/python` for the in
 
 The initial workspace contains **Jet experiment** and **Wake experiment**. Use **Projects → Load Project** to switch between them, or **Create Project** to start another. Open **Devices → Assign Synchronizers**, change the assignment, and save. The saved selection appears when you reopen the project or restart the server.
 
+In **Assign Synchronizer**, click **Unregister** beside a device and then **Save Assignment**. Removing the active synchronizer leaves the project unassigned and keeps its routing settings for reuse. The device appears under **Unregistered Devices**, ready to register again. Cameras can be released by selecting **Unassigned** under **Project slot** in **Assign Cameras**.
+
 The capture root defaults to `.opencapture/projects/` under the directory where the server starts. Supply `--projects DIRECTORY` or set `OPENCAPTURE_PROJECT_ROOT` to select a different local root. Each project folder contains two records.
 
 - `project.json` holds editable properties, notes, a revision and assignments by device and profile ID. A project's folder ID stays the same when its display name changes.

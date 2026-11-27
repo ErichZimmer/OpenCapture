@@ -138,6 +138,40 @@ class ProjectAPITests(unittest.TestCase):
         self.assertEqual(saved.status_code, 200)
         self.assertEqual(self.client.get(self.url).get_json()["project"]["synchronizer"], assignment)
 
+    def test_unregister_preserves_routing_and_can_remove_the_last_device(self):
+        catalog_path = self.folder / "opensync.json"
+        catalog = json.loads(catalog_path.read_bytes())
+        catalog["profiles"][0]["triggerChannels"] = 2
+        catalog_path.write_text(json.dumps(catalog), encoding="utf-8")
+        original_catalog = catalog_path.read_bytes()
+        project = self.client.get(self.url).get_json()["project"]
+        original = project["synchronizer"]
+        main, spare = original["registrations"]
+
+        def save(revision, device_id, registrations):
+            return self.client.put(self.url + "/synchronizer", json={
+                "revision": revision, "synchronizer": {"deviceId": device_id, "registrations": registrations},
+            })
+
+        revision = project["revision"]
+        active = save(revision, main["deviceId"], [main])
+        self.assertEqual(active.status_code, 200)
+        self.assertEqual(active.get_json()["project"]["synchronizer"], {**original, "registrations": [main]})
+        self.assertEqual(save(revision, None, []).status_code, 409)
+        revision = active.get_json()["project"]["revision"]
+        path = self.folder / "project.json"
+        before = path.read_bytes()
+        for device, registrations in ((main["deviceId"], []), (None, [main, main]), (spare["deviceId"], [spare])):
+            self.assertEqual(save(revision, device, registrations).status_code, 422)
+        self.assertEqual(path.read_bytes(), before)
+
+        cleared = save(revision, None, [])
+        self.assertEqual(cleared.status_code, 200)
+        reopened = create_app(self.root).test_client().get(self.url).get_json()["project"]
+        self.assertEqual(reopened["synchronizer"], {**original, "deviceId": None, "registrations": []})
+        self.assertEqual(reopened["cameras"], project["cameras"])
+        self.assertEqual(catalog_path.read_bytes(), original_catalog)
+
     def test_damaged_external_profile_is_reported_without_changing_either_file(self):
         path = self.folder / "opensync.json"
         definitions = json.loads(path.read_text("utf-8"))

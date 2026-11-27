@@ -243,7 +243,13 @@ class ProjectStore:
                 project.update(settings)
             else:
                 if section == "synchronizer":
-                    validate_synchronizer(changes, ids)
+                    registration_only = isinstance(changes, dict) and changes.keys() == {"deviceId", "registrations"}
+                    if registration_only:
+                        if changes["deviceId"] is not None and changes["deviceId"] != project[section]["deviceId"]:
+                            raise ProjectError("Select a synchronizer with a complete assignment.")
+                        # Preserve the saved channel plan, including valid legacy input representations.
+                        changes = {**project[section], **changes}
+                    validate_synchronizer(changes, ids, allow_legacy_inputs=registration_only)
                 else:
                     validate_cameras(changes, ids)
                 project[section] = changes

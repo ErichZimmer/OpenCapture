@@ -33,18 +33,38 @@ function addDeviceSelection(parent, draft, catalog, showProfile) {
     const registeredList = element('div', 'oc-device-list');
     const newProfile = select(catalog.profiles, catalog.profiles[0].id, 'Registration profile');
     const activeProfile = select(catalog.profiles, draft.profileId, 'Assigned device profile');
+    const unassigned = new Option('Unassigned', '');
+    unassigned.disabled = true;
+    unassigned.hidden = true;
+    activeProfile.prepend(unassigned);
     let availableId;
 
     function chooseDevice(deviceId, profileId) {
         draft.deviceId = deviceId;
         draft.profileId = profileId;
-        activeProfile.value = profileId;
+        activeProfile.disabled = deviceId === null;
+        activeProfile.value = deviceId === null ? '' : profileId;
         showProfile(profileId);
     }
 
-    function drawDevices() {
+    function unregisterDevice(device) {
+        newProfile.value = registeredProfile(draft, device.id).profileId;
+        draft.registrations = draft.registrations.filter(
+            function keepRegistration(registration) {
+                return registration.deviceId !== device.id;
+            }
+        );
+        if (draft.deviceId === device.id) {
+            chooseDevice(null, draft.profileId);
+        }
+
+        drawDevices(device.id);
+        availableList.querySelector('input:checked')?.focus();
+    }
+
+    function drawDevices(preferredAvailableId) {
         const groups = splitDevices(catalog.devices, draft.registrations);
-        availableId = groups.available[0]?.id ?? null;
+        availableId = preferredAvailableId ?? groups.available[0]?.id ?? null;
         availableList.replaceChildren();
         for (const device of groups.available) {
             const row = deviceRow(
@@ -61,7 +81,8 @@ function addDeviceSelection(parent, draft, catalog, showProfile) {
         }
 
         if (!groups.available.length) {
-            availableList.append(element('p', 'oc-empty', 'All sample devices are registered.'));
+            const empty = catalog.devices.length ? 'All sample devices are registered.' : 'No devices detected.';
+            availableList.append(element('p', 'oc-empty', empty));
         }
 
         register.disabled = !availableId;
@@ -80,7 +101,20 @@ function addDeviceSelection(parent, draft, catalog, showProfile) {
                     chooseDevice(device.id, registration.profileId);
                 }
             );
-            registeredList.append(row);
+            const remove = button(
+                'Unregister',
+                function removeRegistration() {
+                    unregisterDevice(device);
+                },
+                'oc-button oc-unregister'
+            );
+            remove.setAttribute('aria-label', `Unregister ${device.name} (${device.port ?? device.id})`);
+            const entry = element('div', 'oc-registered-row');
+            entry.append(row, remove);
+            registeredList.append(entry);
+        }
+        if (!groups.registered.length) {
+            registeredList.append(element('p', 'oc-empty', 'No registered devices.'));
         }
     }
 
@@ -113,6 +147,7 @@ function addDeviceSelection(parent, draft, catalog, showProfile) {
     columns.append(availablePanel, registeredPanel);
     parent.append(columns);
     drawDevices();
+    chooseDevice(draft.deviceId, draft.profileId);
 }
 
 function outputRows(section) {
@@ -170,7 +205,8 @@ function addInputs(grid, type, values, count, functions) {
 export async function showSynchronizer(snapshot, save, trigger) {
     const dialog = await createDialog('Assign Synchronizer', 'sync', trigger);
     const catalog = snapshot.opensync;
-    const draft = structuredClone(snapshot.project.synchronizer);
+    const savedAssignment = snapshot.project.synchronizer;
+    const draft = structuredClone(savedAssignment);
     const profiles = new Map();
     for (const profile of catalog.profiles) {
         profiles.set(profile.id, profile);
@@ -203,13 +239,41 @@ export async function showSynchronizer(snapshot, save, trigger) {
     const laserPanel = element('div', 'oc-laser-row');
     const laser = select(catalog.laserProfiles, draft.laserProfileId, 'Laser profile');
     laserPanel.append(field('Laser profile', laser), element('small', '', 'TTL widths applied from profile'));
-    dialog.body.append(laserPanel, outputs, inputs);
-    showProfile(draft.profileId);
+    const routing = element('div', 'oc-sync-routing');
+    routing.append(laserPanel, outputs, inputs);
+    dialog.body.append(routing);
+
+    let routingEdited = false;
+    routing.addEventListener(
+        'change',
+        function markRoutingEdit() {
+            routingEdited = true;
+        }
+    );
 
     addSaveActions(
         dialog,
         'Save Assignment',
         async function saveAssignment() {
+            const devicesChanged = draft.registrations.length !== savedAssignment.registrations.length
+                || draft.registrations.some(
+                    function differentDevice(registration, index) {
+                        return registration.deviceId !== savedAssignment.registrations[index].deviceId;
+                    }
+                );
+            const membershipOnly = draft.deviceId === null
+                || (devicesChanged && draft.deviceId === savedAssignment.deviceId);
+            if (membershipOnly && !routingEdited && draft.profileId === savedAssignment.profileId) {
+                await save(
+                    'synchronizer',
+                    {
+                        deviceId: draft.deviceId,
+                        registrations: draft.registrations
+                    }
+                );
+                return;
+            }
+
             await save(
                 'synchronizer',
                 {
@@ -221,7 +285,9 @@ export async function showSynchronizer(snapshot, save, trigger) {
         },
         'Assignment could not be saved'
     );
-    await dialog.show(dialog.body.querySelector('[name="selected-device"]:checked'));
+    const firstDevice = dialog.body.querySelector('[name="selected-device"]:checked')
+        ?? dialog.body.querySelector('.oc-device-list input');
+    await dialog.show(firstDevice ?? dialog.footer.querySelector('button'));
 }
 
 export async function showCameras(snapshot, save, trigger) {

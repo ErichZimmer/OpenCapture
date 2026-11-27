@@ -57,6 +57,78 @@ async function saveAndClose(dialog, label) {
     await dialog.waitFor({state: 'detached'});
 }
 
+async function verifyUnregistration(page, projectFile, original) {
+    const dialog = page.locator('html-import.oc-sync');
+    const main = dialog.getByRole('radio', {name: 'OpenSync COM7', exact: true});
+    const spare = dialog.getByRole('radio', {name: 'OpenSync spare COM9', exact: true});
+    const removeMain = dialog.getByRole('button', {name: 'Unregister OpenSync (COM7)', exact: true});
+    const removeSpare = dialog.getByRole('button', {name: 'Unregister OpenSync spare (COM9)', exact: true});
+    const profile = dialog.getByLabel('Assigned device profile');
+
+    await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
+    await removeSpare.click();
+    assert.ok(await main.isChecked());
+    assert.ok(await dialog.getByRole('radio', {name: 'COM9 OpenSync spare', exact: true}).isChecked());
+    assert.equal(await dialog.getByLabel('Registration profile').inputValue(), 'sync-lab');
+    await saveAndClose(dialog, 'Cancel');
+    assert.deepEqual((await readRecord(projectFile)).synchronizer, original);
+
+    await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
+    await spare.waitFor();
+    await removeMain.click();
+    assert.ok(await profile.isDisabled());
+    assert.equal(await dialog.locator('[name="selected-device"]:checked').count(), 0);
+    await saveAndClose(dialog, 'Save Assignment');
+    const unassigned = (await readRecord(projectFile)).synchronizer;
+    const spareRegistration = {
+        deviceId: 'sync-spare',
+        profileId: 'sync-lab'
+    };
+    assert.deepEqual(
+        unassigned,
+        {
+            ...original,
+            deviceId: null,
+            registrations: [spareRegistration]
+        }
+    );
+
+    await page.reload();
+    const syncCard = page.locator('[data-device-key="synchronizer"]');
+    await syncCard.getByText('No sample synchronizer assigned').waitFor();
+    await syncCard.click();
+    assert.ok(await profile.isDisabled());
+    assert.equal(await spare.isChecked(), false);
+    await dialog.getByLabel('Laser profile', {exact: true}).selectOption('laser-openlds');
+    await removeSpare.click();
+    await dialog.getByText('No registered devices.', {exact: true}).waitFor();
+    await saveAndClose(dialog, 'Save Assignment');
+    assert.deepEqual(
+        (await readRecord(projectFile)).synchronizer,
+        {
+            ...unassigned,
+            laserProfileId: 'laser-openlds',
+            registrations: []
+        }
+    );
+
+    await page.reload();
+    await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
+    await dialog.getByText('No registered devices.', {exact: true}).waitFor();
+    await dialog.getByRole('radio', {name: 'COM9 OpenSync spare', exact: true}).check();
+    await dialog.getByLabel('Registration profile').selectOption('sync-lab');
+    await dialog.getByRole('button', {name: 'Register', exact: true}).click();
+    assert.ok(await spare.isChecked());
+    assert.equal(await profile.inputValue(), 'sync-lab');
+    await saveAndClose(dialog, 'Save Assignment');
+    const restored = (await readRecord(projectFile)).synchronizer;
+    assert.equal(restored.deviceId, 'sync-spare');
+    assert.equal(restored.laserProfileId, 'laser-openlds');
+    assert.deepEqual(restored.outputs, original.outputs.slice(0, 4));
+    assert.deepEqual(restored.registrations, unassigned.registrations);
+    await syncCard.getByText('Connected', {exact: true}).waitFor();
+}
+
 async function verifyAssignmentCatalog(t) {
     const root = await mkdtemp(path.join(tmpdir(), 'opencapture-catalog-'));
     let host;
@@ -149,7 +221,7 @@ async function verifyAssignmentCatalog(t) {
     assert.equal(await trigger.inputValue(), 'rising');
 
     await assignment.getByLabel('Registration profile').selectOption('sync-lab');
-    await assignment.getByRole('button', {name: 'Register'}).click();
+    await assignment.getByRole('button', {name: 'Register', exact: true}).click();
     assert.equal(await registered.count(), 2);
     assert.equal(await rows.count(), 4);
     assert.equal(await trigger.count(), 0);
@@ -191,6 +263,12 @@ async function verifyAssignmentCatalog(t) {
     assert.equal(expanded.outputs[7], 'camera-7');
     assert.equal(expanded.trigger, 'disabled');
     assert.equal(expanded.gate, 'active-high');
+    await verifyUnregistration(page, projectFile, expanded);
+
+    await openMenuCommand(page, 'Devices', 'Assign Cameras…');
+    await cameras.getByLabel('Project slot for 40192002').selectOption({label: 'Unassigned'});
+    await saveAndClose(cameras, 'Save Assignments');
+    assert.deepEqual((await readRecord(projectFile)).cameras, [original.cameras[0]]);
     assert.deepEqual(errors, []);
 }
 

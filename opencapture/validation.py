@@ -134,12 +134,14 @@ def validate_input_channels(value, count, functions, label, allow_legacy):
 def validate_synchronizer(value, ids, *, allow_legacy_inputs=False):
     fields = ("deviceId", "profileId", "laserProfileId", "outputs", "trigger", "gate", "registrations")
     object_fields(value, fields, fields)
-    existing_id(value["deviceId"], ids["devices"], "synchronizer")
+    device_id = value["deviceId"]
+    if device_id is not None:
+        existing_id(device_id, ids["devices"], "synchronizer")
     existing_id(value["profileId"], ids["profiles"], "synchronizer profile")
     existing_id(value["laserProfileId"], ids["laserProfiles"], "laser profile")
 
     registrations = value["registrations"]
-    if not isinstance(registrations, list) or not 1 <= len(registrations) <= len(ids["devices"]):
+    if not isinstance(registrations, list) or len(registrations) > len(ids["devices"]):
         raise ProjectError("The assignment must include the registered synchronizers.")
 
     profiles_by_device = {}
@@ -153,7 +155,7 @@ def validate_synchronizer(value, ids, *, allow_legacy_inputs=False):
             raise ProjectError("A synchronizer can be registered only once.")
         profiles_by_device[entry["deviceId"]] = entry["profileId"]
 
-    if profiles_by_device.get(value["deviceId"]) != value["profileId"]:
+    if device_id is not None and profiles_by_device.get(device_id) != value["profileId"]:
         raise ProjectError("Register the selected synchronizer with its selected profile.")
 
     outputs = value["outputs"]

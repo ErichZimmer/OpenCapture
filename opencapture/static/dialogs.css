@@ -91,6 +91,11 @@
 .oc-device-row + .oc-device-row { border-top: 1px solid #dae3ed; }
 .oc-device-row:has(input:checked) { background: #e0efff; }
 .oc-device-row:hover { background: #eaf2fa; }
+.oc-registered-row { display: flex; align-items: center; gap: 4px; padding-right: 5px; }
+.oc-registered-row + .oc-registered-row { border-top: 1px solid #dae3ed; }
+.oc-registered-row > .oc-device-row { flex: 1; min-width: 0; }
+.oc-registered-row .oc-unregister { min-height: 26px; padding: 2px 7px; font-size: 12px; }
+.oc-sync-routing { display: contents; }
 .oc-row-description { display: grid; }
 .oc-row-description strong { font-size: 13px; font-weight: 630; }
 .oc-dialog small { color: var(--oc-muted); font-size: 12px; }
