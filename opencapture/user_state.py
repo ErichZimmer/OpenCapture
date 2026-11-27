@@ -329,6 +329,8 @@ class UserState:
         previous = entries.get(identifier)
         updated = None
         prepared = self.manifest()
+        if previous is not None:
+            self.read(prepared, previous)
         try:
             if contents is None:
                 del entries[identifier]

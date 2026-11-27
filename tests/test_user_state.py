@@ -265,6 +265,7 @@ class UserStateTests(unittest.TestCase):
         self.assertEqual(manifest["adapters"]["opensync"], active)
         self.assertEqual(manifest["profileRevision"], 1)
         installed = self.file_for(manifest, active)
+        original_source = installed.read_bytes()
         source.write_text("def", encoding="utf-8")
         with self.assertRaisesRegex(ProjectError, "Cannot compile"):
             registry.install("opensync", source)
@@ -292,6 +293,10 @@ class UserStateTests(unittest.TestCase):
             self.assertEqual(inventory["devices"], [])
             self.assertTrue(any("SHA-256 mismatch" in issue for issue in inventory["issues"]))
             self.assertFalse(any("unexpected adapter execution" in issue for issue in inventory["issues"]))
+        source.write_bytes(original_source + b"\n")
+        with self.assertRaisesRegex(ProjectError, "SHA-256 mismatch"):
+            registry.install("opensync", source)
+        self.assertEqual(state.manifest(), manifest)
 
     def test_producers_are_reported_if_genicam_enumeration_fails(self):
         state = UserState(self.root)
