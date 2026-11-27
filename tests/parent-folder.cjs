@@ -9,7 +9,7 @@ const {openMenuCommand, startHost} = require('./browser-host.cjs');
 test('the parent folder picker preserves the draft and accepts selected and typed directories', async function checkFolder(t) {
     const temporary = await mkdtemp(path.join(tmpdir(), 'opencapture-folder-'));
     const root = path.join(temporary, 'Projects');
-    const selected = path.join(temporary, 'Lab A');
+    const selected = path.join(temporary, process.platform === 'win32' ? 'Lab A' : 'Lab A ');
     const typed = path.join(temporary, 'Lab B');
     await Promise.all([mkdir(root), mkdir(selected), mkdir(typed)]);
     const host = await startHost(root);
@@ -47,19 +47,38 @@ test('the parent folder picker preserves the draft and accepts selected and type
         if (requests === 1) {
             assert.equal(route.request().postDataJSON().initial, root);
             await pending.promise;
-            await route.fulfill({json: {path: selected}});
+            await route.fulfill({json: {id: 'selected'}});
         } else if (requests === 2) {
             assert.equal(route.request().postDataJSON().initial, selected);
-            await route.fulfill({json: {path: null}});
+            await route.fulfill({json: {id: 'cancelled'}});
         } else {
             await route.fulfill({status: 503, json: {error: 'Desktop unavailable'}});
         }
+    });
+    await page.route('**/api/folders/pick/*', async function readResult(route) {
+        const path = route.request().url().endsWith('/selected') ? selected : null;
+        await route.fulfill({json: {pending: false, path}});
     });
     await browse.click();
     const chooser = page.locator('html-import[data-label="Choose Parent Folder"]');
     const address = chooser.getByLabel('Folder location');
     const accept = chooser.getByRole('button', {name: 'Select Folder'});
     const desktop = chooser.getByRole('button', {name: /Open (File Explorer|System Picker)/});
+    await chooser.getByRole('button', {name: 'jet-experiment', exact: true}).waitFor();
+    const listing = Promise.withResolvers();
+    const slow = page.waitForRequest('**/api/folders/browse');
+    await page.route('**/api/folders/browse', async function slowListing(route) {
+        await listing.promise;
+        await route.continue();
+    }, {times: 1});
+    await chooser.getByRole('button', {name: 'Cancel'}).click();
+    await browse.click();
+    await slow;
+    await chooser.getByRole('button', {name: 'Cancel'}).click();
+    await chooser.waitFor({state: 'detached'});
+    await name.fill('Keep this draft');
+    listing.resolve();
+    await browse.click();
     await chooser.getByRole('button', {name: 'Up one folder'}).click();
     await chooser.getByRole('button', {name: 'Lab A', exact: true}).click();
     await chooser.getByRole('button', {name: 'Back', exact: true}).click();
@@ -108,4 +127,23 @@ test('the parent folder picker preserves the draft and accepts selected and type
     const record = JSON.parse(await readFile(path.join(typed, 'Keep this draft', 'project.json'), 'utf8'));
     assert.equal(new URL(page.url()).searchParams.get('project'), record.id);
     assert.equal(requests, 3);
+
+    await openMenuCommand(page, 'Projects', 'Create Project…');
+    const modal = '**/vendor/arcane-os/runtime/arcane/components/modal.html';
+    const late = Promise.withResolvers();
+    await page.route(modal, async function delayChooser(route) {
+        await late.promise;
+        await route.continue();
+    }, {times: 1});
+    const loading = page.waitForRequest(modal);
+    await browse.click();
+    await loading;
+    await editor.evaluate(owner => owner.close());
+    late.resolve();
+    await chooser.waitFor({state: 'detached'});
+    await openMenuCommand(page, 'Projects', 'Create Project…');
+    await browse.click();
+    await chooser.getByRole('button', {name: 'Select Folder'}).waitFor();
+    await editor.evaluate(owner => owner.close());
+    await chooser.waitFor({state: 'detached'});
 });

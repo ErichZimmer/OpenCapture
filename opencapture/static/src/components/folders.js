@@ -12,11 +12,15 @@ export function hostPath(root, value) {
     if (windows ? /^(?:[a-z]:\\|\\\\)/i.test(path) : path.startsWith('/')) {
         return path;
     }
-    return root.replace(/[\\/]$/, '') + separator + path;
+    return (root.endsWith(separator) ? root : root + separator) + path;
 }
 
-export async function chooseParentFolder(root, initial, trigger) {
+export async function chooseParentFolder(root, initial, trigger, owner) {
     const dialog = await createDialog('Choose Parent Folder', 'library', trigger);
+    if (!owner.opened) {
+        dialog.host.remove();
+        return;
+    }
     dialog.host.querySelector('.oc-dialog-title').prepend(icon('folder'));
     const address = input(initial);
     address.setAttribute('aria-label', 'Folder location');
@@ -26,8 +30,23 @@ export async function chooseParentFolder(root, initial, trigger) {
     let current;
     let result;
     let sequence = 0;
+    let activePicker;
+
+    function dismissNative(attempt = activePicker) {
+        if (!attempt) {
+            return;
+        }
+        attempt.cancelled = true;
+        if (attempt.id) {
+            const url = '/api/folders/pick/' + encodeURIComponent(attempt.id);
+            attempt.id = null;
+            // A tab can be closing while the capture host still owns the native window.
+            fetch(url, {method: 'DELETE', keepalive: true}).catch(function hostDisconnected() {});
+        }
+    }
 
     async function navigate(path, direction = 'forward') {
+        dismissNative();
         const requestNumber = ++sequence;
         accept.disabled = true;
         try {
@@ -65,7 +84,7 @@ export async function chooseParentFolder(root, initial, trigger) {
     }
 
     function enteredPath() {
-        const typed = address.value.trim();
+        const typed = address.value;
         if (!typed) {
             return null;
         }
@@ -109,18 +128,32 @@ export async function chooseParentFolder(root, initial, trigger) {
 
     const desktop = button('Open File Explorer…', async function nativePicker() {
         desktop.disabled = true;
-        const original = sequence;
+        const attempt = {cancelled: false, id: null};
+        activePicker = attempt;
         try {
-            const answer = await request('/api/folders/pick', 'POST', {initial: current ? current.path ?? root.path : initial});
-            if (answer.path && original === sequence && dialog.host.opened) {
-                result = answer.path;
-                await dialog.close();
+            const started = await request('/api/folders/pick', 'POST', {initial: current ? current.path ?? root.path : initial});
+            attempt.id = started.id;
+            while (!attempt.cancelled && dialog.host.opened) {
+                const response = await request('/api/folders/pick/' + encodeURIComponent(attempt.id));
+                if (!response.pending) {
+                    attempt.id = null;
+                    if (response.path && !attempt.cancelled && dialog.host.opened) {
+                        result = response.path;
+                        await dialog.close();
+                    }
+                    break;
+                }
+                await new Promise(function waitForSelection(resolve) {
+                    window.setTimeout(resolve, 220);
+                });
             }
         } catch (error) {
-            if (original === sequence && dialog.host.opened) {
+            if (!attempt.cancelled && dialog.host.opened) {
                 await showError('Desktop folder picker could not be opened', error, desktop);
             }
         } finally {
+            dismissNative(attempt);
+            activePicker = null;
             desktop.disabled = false;
         }
     });
@@ -139,10 +172,25 @@ export async function chooseParentFolder(root, initial, trigger) {
     }, 'oc-button oc-primary');
     accept.disabled = true;
     dialog.footer.append(desktop, button('Cancel', dialog.close), accept);
-    const closed = dialog.showUntilClosed(address);
-    await navigate(initial, 'initial');
-    await closed;
-    return result;
+    function closeWithEditor() {
+        dialog.close();
+    }
+    function endDesktopPicker() {
+        dismissNative();
+    }
+    owner.addEventListener('modal-closed', closeWithEditor);
+    window.addEventListener('pagehide', endDesktopPicker);
+    try {
+        const closed = dialog.showUntilClosed(address);
+        void navigate(initial, 'initial');
+        await closed;
+        return result;
+    } finally {
+        sequence++;
+        dismissNative();
+        owner.removeEventListener('modal-closed', closeWithEditor);
+        window.removeEventListener('pagehide', endDesktopPicker);
+    }
 }
 
 export async function showHostProjectList(library, currentId, openProject, trigger) {

@@ -98,7 +98,7 @@ export async function showProjectEditor(project, root, commit, trigger, openNote
 
                 const release = holdDialog(dialog);
                 try {
-                    const selected = await chooseParentFolder(root, parentPath.value, browse);
+                    const selected = await chooseParentFolder(root, parentPath.value, browse, dialog.host);
                     if (selected && dialog.host.opened) {
                         parentPath.value = selected;
                         updatePath();
@@ -126,7 +126,7 @@ export async function showProjectEditor(project, root, commit, trigger, openNote
             pathRow.lastElementChild.textContent = root.projectPath;
             return;
         }
-        const parent = parentPath.value.trim();
+        const parent = parentPath.value;
         pathRow.lastElementChild.textContent = parent ? hostPath(hostPath(root.path, parent), name.value.trim()) : '';
     }
     name.addEventListener('input', updatePath);
@@ -183,7 +183,7 @@ export async function showProjectEditor(project, root, commit, trigger, openNote
                     throw new Error('Enter a parent folder or choose Browse.');
                 }
                 values.rootId = root.id;
-                values.parent = parentPath.value.trim();
+                values.parent = parentPath.value;
             }
 
             await commit(values);

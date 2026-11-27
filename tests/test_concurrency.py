@@ -10,6 +10,7 @@ from unittest import mock
 
 from functools import partial
 from opencapture.app import create_app as application_factory
+from opencapture.project_folders import open_manifest
 from opencapture.validation import ProjectError
 
 
@@ -28,14 +29,13 @@ class ProjectReadWriteTests(unittest.TestCase):
             release_file = threading.Event()
             write_started = threading.Event()
             read_thread = threading.local()
-            original_open = Path.open
 
             @writer.before_request
             def signal_write():
                 write_started.set()
 
-            def hold_real_project_file(path, *args, **kwargs):
-                source = original_open(path, *args, **kwargs)
+            def hold_real_project_file(path):
+                source = open_manifest(path)
                 if path == project_path and getattr(read_thread, "hold_file", False):
                     file_open.set()
                     if not release_file.wait(5):
@@ -52,7 +52,7 @@ class ProjectReadWriteTests(unittest.TestCase):
                     "revision": 1, "settings": {"name": "After concurrent save"},
                 })
 
-            with mock.patch.object(Path, "open", hold_real_project_file), ThreadPoolExecutor(max_workers=2) as pool:
+            with mock.patch("opencapture.store.open_manifest", hold_real_project_file), ThreadPoolExecutor(max_workers=2) as pool:
                 reading = pool.submit(read)
                 try:
                     self.assertTrue(file_open.wait(3), "reader never opened the real project file")

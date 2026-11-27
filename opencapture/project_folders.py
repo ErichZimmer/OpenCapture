@@ -55,6 +55,32 @@ def host_directory(root, value):
     return parent
 
 
+def open_manifest(path):
+    """Allow atomic replacement while another capture root is reading this project on Windows."""
+    if os.name != "nt":
+        return path.open("rb")
+
+    import ctypes as ct
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel = ct.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                   wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    # GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING.
+    handle = kernel.CreateFileW(str(path), 0x80000000, 7, None, 3, 0, None)
+    if handle == ct.c_void_p(-1).value:
+        raise ct.WinError(ct.get_last_error())
+    try:
+        descriptor = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+    except OSError:
+        kernel.CloseHandle(handle)
+        raise
+    return os.fdopen(descriptor, "rb")
+
+
 def project_parent(root, value):
     parent = host_directory(root, value)
     for ancestor in (parent, *parent.parents):
@@ -67,7 +93,7 @@ def project_parent(root, value):
         if ancestor.is_relative_to(root):
             raise ProjectError("Choose a parent folder outside an existing project.")
         try:
-            with manifest.open("rb") as source:
+            with open_manifest(manifest) as source:
                 record = json.loads(source.read(1024 * 1024 + 1))
         except (OSError, UnicodeError, ValueError, RecursionError):
             continue

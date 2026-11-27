@@ -1,9 +1,7 @@
 """Same-origin HTTP interface for the local project workspace."""
 
 import os
-import subprocess
 import tempfile
-import threading
 from pathlib import Path
 
 from filelock import Timeout
@@ -13,7 +11,7 @@ from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 from .store import MAX_RECORD_BYTES, ProjectStore
 from .profile_library import ProfileLibrary
 from .discovery import DeviceInventory, basler_producers
-from .folder_picker import pick_directory
+from .folder_picker import DesktopPicker
 from .project_folders import browse_directory, child_folders, host_directory, project_parent
 from .calibration import CalibrationService
 from .calibration_api import calibration_routes
@@ -62,7 +60,7 @@ def create_app(project_root=None, *, profile_root=None, demo=False, inventory=No
     capture_lock = capture_lock or os.environ.get("OPENCAPTURE_HOST_LOCK") or Path(tempfile.gettempdir()) / "opencapture-acquisition.lock"
     inventory = inventory or DeviceInventory(capture_lock)
     projects = ProjectStore(root, profiles, inventory, demo=demo)
-    picker_lock = threading.Lock()
+    picker = DesktopPicker()
     calibration = CalibrationService(projects, capture_rig, capture_lock)
     app.register_blueprint(calibration_routes(calibration, project_payload))
 
@@ -87,16 +85,24 @@ def create_app(project_root=None, *, profile_root=None, demo=False, inventory=No
         except ProjectError:
             initial = projects.root
 
-        if not picker_lock.acquire(blocking=False):
-            raise ProjectError("A folder picker is already open on the capture host.", 409)
         try:
-            selected = pick_directory(initial)
-        except (OSError, subprocess.SubprocessError, ValueError) as error:
+            return jsonify(id=picker.start(initial))
+        except OSError as error:
             app.logger.warning("Cannot open the capture-host folder picker: %s", error)
             raise ProjectError("The desktop folder picker is unavailable. Use the folder list or enter a path.", 503) from error
-        finally:
-            picker_lock.release()
-        return jsonify(path=str(project_parent(projects.root, selected)) if selected else None)
+
+    @app.route("/api/folders/pick/<token>", methods=["GET", "DELETE"])
+    def desktop_folder_result(token):
+        if request.method == "DELETE":
+            picker.cancel(token)
+            return "", 204
+        try:
+            result = picker.result(token)
+        except (OSError, ValueError) as error:
+            raise ProjectError("The desktop folder picker is unavailable. Use the folder list or enter a path.", 503) from error
+        if result.get("path"):
+            result["path"] = str(project_parent(projects.root, result["path"]))
+        return jsonify(result)
 
     @app.post("/api/folders/browse")
     def browse_parent_folders():

@@ -15,7 +15,7 @@ from pathlib import Path
 from filelock import FileLock
 
 from .profiles import PROFILE_TYPES
-from .project_folders import browsable_project_path, project_directories, project_parent, safe_child
+from .project_folders import browsable_project_path, open_manifest, project_directories, project_parent, safe_child
 from .setup_catalog import DEVICE_TYPES, device_ids, remember_assignment, with_saved_records, workspace_catalog
 from .validation import (
     SETTINGS, ProjectError, catalog_index, object_fields, settings_changes,
@@ -68,7 +68,7 @@ def finite_number(text):
 
 def read_record(path):
     try:
-        with path.open("rb") as source:
+        with (open_manifest(path) if path.name == "project.json" else path.open("rb")) as source:
             contents = source.read(MAX_RECORD_BYTES + 1)
     except FileNotFoundError as exc:
         raise ProjectError(f"The project is missing {path.name}.", 409) from exc

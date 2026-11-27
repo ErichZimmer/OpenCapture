@@ -1,121 +1,75 @@
-"""Open a native folder chooser on the capture host without blocking other web requests."""
+"""Manage the native folder picker independently of the Flask request threads."""
 
 import json
 import os
 import subprocess
 import sys
+import threading
+import uuid
 from pathlib import Path
 
+from .validation import ProjectError
 
-def pick_directory(initial):
-    # GUI toolkits require a main thread. Give each dialog its own process.
+
+def launch_picker(initial):
     executable = Path(sys.executable)
     startup = None
     if os.name == "nt":
         gui_python = Path(sys.base_prefix) / "pythonw.exe"
         if gui_python.is_file():
             executable = gui_python
-        # A capture host launched with a hidden console may otherwise pass SW_HIDE to Explorer.
         startup = subprocess.STARTUPINFO()
         startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        startup.wShowWindow = 1  # SW_SHOWNORMAL
-    result = subprocess.run(
-        [str(executable), "-I", str(Path(__file__).resolve()), str(initial)],
-        capture_output=True, check=True, timeout=600, encoding="utf-8", startupinfo=startup,
+        startup.wShowWindow = 1  # SW_SHOWNORMAL, including when Flask has a hidden console.
+    return subprocess.Popen(
+        [str(executable), "-I", str(Path(__file__).with_name("native_directory.py").resolve()), str(initial)],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8", startupinfo=startup,
     )
-    return json.loads(result.stdout)
 
 
-def windows_directory(initial):
-    """Use the Explorer Common Item Dialog in folder-selection mode."""
-    import ctypes as ct
-    from contextlib import ExitStack
-    from ctypes import wintypes
-    from uuid import UUID
+class DesktopPicker:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.token = None
+        self.process = None
+        self.timer = None
 
-    pointer = ct.c_void_p
-    pointer_out = ct.POINTER(pointer)
-    guid = ct.c_ubyte * 16
+    def start(self, initial):
+        with self.lock:
+            if self.token is not None:
+                raise ProjectError("A folder picker is already open on the capture host.", 409)
+            self.process = launch_picker(initial)
+            self.token = uuid.uuid4().hex
+            # Recover a native window orphaned by a browser or network failure.
+            self.timer = threading.Timer(600, self.cancel, args=(self.token,))
+            self.timer.daemon = True
+            self.timer.start()
+            return self.token
 
-    def guid_bytes(value):
-        return guid.from_buffer_copy(UUID(value).bytes_le)
+    def result(self, token):
+        with self.lock:
+            if self.token != token:
+                raise ProjectError("The desktop folder picker has closed.", 410)
+            if self.process.poll() is None:
+                return {"pending": True}
+            try:
+                output, _ = self.process.communicate()
+                if self.process.returncode:
+                    raise OSError("The desktop folder picker exited without a result.")
+                return {"pending": False, "path": json.loads(output)}
+            finally:
+                self._clear()
 
-    ole = ct.WinDLL("ole32")
-    shell = ct.WinDLL("shell32")
-    user = ct.WinDLL("user32")
-    user.OpenInputDesktop.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
-    user.OpenInputDesktop.restype = wintypes.HANDLE
-    user.CloseDesktop.argtypes = (wintypes.HANDLE,)
-    desktop = user.OpenInputDesktop(0, False, 0x0001)  # DESKTOP_READOBJECTS
-    if not desktop:
-        raise OSError("An interactive Windows desktop is unavailable.")
-    user.CloseDesktop(desktop)
-    ole.CoInitializeEx.argtypes = (pointer, wintypes.DWORD)
-    ole.CoCreateInstance.argtypes = (ct.POINTER(guid), pointer, wintypes.DWORD, ct.POINTER(guid), pointer_out)
-    ole.CoTaskMemFree.argtypes = (pointer,)
-    ole.CoTaskMemFree.restype = None
-    ole.CoUninitialize.argtypes = ()
-    ole.CoUninitialize.restype = None
-    shell.SHCreateItemFromParsingName.argtypes = (wintypes.LPCWSTR, pointer, ct.POINTER(guid), pointer_out)
+    def cancel(self, token):
+        with self.lock:
+            if self.token == token:
+                try:
+                    if self.process.poll() is None:
+                        self.process.kill()
+                    self.process.communicate()
+                finally:
+                    self._clear()
 
-    def check(hresult):
-        if hresult < 0:
-            raise OSError(f"Windows folder picker returned HRESULT 0x{hresult & 0xffffffff:08x}.")
-
-    def method(interface, index, *parameters):
-        # IFileDialog and IShellItem inherit IUnknown. The first argument to each method is the interface itself.
-        table = ct.cast(interface, ct.POINTER(ct.POINTER(pointer))).contents
-        return ct.WINFUNCTYPE(ct.c_long, pointer, *parameters)(table[index])
-
-    def release(interface):
-        method(interface, 2)(interface)  # IUnknown::Release
-
-    clsid = guid_bytes("dc1c5a9c-e88a-4dde-a5a1-60f82a20aef7")  # FileOpenDialog
-    dialog_iid = guid_bytes("42f85136-db7e-439c-85f1-e4075d135fc8")  # IFileDialog
-    item_iid = guid_bytes("43826d1e-e718-42ee-bc55-a1e261c37bfe")  # IShellItem
-    with ExitStack() as resources:
-        check(ole.CoInitializeEx(None, 2))  # COINIT_APARTMENTTHREADED
-        resources.callback(ole.CoUninitialize)
-        dialog = pointer()
-        check(ole.CoCreateInstance(ct.byref(clsid), None, 1, ct.byref(dialog_iid), ct.byref(dialog)))
-        resources.callback(release, dialog)
-        options = wintypes.DWORD()
-        check(method(dialog, 10, ct.POINTER(wintypes.DWORD))(dialog, ct.byref(options)))  # GetOptions
-        # FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR
-        check(method(dialog, 9, wintypes.DWORD)(dialog, options.value | 0x20 | 0x40 | 0x800 | 0x8))
-        folder = pointer()
-        check(shell.SHCreateItemFromParsingName(initial, None, ct.byref(item_iid), ct.byref(folder)))
-        resources.callback(release, folder)
-        check(method(dialog, 12, pointer)(dialog, folder))  # SetFolder
-        check(method(dialog, 17, wintypes.LPCWSTR)(dialog, "Choose Parent Folder"))  # SetTitle
-        result = method(dialog, 3, wintypes.HWND)(dialog, None)  # IModalWindow::Show
-        if result & 0xffffffff == 0x800704c7:  # HRESULT_FROM_WIN32(ERROR_CANCELLED)
-            return None
-        check(result)
-        selected = pointer()
-        check(method(dialog, 20, pointer_out)(dialog, ct.byref(selected)))  # GetResult
-        resources.callback(release, selected)
-        name = pointer()
-        # IShellItem::GetDisplayName(SIGDN_FILESYSPATH)
-        check(method(selected, 5, ct.c_uint32, pointer_out)(selected, 0x80058000, ct.byref(name)))
-        resources.callback(ole.CoTaskMemFree, name)
-        return ct.wstring_at(name)
-
-
-def tk_directory(initial):
-    from tkinter import Tk, filedialog
-
-    owner = Tk()
-    owner.withdraw()
-    try:
-        owner.attributes("-topmost", True)
-        owner.update_idletasks()
-        path = filedialog.askdirectory(parent=owner, title="Choose Parent Folder", initialdir=initial, mustexist=True)
-        return str(Path(path)) if path else None
-    finally:
-        owner.destroy()
-
-
-if __name__ == "__main__":
-    choose = windows_directory if os.name == "nt" else tk_directory
-    print(json.dumps(choose(sys.argv[1])))
+    def _clear(self):
+        self.timer.cancel()
+        self.token = self.process = self.timer = None

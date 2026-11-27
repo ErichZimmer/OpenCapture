@@ -1,13 +1,13 @@
 import json
-import subprocess
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Barrier, Event
+from threading import Barrier
 from unittest.mock import Mock, patch
 
 from opencapture.app import create_app
+from opencapture.project_folders import open_manifest
 from opencapture.store import write_record
 
 
@@ -75,6 +75,11 @@ class ParentFolderTests(unittest.TestCase):
             self.assertEqual(sorted(result.result() for result in results), [200, 409])
         with (folder / "project.json").open(encoding="utf-8") as source:
             self.assertEqual(json.load(source)["revision"], 2)
+        with open_manifest(folder / "project.json") as reader:
+            updated = alternate.put(url + "/settings", json={"revision": 2, "settings": {"notes": "While listed"}})
+            self.assertEqual(updated.status_code, 200, updated.get_json())
+            self.assertEqual(json.load(reader)["revision"], 2)
+        self.assertEqual(restarted.get(url).get_json()["project"]["revision"], 3)
 
     def test_index_failure_and_disconnected_external_folder(self):
         def cannot_save_location(path, value):
@@ -99,28 +104,27 @@ class ParentFolderTests(unittest.TestCase):
         route = "/api/folders/pick"
         self.assertEqual(self.client.get(route).status_code, 405)
         self.assertEqual(self.client.post(route, data="pick").status_code, 415)
-        with patch("opencapture.app.pick_directory", side_effect=[str(self.lab), None,
-                   subprocess.CalledProcessError(1, "picker"), None]) as pick:
-            self.assertEqual(self.client.post(route, json={"initial": str(self.lab)}).get_json(), {"path": str(self.lab)})
-            pick.assert_called_with(self.lab)
-            self.assertEqual(self.client.post(route, json={"initial": str(self.lab / "missing")}).get_json(), {"path": None})
-            pick.assert_called_with(self.root)
+        with patch("opencapture.folder_picker.launch_picker") as launch:
+            process = launch.return_value
+            process.poll.return_value = None
+            token = self.client.post(route, json={"initial": str(self.lab / "missing")}).get_json()["id"]
+            launch.assert_called_once_with(self.root)
+            url = route + "/" + token
+            self.assertEqual(self.client.get(url).get_json(), {"pending": True})
+            self.assertEqual(self.client.post(route, json={}).status_code, 409)
+            self.assertEqual(self.client.get("/api/projects").status_code, 200)
+            self.assertEqual(self.client.delete(url).status_code, 204)
+            process.kill.assert_called_once()
+            self.assertEqual(self.client.get(url).status_code, 410)
+            process.poll.return_value = process.returncode = 0
+            for answer in (str(self.lab), None):
+                process.communicate.return_value = (json.dumps(answer), None)
+                token = self.client.post(route, json={"initial": str(self.lab)}).get_json()["id"]
+                self.assertEqual(self.client.get(route + "/" + token).get_json(), {"pending": False, "path": answer})
+                launch.assert_called_with(self.lab)
+            process.returncode = 1
+            token = self.client.post(route, json={}).get_json()["id"]
+            self.assertEqual(self.client.get(route + "/" + token).status_code, 503)
+            launch.side_effect = OSError("picker unavailable")
             with self.assertLogs("opencapture.app", level="WARNING"):
                 self.assertEqual(self.client.post(route, json={}).status_code, 503)
-            self.assertEqual(self.client.post(route, json={}).status_code, 200)
-
-        opened, close = Event(), Event()
-
-        def wait_for_operator(initial):
-            opened.set()
-            close.wait(5)
-
-        with patch("opencapture.app.pick_directory", side_effect=wait_for_operator), ThreadPoolExecutor(max_workers=1) as pool:
-            pending = pool.submit(self.client.post, route, json={})
-            try:
-                self.assertTrue(opened.wait(5))
-                self.assertEqual(self.client.post(route, json={}).status_code, 409)
-                self.assertEqual(self.client.get("/api/projects").status_code, 200)
-            finally:
-                close.set()
-            self.assertEqual(pending.result().status_code, 200)
