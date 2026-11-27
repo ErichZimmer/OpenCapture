@@ -78,9 +78,12 @@ def create_app(project_root=None, *, profile_root=None, demo=False, inventory=No
         return jsonify(child_folders(projects.root, request.args.get("path", "")))
 
     @app.post("/api/folders/pick")
-    def pick_parent_folder():
+    def open_folder_picker():
         body = project_payload()
-        object_fields(body, ("initial", "id"))
+        object_fields(body, ("initial", "id", "purpose"))
+        purpose = body.get("purpose", "parent")
+        if purpose not in ("parent", "load"):
+            raise ProjectError("Unknown folder selection action.")
         token = body.get("id", str(uuid.uuid4()))
         try:
             if not isinstance(token, str) or str(uuid.UUID(token)) != token:
@@ -89,14 +92,16 @@ def create_app(project_root=None, *, profile_root=None, demo=False, inventory=No
             raise ProjectError("Invalid desktop picker ID.") from error
         try:
             initial = host_directory(projects.root, body.get("initial", ""))
+            if purpose == "load" and body.get("initial") and (initial / "project.json").is_file():
+                initial = initial.parent
         except ProjectError:
             initial = projects.root
 
         try:
-            return jsonify(id=picker.start(initial, token))
+            return jsonify(id=picker.start(initial, token, purpose))
         except OSError as error:
             app.logger.warning("Cannot open the capture-host folder picker: %s", error)
-            raise ProjectError("The desktop folder picker is unavailable. Use the folder list or enter a path.", 503) from error
+            raise ProjectError("The desktop folder picker is unavailable on the capture host.", 503) from error
 
     @app.route("/api/folders/pick/<token>", methods=["GET", "DELETE"])
     def desktop_folder_result(token):
@@ -108,8 +113,9 @@ def create_app(project_root=None, *, profile_root=None, demo=False, inventory=No
         except ProjectError:
             raise
         except (OSError, ValueError) as error:
-            raise ProjectError("The desktop folder picker is unavailable. Use the folder list or enter a path.", 503) from error
-        if result.get("path"):
+            raise ProjectError("The desktop folder picker is unavailable on the capture host.", 503) from error
+        purpose = result.pop("purpose", None)
+        if purpose == "parent" and result.get("path"):
             result["path"] = str(project_parent(projects.root, result["path"]))
         return jsonify(result)
 
@@ -137,6 +143,12 @@ def create_app(project_root=None, *, profile_root=None, demo=False, inventory=No
         if not demo:
             inventory.snapshot(refresh=True)
         return workspace_response(projects.load(identifier))
+
+    @app.post("/api/projects/open")
+    def open_project_directory():
+        body = project_payload()
+        object_fields(body, ("path",), ("path",))
+        return workspace_response(projects.open_directory(body["path"]))
 
     @app.get("/api/projects/<identifier>")
     def load_project(identifier):

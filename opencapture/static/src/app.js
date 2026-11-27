@@ -3,7 +3,8 @@ import {mountWorkspace} from './components/workspace.js';
 import {showCameras, showSynchronizer} from './components/assignments.js';
 import {button, element} from './components/controls.js';
 import {createDialog, showError} from './components/dialog.js';
-import {showProjectEditor, showProjectList} from './components/projects.js';
+import {chooseDirectory} from './components/folders.js';
+import {showProjectEditor} from './components/projects.js';
 import {showProfiles} from './components/profiles.js';
 import {showAdapter} from './components/adapters.js';
 import {showPreviewResult} from './components/preview-result.js';
@@ -56,12 +57,16 @@ async function openDialog(name, trigger, summary) {
             await showPreviewResult(summary, trigger);
             return;
         }
-        if (name === 'load' || name === 'create' || !library) {
-            library = await listProjects();
-        }
         if (name === 'load') {
-            await showProjectList(library, snapshot?.project.id, selectProject, trigger);
+            const path = await chooseDirectory('load', snapshot?.projectPath ?? '');
+            if (path) {
+                const workspace = await request('/api/projects/open', 'POST', {path});
+                displayProject(workspace);
+            }
             return;
+        }
+        if (name === 'create' || !library) {
+            library = await listProjects();
         }
         if (name === 'create') {
             const creationId = crypto.randomUUID();
@@ -141,7 +146,8 @@ async function openDialog(name, trigger, summary) {
             await showSynchronizer(current, save, trigger, refreshDevices);
         }
     } catch (error) {
-        await showError('Window could not be opened', error, trigger);
+        const title = name === 'load' ? 'Project could not be opened' : 'Window could not be opened';
+        await showError(title, error, trigger);
     } finally {
         opening = false;
     }

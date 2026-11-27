@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 
-def windows_directory(initial):
+def windows_directory(initial, title):
     """Use the Explorer Common Item Dialog in folder-selection mode."""
     import ctypes as ct
     from contextlib import ExitStack
@@ -67,7 +67,7 @@ def windows_directory(initial):
         check(shell.SHCreateItemFromParsingName(initial, None, ct.byref(item_iid), ct.byref(folder)))
         resources.callback(release, folder)
         check(method(dialog, 12, pointer)(dialog, folder))  # SetFolder
-        check(method(dialog, 17, wintypes.LPCWSTR)(dialog, "Choose Parent Folder"))  # SetTitle
+        check(method(dialog, 17, wintypes.LPCWSTR)(dialog, title))  # SetTitle
         result = method(dialog, 3, wintypes.HWND)(dialog, None)  # IModalWindow::Show
         if result & 0xffffffff == 0x800704c7:  # HRESULT_FROM_WIN32(ERROR_CANCELLED)
             return None
@@ -82,7 +82,7 @@ def windows_directory(initial):
         return ct.wstring_at(name)
 
 
-def tk_directory(initial):
+def tk_directory(initial, title):
     from tkinter import Tk, filedialog
 
     owner = Tk()
@@ -90,7 +90,7 @@ def tk_directory(initial):
     try:
         owner.attributes("-topmost", True)
         owner.update_idletasks()
-        path = filedialog.askdirectory(parent=owner, title="Choose Parent Folder", initialdir=initial, mustexist=True)
+        path = filedialog.askdirectory(parent=owner, title=title, initialdir=initial, mustexist=True)
         return str(Path(path)) if path else None
     finally:
         owner.destroy()
@@ -98,4 +98,4 @@ def tk_directory(initial):
 
 if __name__ == "__main__":
     choose = windows_directory if os.name == "nt" else tk_directory
-    print(json.dumps(choose(sys.argv[1])))
+    print(json.dumps(choose(sys.argv[1], sys.argv[2])))

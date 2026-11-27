@@ -136,31 +136,6 @@
 .oc-path-row, .oc-root-line { display: flex; align-items: baseline; gap: 13px; padding: 8px 10px; margin: 0; background: #eff3f8; border-radius: 5px; font-size: 13px; overflow-wrap: anywhere; }
 .oc-path-row > strong { flex: none; }
 .oc-path-row > span { min-width: 0; }
-.oc-library { --modal-width: min(clamp(720px, 63vw, 970px), calc(100vw - 32px)); }
-.oc-library .oc-dialog-title, .oc-library-toolbar, .oc-library-toolbar button, .oc-place { display: flex; align-items: center; gap: 9px; }
-.oc-library .oc-dialog-title .ws-icon { stroke: var(--oc-blue); }
-.oc-library-toolbar { margin-bottom: 12px; }
-.oc-library-location { display: flex; flex: 1; align-items: center; gap: 9px; min-width: 0; padding: 6px 10px; border: 1px solid var(--oc-line); border-radius: 5px; font-weight: 550; overflow-wrap: anywhere; }
-.oc-place, .oc-root-folder { background: transparent; border: 0; color: inherit; text-align: left; cursor: pointer; }
-.oc-place { min-height: 39px; padding: 6px 9px; border-radius: 4px; }
-.oc-place:hover:enabled, .oc-root-folder:hover { background: #eaf2fa; }
-.oc-place[aria-current] { background: #dcecff; }
-.oc-root-folder { width: 100%; }
-.oc-browser { display: grid; grid-template-columns: minmax(115px, 26%) 1fr; min-height: min(35vh, 340px); border: 1px solid var(--oc-line); border-radius: 6px; overflow: hidden; }
-.oc-browser-side { display: flex; flex-direction: column; background: #f7f9fc; padding: 14px; border-right: 1px solid var(--oc-line); }
-.oc-browser-side strong { font-size: 14px; }
-.oc-folder-list { min-width: 0; max-height: 46vh; overflow: auto; }
-.oc-folder-list h3 { background: #edf2f8; font-size: 13px; padding: 7px 11px; }
-.oc-folder-row { display: flex; align-items: center; gap: 9px; padding: 7px 12px; cursor: pointer; }
-.oc-folder-row:has(:checked) { background-color: #d9ebff; }
-.oc-folder-row input { position: absolute; opacity: 0; }
-.oc-folder-row:focus-within { outline: 2px solid var(--oc-blue); outline-offset: -2px; }
-.oc-project-location { margin-left: auto; overflow-wrap: anywhere; color: var(--oc-muted); }
-.oc-directory-row { width: 100%; border: 0; background: transparent; color: inherit; text-align: left; }
-.oc-directory-row:hover { background: #eaf2fa; }
-.oc-folder-icon { position: relative; width: 19px; height: 13px; margin-top: 2px; flex: none; border-radius: 2px; border: 1px solid #bf8d23; background: #ffcf60; }
-.oc-folder-icon::before { content: ''; position: absolute; top: -4px; left: -1px; width: 9px; height: 4px; border: 1px solid #bf8d23; border-bottom: 0; border-radius: 2px 2px 0 0; background: #ffcf60; }
-.oc-library .oc-dialog-actions > .oc-field { flex: 1; min-width: 0; margin-right: auto; display: flex; align-items: center; gap: 12px; }
 .oc-profile-split { display: grid; grid-template-columns: minmax(140px, 23%) minmax(0, 1fr); min-height: min(40vh, 335px); }
 .oc-profiles .oc-dialog-body { padding: 0; }
 .oc-profiles-side { padding: 16px 13px; background: #f7f9fc; border-right: 1px solid var(--oc-line); }
@@ -178,6 +153,7 @@
 .oc-oscillators td, .oc-oscillators tbody th { padding: 6px 9px; border-top: 1px solid var(--oc-line); }
 .oc-oscillators tbody th { font-weight: 500; }
 p.oc-message { margin: 4px 0 6px; color: #344457; }
+.oc-error .oc-message { white-space: pre-line; overflow-wrap: anywhere; }
 .oc-error, .oc-dialog.oc-message, .oc-result { --modal-width: min(470px, calc(100vw - 32px)); }
 .oc-error .oc-dialog-title { color: #a52d29; }
 .oc-error { --modal-backdrop: rgb(39 46 57 / 20%); }
@@ -217,9 +193,5 @@ p.oc-message { margin: 4px 0 6px; color: #344457; }
     .oc-timing-list .oc-field { grid-template-columns: 1fr; }
     .oc-sync .oc-region > .oc-two-columns > .oc-field, .oc-laser-row .oc-field { display: grid; }
     .oc-project .oc-dialog-body { padding-inline: 13px; }
-    .oc-library .oc-dialog-actions { flex-wrap: wrap; }
-    .oc-library .oc-dialog-actions > .oc-field { width: 100%; }
-    .oc-library .oc-dialog-actions > .oc-field input { flex: 1; }
     .oc-path-row { display: grid; gap: 2px; }
-    .oc-browser { grid-template-columns: minmax(86px, 28%) 1fr; }
 }

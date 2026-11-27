@@ -15,7 +15,7 @@ from pathlib import Path
 from filelock import Timeout
 
 from .profiles import PROFILE_TYPES
-from .project_folders import browsable_project_path, manifest_lock, project_directories, project_parent, safe_child, storage_lock
+from .project_folders import browsable_project_path, host_directory, manifest_lock, project_directories, project_parent, safe_child, storage_lock
 from .setup_catalog import DEVICE_TYPES, device_ids, remember_assignment, with_saved_records, workspace_catalog
 from .validation import (
     SETTINGS, ProjectError, catalog_index, object_fields, settings_changes,
@@ -120,12 +120,12 @@ class ProjectStore:
     def _folder(self, identifier):
         if not valid_folder_id(identifier):
             raise ProjectError("Unknown project.", 404)
-        folder = contained_path(self.root, identifier)
         matches = [entry for entry, record in self._locations(identifier) if record["id"] == identifier]
         if len(matches) > 1:
             raise ProjectError("Two project folders have the same project ID.", 409)
         if matches:
             return matches[0]
+        folder = contained_path(self.root, identifier)
         if self.demo and folder.is_dir():
             return folder
         raise ProjectError("Unknown project or unavailable project folder.", 404)
@@ -190,15 +190,21 @@ class ProjectStore:
     def _definitions(self, folder, project):
         legacy = contained_path(folder, "opensync.json")
         if project.get("setupVersion") != 2 or legacy.exists():
+            if legacy.exists() and not legacy.is_file():
+                raise ProjectError("The project's opensync.json must be a regular file.", 409)
             return read_record(legacy)
         return deepcopy(self.default_definitions)
 
-    def _records(self, identifier, folder):
-        project = read_record(contained_path(folder, "project.json"))
+    def _project_data(self, identifier, folder):
+        manifest = contained_path(folder, "project.json")
+        if not manifest.is_file():
+            raise ProjectError("The project directory must contain a project.json file.", 409)
+        project = read_record(manifest)
         if (
             not isinstance(project, dict) or type(project.get("schemaVersion")) is not int
             or project["schemaVersion"] != 1
-            or project.get("id") != identifier or type(project.get("revision")) is not int
+            or not isinstance(project.get("id"), str) or not valid_folder_id(project["id"])
+            or (identifier is not None and project["id"] != identifier) or type(project.get("revision")) is not int
             or project["revision"] < 1 or type(project.get("sampleFrames")) is not bool
         ):
             raise ProjectError("Unsupported or inconsistent project.json.", 409)
@@ -210,8 +216,19 @@ class ProjectStore:
             settings_changes({key: project[key] for key in SETTINGS})
             validate_synchronizer(project["synchronizer"], ids, allow_legacy_inputs=True)
             validate_cameras(project["cameras"], ids, reading=True)
-        except (ProjectError, KeyError, TypeError, AttributeError) as exc:
+        except (ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
             raise ProjectError(f"Invalid project.json: {exc}", 409) from exc
+
+        return project, stored
+
+    def _records(self, identifier, folder):
+        try:
+            project, stored = self._project_data(identifier, folder)
+        except ProjectError as error:
+            if identifier is not None:
+                raise
+            raise ProjectError(f"The selected directory does not appear to be an OpenCapture project.\n{folder}\n{error}",
+                               error.status) from error
 
         library = self.library.read()
         inventory = self.inventory.snapshot() if not self.demo else {"issues": []}
@@ -222,6 +239,33 @@ class ProjectStore:
     def load(self, identifier):
         with self.lock, self._locked_folder(identifier) as folder:
             workspace, _ = self._records(identifier, folder)
+        return workspace
+
+    def open_directory(self, value):
+        if not isinstance(value, str) or not Path(value).is_absolute():
+            raise ProjectError("Select an OpenCapture project directory.")
+        folder = host_directory(self.root, value)
+        with self.lock:
+            with manifest_lock(folder):
+                workspace, _ = self._records(None, folder)
+            identifier = workspace["project"]["id"]
+            known = False
+            for other, record in self._locations(identifier):
+                if record["id"] != identifier:
+                    continue
+                if other != folder:
+                    raise ProjectError(f"Another project directory already has this project ID: {other}", 409)
+                known = True
+
+            locations = self._saved_locations()
+            previous = locations.get(identifier)
+            if not known or (previous and Path(previous) != folder):
+                # A project explicitly reopened after a move may now be discoverable under the default root.
+                if known:
+                    del locations[identifier]
+                else:
+                    locations[identifier] = str(folder)
+                write_record(contained_path(self.root, ".project-locations.json"), locations)
         return workspace
 
     def data_path(self, identifier, relative):

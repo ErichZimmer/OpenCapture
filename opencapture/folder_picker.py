@@ -12,7 +12,7 @@ from pathlib import Path
 from .validation import ProjectError
 
 
-def launch_picker(initial, output):
+def launch_picker(initial, output, title):
     executable = Path(sys.executable)
     startup = None
     if os.name == "nt":
@@ -23,7 +23,7 @@ def launch_picker(initial, output):
         startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         startup.wShowWindow = 1  # SW_SHOWNORMAL, including when Flask has a hidden console.
     return subprocess.Popen(
-        [str(executable), "-I", str(Path(__file__).with_name("native_directory.py").resolve()), str(initial)],
+        [str(executable), "-I", str(Path(__file__).with_name("native_directory.py").resolve()), str(initial), title],
         stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL, startupinfo=startup,
     )
 
@@ -35,25 +35,26 @@ class DesktopPicker:
         # A tab may send its cancellation before a slow initial path has finished resolving.
         self.cancelled = deque(maxlen=256)
 
-    def start(self, initial, token):
+    def start(self, initial, token, purpose="parent"):
         with self.lock:
             if token in self.cancelled:
                 raise ProjectError("The desktop folder picker has closed.", 410)
             if token in self.jobs:
                 return token
-            if any(process.poll() is None for process, _, _ in self.jobs.values()):
+            if any(process.poll() is None for process, _, _, _ in self.jobs.values()):
                 raise ProjectError("A folder picker is already open on the capture host.", 409)
 
             # A long Unicode path can exceed the capacity of a Windows anonymous pipe.
             output = tempfile.TemporaryFile()
             try:
-                process = launch_picker(initial, output)
+                title = "Load Project" if purpose == "load" else "Choose Parent Folder"
+                process = launch_picker(initial, output, title)
             except OSError:
                 output.close()
                 raise
             timer = threading.Timer(600, self.cancel, args=(token,))
             timer.daemon = True
-            self.jobs[token] = (process, output, timer)
+            self.jobs[token] = (process, output, timer, purpose)
             timer.start()
             return token
 
@@ -61,7 +62,7 @@ class DesktopPicker:
         with self.lock:
             if token not in self.jobs:
                 raise ProjectError("The desktop folder picker has closed.", 410)
-            process, output, timer = self.jobs[token]
+            process, output, timer, purpose = self.jobs[token]
             code = process.poll()
             if code is None:
                 return {"pending": True}
@@ -71,14 +72,14 @@ class DesktopPicker:
                 if code:
                     raise OSError("The desktop folder picker exited without a result.")
                 output.seek(0)
-                return {"pending": False, "path": json.load(output)}
+                return {"pending": False, "path": json.load(output), "purpose": purpose}
 
     def cancel(self, token):
         with self.lock:
             self.cancelled.append(token)
             job = self.jobs.pop(token, None)
             if job:
-                process, output, timer = job
+                process, output, timer, _ = job
                 timer.cancel()
                 with output:
                     if process.poll() is None:

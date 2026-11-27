@@ -1,5 +1,5 @@
-import {button, element, field, icon, input, select} from './controls.js';
-import {chooseParentFolder, hostPath, showHostProjectList} from './folders.js';
+import {button, element, field, input, select} from './controls.js';
+import {chooseDirectory, hostPath} from './folders.js';
 import {addSaveActions, createDialog, holdDialog, showError} from './dialog.js';
 
 function choices(values) {
@@ -98,7 +98,7 @@ export async function showProjectEditor(project, root, commit, trigger, openNote
 
                 const release = holdDialog(dialog);
                 try {
-                    const selected = await chooseParentFolder(root, parentPath.value, browse, dialog.host);
+                    const selected = await chooseDirectory('parent', parentPath.value, dialog.host);
                     if (selected && dialog.host.opened) {
                         parentPath.value = selected;
                         updatePath();
@@ -191,132 +191,4 @@ export async function showProjectEditor(project, root, commit, trigger, openNote
         creating ? 'Project could not be created' : 'Project settings could not be saved'
     );
     await dialog.show(openNotes ? notes : name);
-}
-
-export async function showProjectList(library, currentId, openProject, trigger) {
-    if (!library.demo) {
-        await showHostProjectList(library, currentId, openProject, trigger);
-        return;
-    }
-    const dialog = await createDialog('Load Project', 'library', trigger);
-    dialog.host.querySelector('.oc-dialog-title').prepend(icon('folder'));
-    const toolbar = element('div', 'oc-library-toolbar');
-    const breadcrumb = element('div', 'oc-library-location');
-    const locationName = element('span');
-    breadcrumb.append(element('span', 'oc-folder-icon'), locationName);
-    const pane = element('div', 'oc-browser');
-    const nav = element('aside', 'oc-browser-side');
-    const list = element('div', 'oc-folder-list');
-    list.append(element('h3', '', 'Name'));
-    const projects = element('div');
-    let selected = null;
-    const folder = input('');
-    folder.readOnly = true;
-    let atProjects = true;
-    const history = [];
-
-    function navigate(next) {
-        if (next !== atProjects) {
-            history.push(atProjects);
-            atProjects = next;
-            drawLocation();
-        }
-    }
-
-    function openProjects() {
-        navigate(true);
-    }
-
-    function openHost() {
-        navigate(false);
-    }
-
-    const back = button(
-        'Back',
-        function previousLocation() {
-            if (history.length) {
-                atProjects = history.pop();
-                drawLocation();
-            }
-        }
-    );
-    back.prepend(icon('back'));
-    const up = button('', openHost);
-    up.setAttribute('aria-label', 'Up one folder');
-    up.append(icon('up'));
-    toolbar.append(back, up, breadcrumb);
-
-    for (const [label, symbol, action] of [
-        ['Home', 'home', openProjects],
-        ['Desktop', 'monitor', null],
-        ['Documents', 'file', null],
-        ['This PC', 'monitor', openHost]
-    ]) {
-        const place = element('button', 'oc-place', label);
-        place.type = 'button';
-        place.prepend(icon(symbol));
-        if (action) {
-            place.addEventListener('click', action);
-        } else {
-            place.disabled = true;
-            place.title = 'Outside the configured capture-host project root';
-        }
-        nav.append(place);
-    }
-    const rootFolder = button(library.root.name, openProjects, 'oc-folder-row oc-root-folder');
-    rootFolder.prepend(element('span', 'oc-folder-icon'));
-    list.append(rootFolder, projects);
-
-    for (const project of library.projects) {
-        const row = element('label', 'oc-folder-row');
-        const radio = document.createElement('input');
-        radio.type = 'radio';
-        radio.name = 'open-project-folder';
-        radio.value = project.id;
-        radio.checked = project.id === currentId;
-        if (radio.checked) {
-            selected = project.id;
-            folder.value = project.name;
-        }
-        radio.addEventListener(
-            'change',
-            function chooseFolder() {
-                selected = project.id;
-                drawLocation();
-            }
-        );
-
-        const icon = element('span', 'oc-folder-icon');
-        icon.setAttribute('aria-hidden', 'true');
-        row.append(radio, icon, element('span', '', project.name));
-        projects.append(row);
-    }
-
-    pane.append(nav, list);
-    dialog.body.append(toolbar, pane);
-    dialog.footer.append(field('Folder', folder));
-    addSaveActions(
-        dialog,
-        'Select Folder',
-        async function loadSelected() {
-            if (!selected) {
-                throw new Error('Select a project folder.');
-            }
-            await openProject(selected);
-        },
-        'Project could not be opened'
-    );
-    function drawLocation() {
-        locationName.textContent = atProjects ? library.root.name : 'Capture host';
-        projects.hidden = !atProjects;
-        rootFolder.hidden = atProjects;
-        back.disabled = !history.length;
-        up.disabled = !atProjects;
-        folder.value = atProjects ? projects.querySelector(':checked')?.parentElement.textContent ?? '' : '';
-        dialog.footer.querySelector('.oc-primary').disabled = !atProjects || !selected;
-        nav.lastElementChild.setAttribute('aria-current', 'location');
-    }
-
-    drawLocation();
-    await dialog.show(projects.querySelector('input:checked') ?? projects.querySelector('input') ?? rootFolder);
 }

@@ -1,6 +1,7 @@
-export async function request(path, method = 'GET', payload) {
+export async function request(path, method = 'GET', payload, signal) {
     const options = {
         method,
+        signal,
         headers: {Accept: 'application/json'},
         cache: 'no-store'
     };

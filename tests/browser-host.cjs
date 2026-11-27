@@ -85,7 +85,27 @@ async function openMenuCommand(page, menu, command) {
     ).click();
 }
 
+async function stubFolderPicker(page, purpose, selection) {
+    await page.route(
+        '**/api/folders/pick',
+        async function startNativePicker(route) {
+            const ticket = route.request().postDataJSON();
+            assert.equal(ticket.purpose, purpose);
+            await page.route(
+                '**/api/folders/pick/' + ticket.id,
+                async function finishNativePicker(result) {
+                    await result.fulfill({json: {pending: false, path: selection}});
+                },
+                {times: 1}
+            );
+            await route.fulfill({json: {id: ticket.id}});
+        },
+        {times: 1}
+    );
+}
+
 module.exports = {
+    stubFolderPicker,
     startHost,
     openMenuCommand
 };

@@ -1,4 +1,5 @@
 import json
+import shutil
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -100,6 +101,55 @@ class ParentFolderTests(unittest.TestCase):
         unplugged.rename(self.lab)
         self.assertEqual(self.client.post("/api/projects", json=self.draft).status_code, 200)
 
+    def test_open_an_existing_directory_and_reopen_after_a_move(self):
+        source = self.client_for(self.lab)
+        created = source.post("/api/projects", json={"name": "External project"}).get_json()
+        folder = Path(created["projectPath"])
+        identifier = created["project"]["id"]
+        url = "/api/projects/" + identifier
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+        selected = self.client.post("/api/projects/open", json={"path": str(folder)})
+        self.assertEqual(selected.status_code, 200, selected.get_json())
+        self.assertEqual(selected.get_json()["projectPath"], str(folder))
+        self.assertEqual(self.client_for(self.root).get(url).get_json()["projectPath"], str(folder))
+
+        duplicate = self.root / "Independent copy"
+        shutil.copytree(folder, duplicate)
+        self.assertEqual(self.client.post("/api/projects/open", json={"path": str(duplicate)}).status_code, 409)
+        folder.rename(self.lab / "Moved elsewhere")
+        opened = self.client.post("/api/projects/open", json={"path": str(duplicate)})
+        self.assertEqual(opened.status_code, 200, opened.get_json())
+        self.assertEqual(self.client_for(self.root).get(url).get_json()["projectPath"], str(duplicate))
+
+    def test_open_rejects_an_unrecognized_directory_without_registering_it(self):
+        manifest = self.lab / "project.json"
+        for contents in (None, "broken json", '{"name": "unrelated"}', '{"schemaVersion": 1, "id": 5}'):
+            with self.subTest(contents=contents):
+                if contents is not None:
+                    manifest.write_text(contents, encoding="utf-8")
+                response = self.client.post("/api/projects/open", json={"path": str(self.lab)})
+                self.assertEqual(response.status_code, 409)
+                self.assertIn("does not appear to be an OpenCapture project", response.get_json()["error"])
+                self.assertIn(str(self.lab), response.get_json()["error"])
+                self.assertFalse((self.root / ".project-locations.json").exists())
+
+    def test_picker_uses_load_title_and_allows_the_selected_project_folder(self):
+        created = self.client.post("/api/projects", json=self.draft).get_json()
+        folder = Path(created["projectPath"])
+        with patch("opencapture.folder_picker.launch_picker") as launch:
+            launch.return_value.poll.return_value = 0
+            start = self.client.post("/api/folders/pick", json={"purpose": "load", "initial": str(folder)})
+            self.assertEqual(start.status_code, 200, start.get_json())
+            initial, output, title = launch.call_args.args
+            self.assertEqual((initial, title), (folder.parent, "Load Project"))
+            output.write(json.dumps(str(folder)).encode("ascii"))
+            result = self.client.get("/api/folders/pick/" + start.get_json()["id"])
+            self.assertEqual(result.get_json(), {"pending": False, "path": str(folder)})
+            response = self.client.post("/api/projects/open", json={"path": result.get_json()["path"]})
+            self.assertEqual(response.get_json()["project"], created["project"])
+        self.assertEqual(self.client.post("/api/folders/pick", json={"purpose": "unexpected"}).status_code, 422)
+
     def test_picker_select_cancel_error_and_busy(self):
         route = "/api/folders/pick"
         self.assertEqual(self.client.get(route).status_code, 405)
@@ -109,6 +159,7 @@ class ParentFolderTests(unittest.TestCase):
             process.poll.return_value = None
             token = self.client.post(route, json={"initial": str(self.lab / "missing")}).get_json()["id"]
             self.assertEqual(launch.call_args.args[0], self.root)
+            self.assertEqual(launch.call_args.args[2], "Choose Parent Folder")
             url = route + "/" + token
             self.assertEqual(self.client.get(url).get_json(), {"pending": True})
             self.assertEqual(self.client.post(route, json={}).status_code, 409)

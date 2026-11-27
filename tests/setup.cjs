@@ -4,7 +4,7 @@ const {tmpdir} = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const {chromium} = require('playwright');
-const {startHost, openMenuCommand} = require('./browser-host.cjs');
+const {startHost, openMenuCommand, stubFolderPicker} = require('./browser-host.cjs');
 
 test('v2 shared profile editing, host folders, empty discovery and offline assignments', async function setup(t) {
     const temporary = await mkdtemp(path.join(tmpdir(), 'opencapture-setup-'));
@@ -76,11 +76,8 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await openMenuCommand(page, 'Projects', 'Create Project…');
     const editor = page.locator('html-import.oc-project');
     await editor.getByLabel('Project name').fill('Planar test');
+    await stubFolderPicker(page, 'parent', lab);
     await editor.getByRole('button', {name: 'Browse...'}).click();
-    const folders = page.locator('html-import.oc-library');
-    await folders.getByRole('button', {name: 'Up one folder'}).click();
-    await folders.getByRole('button', {name: path.basename(lab), exact: true}).click();
-    await folders.getByRole('button', {name: 'Select Folder'}).click();
     await editor.getByText(path.join(lab, 'Planar test'), {exact: true}).waitFor();
     await editor.getByRole('tab', {name: 'Notes'}).click();
     await editor.getByLabel('Project notes').fill('Setup only');
@@ -173,10 +170,10 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await save(cameras, 'Save Assignments');
     assert.deepEqual(JSON.parse(await readFile(file)).cameras, []);
 
+    await stubFolderPicker(page, 'load', path.dirname(file));
+    const opened = page.waitForResponse('**/api/projects/open');
     await openMenuCommand(page, 'Projects', 'Load Project…');
-    await folders.getByText('Other locations', {exact: true}).waitFor();
-    await folders.getByRole('radio', {name: 'Planar test'}).check();
-    await save(folders, 'Select Folder');
+    assert.equal((await opened).status(), 200);
     await page.getByRole('button', {name: 'project.json', exact: true}).click();
     assert.ok(await editor.getByLabel('Image layout').isDisabled());
     await editor.getByRole('button', {name: 'Cancel'}).click();

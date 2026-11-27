@@ -4,7 +4,7 @@ const {tmpdir} = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const {chromium} = require('playwright');
-const {startHost, openMenuCommand} = require('./browser-host.cjs');
+const {startHost, openMenuCommand, stubFolderPicker} = require('./browser-host.cjs');
 
 const screenshotDir = process.env.OPENCAPTURE_SCREENSHOTS;
 
@@ -233,15 +233,11 @@ async function verifyWorkspace(t) {
     await screenshot(page, 'project-settings');
     await projectEditor.getByRole('button', {name: 'Cancel'}).click();
 
+    await stubFolderPicker(page, 'load', null);
+    const cancelled = page.waitForResponse('**/api/folders/pick/*');
     await openMenuCommand(page, 'Projects', 'Load Project…');
-    const chooser = page.locator('html-import.oc-library');
-    await chooser.getByRole('radio', {name: 'Jet experiment'}).waitFor();
-    await screenshot(page, 'load-project');
-    await chooser.getByRole('button', {name: 'Up one folder'}).click();
-    assert.ok(await chooser.getByRole('button', {name: 'Select Folder'}).isDisabled());
-    await chooser.getByRole('button', {name: 'Back'}).click();
-    assert.ok(await chooser.getByRole('radio', {name: 'Jet experiment'}).isChecked());
-    await chooser.getByRole('button', {name: 'Cancel'}).click();
+    await cancelled;
+    assert.equal(await page.title(), 'Jet experiment · OpenCapture');
     await verifyInterframeControl(page);
     await page.reload();
     await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
@@ -437,12 +433,9 @@ async function verifyWorkspace(t) {
     assert.ok(await imageLayout.isDisabled());
     assert.equal(await imageLayout.inputValue(), 'Per camera');
     await editor.getByRole('button', {name: 'Cancel'}).click();
+    await stubFolderPicker(page, 'load', path.join(projectRoot, 'jet-experiment'));
     await openMenuCommand(page, 'Projects', 'Load Project…');
-    const list = page.locator('html-import.oc-library');
-    await list.getByText('Jet experiment', {exact: true}).waitFor();
-    await list.getByText('Jet experiment', {exact: true}).click();
-    await list.getByRole('button', {name: 'Select Folder'}).click();
-    await list.waitFor({state: 'detached'});
+    await page.waitForURL('**/?project=jet-experiment');
     assert.equal(new URL(page.url()).searchParams.get('project'), 'jet-experiment');
 
     for (const [item, profile, filename] of [
