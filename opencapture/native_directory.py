@@ -22,7 +22,7 @@ def windows_directory(initial, title):
 
     ole = ct.WinDLL("ole32")
     shell = ct.WinDLL("shell32")
-    user = ct.WinDLL("user32")
+    user = ct.WinDLL("user32", use_last_error=True)
     user.OpenInputDesktop.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
     user.OpenInputDesktop.restype = wintypes.HANDLE
     user.CloseDesktop.argtypes = (wintypes.HANDLE,)
@@ -30,6 +30,28 @@ def windows_directory(initial, title):
     if not desktop:
         raise OSError("An interactive Windows desktop is unavailable.")
     user.CloseDesktop(desktop)
+    user.GetForegroundWindow.argtypes = ()
+    user.GetForegroundWindow.restype = wintypes.HWND
+    user.GetWindowRect.argtypes = (wintypes.HWND, ct.POINTER(wintypes.RECT))
+    user.CreateWindowExW.argtypes = (
+        wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+        ct.c_int, ct.c_int, ct.c_int, ct.c_int, wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, pointer,
+    )
+    user.CreateWindowExW.restype = wintypes.HWND
+    user.DestroyWindow.argtypes = (wintypes.HWND,)
+
+    foreground = user.GetForegroundWindow()
+    bounds = wintypes.RECT()
+    if foreground:
+        user.GetWindowRect(foreground, ct.byref(bounds))
+
+    def create_owner(parent, style):
+        return user.CreateWindowExW(
+            style, "STATIC", None, 0x80000000,  # WS_POPUP, hidden
+            bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top,
+            parent, None, None, None,
+        )
+
     ole.CoInitializeEx.argtypes = (pointer, wintypes.DWORD)
     ole.CoCreateInstance.argtypes = (ct.POINTER(guid), pointer, wintypes.DWORD, ct.POINTER(guid), pointer_out)
     ole.CoTaskMemFree.argtypes = (pointer,)
@@ -54,6 +76,15 @@ def windows_directory(initial, title):
     dialog_iid = guid_bytes("42f85136-db7e-439c-85f1-e4075d135fc8")  # IFileDialog
     item_iid = guid_bytes("43826d1e-e718-42ee-bc55-a1e261c37bfe")  # IShellItem
     with ExitStack() as resources:
+        # A local owner keeps the dialog above the active window without leaving that window
+        # disabled if Flask has to terminate the picker process.
+        owner = create_owner(foreground, 0x80) if foreground else None  # WS_EX_TOOLWINDOW
+        if not owner:
+            owner = create_owner(None, 0x88)  # WS_EX_TOOLWINDOW | WS_EX_TOPMOST
+        if not owner:
+            raise ct.WinError(ct.get_last_error())
+        resources.callback(user.DestroyWindow, owner)
+
         check(ole.CoInitializeEx(None, 2))  # COINIT_APARTMENTTHREADED
         resources.callback(ole.CoUninitialize)
         dialog = pointer()
@@ -68,7 +99,7 @@ def windows_directory(initial, title):
         resources.callback(release, folder)
         check(method(dialog, 12, pointer)(dialog, folder))  # SetFolder
         check(method(dialog, 17, wintypes.LPCWSTR)(dialog, title))  # SetTitle
-        result = method(dialog, 3, wintypes.HWND)(dialog, None)  # IModalWindow::Show
+        result = method(dialog, 3, wintypes.HWND)(dialog, owner)  # IModalWindow::Show
         if result & 0xffffffff == 0x800704c7:  # HRESULT_FROM_WIN32(ERROR_CANCELLED)
             return None
         check(result)
