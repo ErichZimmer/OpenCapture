@@ -1,6 +1,33 @@
 import {assignedChannels, cameraSlots, channelDraft, includeProfileChannels, splitDevices} from '../entities/assignment.js';
 import {button, element, field, region, select} from './controls.js';
-import {addSaveActions, createDialog} from './dialog.js';
+import {addSaveActions, createDialog, holdDialog, showError} from './dialog.js';
+
+function discoveryToolbar(dialog, snapshot, refresh, redraw) {
+    const toolbar = element('div', 'oc-inventory-toolbar');
+    const count = element('p', 'oc-inventory-count');
+    const issues = element('p', 'oc-context-note');
+    function show(snapshot) {
+        const total = redraw(snapshot);
+        count.textContent = total + (total === 1 ? ' device detected' : ' devices detected');
+        issues.textContent = snapshot.inventoryIssues.join(' ');
+        issues.hidden = !issues.textContent;
+    }
+    const reload = button('Refresh', async function refreshDevices() {
+        const release = holdDialog(dialog);
+        try {
+            show(await refresh());
+        } catch (error) {
+            await showError('Device discovery failed', error);
+        } finally {
+            release();
+            reload.focus();
+        }
+    });
+    toolbar.append(count, reload);
+    dialog.body.prepend(toolbar);
+    toolbar.after(issues);
+    show(snapshot);
+}
 
 function deviceRow(device, group, selectedId, name, detail, onChange) {
     const row = element('label', 'oc-device-row');
@@ -31,7 +58,7 @@ function addDeviceSelection(parent, draft, catalog, showProfile) {
     const registeredPanel = region('Registered Devices');
     const availableList = element('div', 'oc-device-list');
     const registeredList = element('div', 'oc-device-list');
-    const registrationProfile = draft.deviceId === null ? draft.profileId : catalog.profiles[0].id;
+    const registrationProfile = draft.profileId ?? catalog.profiles[0]?.id;
     const newProfile = select(catalog.profiles, registrationProfile, 'Registration profile');
     const activeProfile = select(catalog.profiles, draft.profileId, 'Assigned device profile');
     const unassigned = new Option('Unassigned', '');
@@ -64,7 +91,9 @@ function addDeviceSelection(parent, draft, catalog, showProfile) {
 
     function drawDevices(preferredAvailableId) {
         const groups = splitDevices(catalog.devices, draft.registrations);
-        availableId = preferredAvailableId ?? groups.available[0]?.id ?? null;
+        availableId = groups.available.some(function matches(device) {
+            return device.id === preferredAvailableId;
+        }) ? preferredAvailableId : groups.available[0]?.id ?? null;
         availableList.replaceChildren();
         for (const device of groups.available) {
             const row = deviceRow(
@@ -81,12 +110,12 @@ function addDeviceSelection(parent, draft, catalog, showProfile) {
         }
 
         if (!groups.available.length) {
-            const empty = catalog.devices.length ? 'All sample devices are registered.' : 'No devices detected.';
+            const empty = catalog.devices.length ? 'All detected devices are registered.' : 'No devices detected.';
             availableList.append(element('p', 'oc-empty', empty));
         }
 
-        register.disabled = !availableId;
-        newProfile.disabled = !availableId;
+        register.disabled = !availableId || !newProfile.value;
+        newProfile.disabled = !availableId || !catalog.profiles.length;
 
         registeredList.replaceChildren();
         for (const device of groups.registered) {
@@ -95,7 +124,7 @@ function addDeviceSelection(parent, draft, catalog, showProfile) {
                 'selected-device',
                 draft.deviceId,
                 device.name,
-                device.port,
+                device.connected ? device.port : device.port + ' · Offline',
                 function selectRegistered() {
                     const registration = registeredProfile(draft, device.id);
                     chooseDevice(device.id, registration.profileId);
@@ -120,7 +149,7 @@ function addDeviceSelection(parent, draft, catalog, showProfile) {
 
     const register = button(
         'Register',
-        function registerSample() {
+        function registerDevice() {
             draft.registrations.push(
                 {
                     deviceId: availableId,
@@ -148,6 +177,17 @@ function addDeviceSelection(parent, draft, catalog, showProfile) {
     parent.append(columns);
     drawDevices();
     chooseDevice(draft.deviceId, draft.profileId);
+    return function refreshSelection(devices) {
+        const missing = catalog.devices.filter(function keepDraft(device) {
+            return registeredProfile(draft, device.id) && !devices.some(function found(entry) {
+                return entry.id === device.id;
+            });
+        });
+        catalog.devices = [...devices, ...missing.map(function offline(device) {
+            return {...device, connected: false};
+        })];
+        drawDevices(availableId);
+    };
 }
 
 function outputRows(section) {
@@ -202,9 +242,9 @@ function addInputs(grid, type, values, count, functions) {
     }
 }
 
-export async function showSynchronizer(snapshot, save, trigger) {
+export async function showSynchronizer(snapshot, save, trigger, refresh) {
     const dialog = await createDialog('Assign Synchronizer', 'sync', trigger);
-    const catalog = snapshot.opensync;
+    const catalog = {...snapshot.opensync};
     const savedAssignment = snapshot.project.synchronizer;
     const draft = structuredClone(savedAssignment);
     const profiles = new Map();
@@ -212,7 +252,8 @@ export async function showSynchronizer(snapshot, save, trigger) {
         profiles.set(profile.id, profile);
     }
 
-    let profile = profiles.get(draft.profileId);
+    const emptyProfile = {outputChannels: 0, triggerChannels: 0, gateChannels: 0};
+    let profile = profiles.get(draft.profileId) ?? emptyProfile;
     const channels = channelDraft(draft, profile);
     const outputs = region('Output assignments');
     const rows = outputRows(outputs);
@@ -223,7 +264,7 @@ export async function showSynchronizer(snapshot, save, trigger) {
     function showProfile(profileId) {
         // An unassigned project uses its saved channel plan even after inspecting another device.
         draft.profileId = draft.deviceId === null ? savedAssignment.profileId : profileId;
-        profile = profiles.get(draft.profileId);
+        profile = profiles.get(draft.profileId) ?? emptyProfile;
         includeProfileChannels(channels, profile, catalog);
         showOutputs(rows, channels.outputs, profile.outputChannels, catalog.outputFunctions);
 
@@ -235,12 +276,19 @@ export async function showSynchronizer(snapshot, save, trigger) {
         }
     }
 
-    dialog.host.querySelector('.oc-dialog-title').append(element('small', 'oc-sample-tag', 'Sample inventory'));
-    addDeviceSelection(dialog.body, draft, catalog, showProfile);
+    const refreshSelection = addDeviceSelection(dialog.body, draft, catalog, showProfile);
+    discoveryToolbar(dialog, snapshot, refresh, function displayInventory(latest) {
+        refreshSelection(latest.opensync.devices);
+        return latest.opensync.devices.filter(function connected(device) {
+            return device.connected;
+        }).length;
+    });
     const initialChannels = assignedChannels(channels, profile);
 
     const laserPanel = element('div', 'oc-laser-row');
     const laser = select(catalog.laserProfiles, draft.laserProfileId, 'Laser profile');
+    laser.prepend(new Option('Unassigned', ''));
+    laser.value = draft.laserProfileId ?? '';
     laserPanel.append(field('Laser profile', laser), element('small', '', 'TTL widths applied from profile'));
     dialog.body.append(laserPanel, outputs, inputs);
 
@@ -258,7 +306,7 @@ export async function showSynchronizer(snapshot, save, trigger) {
                 || (devicesChanged && draft.deviceId === savedAssignment.deviceId);
             const routing = assignedChannels(channels, profile);
             const sameRouting = draft.profileId === savedAssignment.profileId
-                && laser.value === savedAssignment.laserProfileId
+                && (laser.value || null) === savedAssignment.laserProfileId
                 && JSON.stringify(routing) === JSON.stringify(initialChannels);
             if (membershipOnly && sameRouting) {
                 await save(
@@ -276,7 +324,7 @@ export async function showSynchronizer(snapshot, save, trigger) {
                 {
                     ...draft,
                     ...routing,
-                    laserProfileId: laser.value
+                    laserProfileId: laser.value || null
                 }
             );
         },
@@ -287,17 +335,9 @@ export async function showSynchronizer(snapshot, save, trigger) {
     await dialog.show(firstDevice ?? dialog.footer.querySelector('button'));
 }
 
-export async function showCameras(snapshot, save, trigger) {
+export async function showCameras(snapshot, save, trigger, refresh) {
     const dialog = await createDialog('Assign Cameras', 'cameras', trigger);
     const catalog = snapshot.opensync;
-    dialog.host.querySelector('.oc-dialog-title').append(element('small', 'oc-sample-tag', 'Sample inventory'));
-    const inventory = element('div', 'oc-inventory-toolbar');
-    const title = element('p', 'oc-inventory-count', `${catalog.cameraDevices.length} devices detected`);
-    const refresh = element('button', 'oc-button', 'Refresh');
-    refresh.type = 'button';
-    refresh.disabled = true;
-    refresh.title = 'Hardware discovery is unavailable for this sample inventory';
-    inventory.append(title, refresh);
     const scroller = element('div', 'oc-camera-scroll');
     const table = element('table', 'oc-cameras-table');
     const heading = table.createTHead().insertRow();
@@ -309,47 +349,61 @@ export async function showCameras(snapshot, save, trigger) {
 
     const rows = table.createTBody();
     const slots = cameraSlots();
-    const controls = [];
-    for (const device of catalog.cameraDevices) {
-        const assignment = snapshot.project.cameras.find(
-            function forDevice(camera) {
-                return camera.deviceId === device.id;
-            }
-        );
-        const row = rows.insertRow();
-        row.insertCell().append(element('strong', '', device.connection), element('small', '', device.port));
-        row.insertCell().append(element('span', '', device.name), element('small', '', device.serial));
-
-        const profileId = assignment?.profileId ?? device.defaultProfileId;
-        const profile = select(catalog.cameraProfiles, profileId, `Camera profile for ${device.serial}`);
-        const slot = select(slots, assignment?.slot ?? '', `Project slot for ${device.serial}`);
-        row.insertCell().append(profile);
-        row.insertCell().append(slot);
-        controls.push(
-            {
-                deviceId: device.id,
-                profile,
-                slot
-            }
-        );
+    const drafts = new Map();
+    for (const assignment of snapshot.project.cameras) {
+        drafts.set(assignment.deviceId, {...assignment});
     }
-
+    let previous = [];
+    dialog.body.append(scroller);
     scroller.append(table);
-    dialog.body.append(inventory, scroller);
+    discoveryToolbar(dialog, snapshot, refresh, function drawCameras(latest) {
+        const found = latest.opensync.cameraDevices;
+        const devices = new Map(found.map(function byId(device) {
+            return [device.id, device];
+        }));
+        for (const device of previous) {
+            if (!devices.has(device.id) && drafts.get(device.id)?.slot) {
+                devices.set(device.id, {...device, connected: false});
+            }
+        }
+        previous = Array.from(devices.values());
+        rows.replaceChildren();
+        for (const device of previous) {
+            const draft = drafts.get(device.id) ?? {
+                deviceId: device.id,
+                slot: '',
+                profileId: device.defaultProfileId ?? ''
+            };
+            drafts.set(device.id, draft);
+            const row = rows.insertRow();
+            const location = device.connected ? device.port : device.port + ' · Offline';
+            row.insertCell().append(element('strong', '', device.connection), element('small', '', location));
+            row.insertCell().append(element('span', '', device.name), element('small', '', device.serial));
+            const profile = select(catalog.cameraProfiles, draft.profileId, 'Camera profile for ' + device.serial);
+            profile.prepend(new Option('Choose a profile…', ''));
+            profile.value = draft.profileId;
+            const slot = select(slots, draft.slot, 'Project slot for ' + device.serial);
+            profile.addEventListener('change', function selectProfile() {
+                draft.profileId = profile.value;
+            });
+            slot.addEventListener('change', function chooseSlot() {
+                draft.slot = slot.value;
+            });
+            row.insertCell().append(profile);
+            row.insertCell().append(slot);
+        }
+        return found.filter(function connected(device) {
+            return device.connected;
+        }).length;
+    });
     addSaveActions(
         dialog,
         'Save Assignments',
         async function saveAssignments() {
             const cameras = [];
-            for (const {deviceId, profile, slot} of controls) {
-                if (slot.value) {
-                    cameras.push(
-                        {
-                            deviceId,
-                            profileId: profile.value,
-                            slot: slot.value
-                        }
-                    );
+            for (const draft of drafts.values()) {
+                if (draft.slot) {
+                    cameras.push({...draft});
                 }
             }
 

@@ -1,4 +1,5 @@
 import {button, element, field, icon, input, select} from './controls.js';
+import {chooseHostLocation, hostPath} from './folders.js';
 import {addSaveActions, createDialog, holdDialog, showError} from './dialog.js';
 
 function choices(values) {
@@ -124,7 +125,7 @@ export async function showProjectEditor(project, root, commit, trigger, openNote
     let parentRoot = root;
     if (creating) {
         const folder = element('div', 'oc-folder-field');
-        const path = input(root.name);
+        const path = input(root.path ?? root.name);
         path.readOnly = true;
         const browse = button(
             'Browse...',
@@ -135,10 +136,13 @@ export async function showProjectEditor(project, root, commit, trigger, openNote
 
                 const release = holdDialog(dialog);
                 try {
-                    const selected = await chooseRoot(root, dialog);
+                    const selected = root.path
+                        ? await chooseHostLocation(root, dialog, {initial: parentRoot.relative ?? ''})
+                        : await chooseRoot(root, dialog);
                     if (selected) {
                         parentRoot = selected;
                         path.value = selected.name;
+                        updatePath();
                     }
                 } catch (error) {
                     if (dialog.host.opened) {
@@ -159,6 +163,17 @@ export async function showProjectEditor(project, root, commit, trigger, openNote
     const pathRow = element('p', 'oc-path-row');
     const pathValue = creating ? `${root.name} / assigned on creation` : `${root.name} / ${project.id}`;
     pathRow.append(element('strong', '', 'Project path'), element('span', '', pathValue));
+    function updatePath() {
+        if (!root.path) {
+            return;
+        }
+        const base = parentRoot.relative ? parentRoot.relative + '/' : '';
+        pathRow.lastElementChild.textContent = creating
+            ? hostPath(root.path, base + name.value.trim())
+            : root.projectPath;
+    }
+    name.addEventListener('input', updatePath);
+    updatePath();
     properties.append(pathRow);
 
     const type = select(choices(['Planar', 'Stereo']), project?.projectType ?? 'Planar', 'Project type');
@@ -208,6 +223,9 @@ export async function showProjectEditor(project, root, commit, trigger, openNote
             if (creating) {
                 values.imageLayout = layout.value;
                 values.rootId = parentRoot.id;
+                if (parentRoot.relative) {
+                    values.parent = parentRoot.relative;
+                }
             }
 
             await commit(values);
@@ -218,6 +236,14 @@ export async function showProjectEditor(project, root, commit, trigger, openNote
 }
 
 export async function showProjectList(library, currentId, openProject, trigger) {
+    if (library.root.path) {
+        const current = library.projects.find(function selected(project) {
+            return project.id === currentId;
+        });
+        const initial = current?.folder.split('/').slice(0, -1).join('/') ?? '';
+        await chooseHostLocation(library.root, null, {projects: library.projects, current: currentId, initial, openProject, trigger});
+        return;
+    }
     const dialog = await createDialog('Load Project', 'library', trigger);
     dialog.host.querySelector('.oc-dialog-title').prepend(icon('folder'));
     const toolbar = element('div', 'oc-library-toolbar');

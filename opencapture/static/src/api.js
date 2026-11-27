@@ -40,12 +40,13 @@ export function createProject(properties) {
     return request('/api/projects', 'POST', properties);
 }
 
-export function saveProjectSection(project, section, value) {
+export function saveProjectSection(project, section, value, profileRevision) {
     return request(
         `/api/projects/${encodeURIComponent(project.id)}/${section}`,
         'PUT',
         {
             revision: project.revision,
+            profileRevision,
             [section]: value
         }
     );

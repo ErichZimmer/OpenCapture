@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "opencapture"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local OpenCapture project workspace"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -12,10 +12,12 @@ dependencies = [
     "Flask>=3.1,<4",
     "filelock>=3.30,<4",
     "Pillow>=10",
+    "pyserial>=3.5,<4",
+    "genicam>=1.4,<2",
 ]
 
 [project.optional-dependencies]
-hardware = ["pypylon>=4", "pyserial>=3.5", "numpy>=1.26"]
+hardware = ["pypylon>=4", "numpy>=1.26"]
 
 [project.scripts]
 opencapture = "opencapture.__main__:main"

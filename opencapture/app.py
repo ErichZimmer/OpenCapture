@@ -1,13 +1,17 @@
 """Same-origin HTTP interface for the local project workspace."""
 
 import os
+import tempfile
 from pathlib import Path
 
 from filelock import Timeout
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, jsonify, render_template, request, send_file
 from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 
 from .store import MAX_RECORD_BYTES, ProjectStore
+from .profile_library import ProfileLibrary
+from .discovery import DeviceInventory, basler_producers
+from .project_folders import child_folders
 from .calibration import CalibrationService
 from .calibration_api import calibration_routes
 from .capture_rig import FixtureRig
@@ -41,14 +45,20 @@ def workspace_response(workspace):
     return jsonify({**workspace, "project": display_project})
 
 
-def create_app(project_root=None, *, capture_rig=FixtureRig, capture_lock=None):
+def create_app(project_root=None, *, profile_root=None, demo=False, inventory=None, capture_rig=FixtureRig, capture_lock=None):
     app = Flask(__name__)
     app.config.update(
         MAX_CONTENT_LENGTH=MAX_RECORD_BYTES,
         TRUSTED_HOSTS=["localhost", "127.0.0.1", "[::1]"],
     )
     root = project_root or os.environ.get("OPENCAPTURE_PROJECT_ROOT") or Path.cwd() / ".opencapture" / "projects"
-    projects = ProjectStore(root)
+    profile_root = profile_root or os.environ.get("OPENCAPTURE_PROFILE_ROOT")
+    if not profile_root:
+        profile_root = Path(root) / ".profiles" if demo else Path.home() / ".opencapture" / "profiles"
+    profiles = ProfileLibrary(profile_root)
+    capture_lock = capture_lock or os.environ.get("OPENCAPTURE_HOST_LOCK") or Path(tempfile.gettempdir()) / "opencapture-acquisition.lock"
+    inventory = inventory or DeviceInventory(capture_lock)
+    projects = ProjectStore(root, profiles, inventory, demo=demo)
     calibration = CalibrationService(projects, capture_rig, capture_lock)
     app.register_blueprint(calibration_routes(calibration, project_payload))
 
@@ -60,9 +70,43 @@ def create_app(project_root=None, *, capture_rig=FixtureRig, capture_lock=None):
     def list_projects():
         return jsonify(projects.list_projects())
 
+    @app.get("/api/folders")
+    def folders():
+        return jsonify(child_folders(projects.root, request.args.get("path", "")))
+
+    @app.get("/api/profiles")
+    def list_profiles():
+        return jsonify(profiles.read())
+
+    @app.route("/api/profiles/<category>/<identifier>", methods=["PUT", "DELETE"])
+    def change_profile(category, identifier):
+        return jsonify(profiles.change(category, identifier, project_payload(), request.method == "DELETE"))
+
+    @app.get("/api/adapters")
+    def adapters():
+        result = inventory.snapshot(refresh=request.args.get("refresh") == "1")
+        return jsonify(**result, producers=[str(path) for path in basler_producers()])
+
+    @app.get("/api/projects/<identifier>/devices")
+    def project_devices(identifier):
+        if not demo:
+            inventory.snapshot(refresh=True)
+        return workspace_response(projects.load(identifier))
+
     @app.get("/api/projects/<identifier>")
     def load_project(identifier):
         return workspace_response(projects.load(identifier))
+
+    @app.get("/api/projects/<identifier>/files")
+    def list_files(identifier):
+        return jsonify(entries=projects.files(identifier, request.args.get("path", "")))
+
+    @app.get("/api/projects/<identifier>/file")
+    def download_file(identifier):
+        path = projects.data_path(identifier, request.args.get("path", ""))
+        if not path.is_file() or path.suffix.lower() not in (".tif", ".tiff"):
+            raise ProjectError("Unknown project image.", 404)
+        return send_file(path, as_attachment=True)
 
     @app.post("/api/projects")
     def create_project():

@@ -453,9 +453,10 @@ async function verifyWorkspace(t) {
         const profiles = page.locator('html-import.oc-profiles');
         assert.equal(await profiles.getByLabel('Profile name').inputValue(), profile);
         await screenshot(page, filename);
-        for (const action of ['New Profile', 'Delete Profile...', 'Save Changes']) {
-            assert.ok(await profiles.getByRole('button', {name: action}).isDisabled());
+        for (const action of ['New Profile', 'Delete Profile...']) {
+            assert.ok(await profiles.getByRole('button', {name: action}).isEnabled());
         }
+        assert.ok(await profiles.getByRole('button', {name: 'Save Changes'}).isDisabled());
         await profiles.getByRole(
             'button',
             {

@@ -7,6 +7,22 @@ import time
 from .validation import ProjectError
 
 
+def exchange_scpi(port, command):
+    port.write((command + ";:SYST:ERR?\r\n").encode("ascii"))
+    raw = port.readline().decode("ascii").strip()
+    reply, sep, error = raw.rpartition(";")
+    if not sep:
+        if command.endswith("?"):
+            reply = raw
+            error = port.readline().decode("ascii").strip()
+        else:
+            error = raw
+    fields = next(csv.reader([error]), [])
+    if not fields or fields[0].strip() not in ("0", "+0"):
+        raise RuntimeError(f"OpenSync rejected {command} or did not acknowledge it: {error or 'timeout'}")
+    return reply.strip()
+
+
 class OpenSyncAdapter:
     def __init__(self, wiring, catalog, serial_factory):
         self.wiring = wiring
@@ -18,20 +34,7 @@ class OpenSyncAdapter:
         self.owns_sequence = False
 
     def command(self, command):
-        self.port.write((command + ";:SYST:ERR?\r\n").encode("ascii"))
-        raw = self.port.readline().decode("ascii").strip()
-        # libscpi separates a query reply and its error queue reply with a semicolon.
-        reply, sep, error = raw.rpartition(";")
-        if not sep:
-            if command.endswith("?"):
-                reply = raw
-                error = self.port.readline().decode("ascii").strip()
-            else:
-                error = raw
-        fields = next(csv.reader([error]), [])
-        if not fields or fields[0].strip() not in ("0", "+0"):
-            raise RuntimeError(f"OpenSync rejected {command} or did not acknowledge it: {error or 'timeout'}")
-        return reply.strip()
+        return exchange_scpi(self.port, command)
 
     def open(self, assignment):
         device = self.devices.get(assignment["deviceId"])

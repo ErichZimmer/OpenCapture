@@ -1,0 +1,133 @@
+"""Identify setup devices on the capture host without opening cameras or starting a sequence."""
+
+import csv
+import os
+import struct
+import threading
+from contextlib import ExitStack
+from pathlib import Path
+
+from filelock import FileLock, Timeout
+
+from .opensync_adapter import exchange_scpi
+from .validation import ProjectError
+
+
+def scan_opensync():
+    from serial import Serial
+    from serial.tools.list_ports import comports
+
+    devices = {}
+    issues = []
+    for info in comports():
+        # This is the same Raspberry Pi CDC filter used by the upstream Web Serial PWA.
+        if (info.vid, info.pid) != (0x2E8A, 0x000A):
+            continue
+        try:
+            with Serial(info.device, baudrate=19200, timeout=.75, write_timeout=.75) as port:
+                identity = next(csv.reader([exchange_scpi(port, "*IDN?")]), [])
+            if len(identity) != 4 or [field.strip().lower() for field in identity[:2]] != ["openpiv", "opensync"]:
+                continue
+            serial = identity[2].strip() or info.serial_number
+            if not serial:
+                raise ValueError("No stable serial number was reported.")
+            device_id = "opensync:" + serial
+            devices[device_id] = {"id": device_id, "name": "OpenSync", "serial": serial, "port": info.device,
+                                  "firmware": identity[3].strip(), "connected": True}
+        except (OSError, ValueError, RuntimeError, csv.Error) as error:
+            issues.append(f"{info.device}: {error}")
+    return list(devices.values()), issues
+
+
+def basler_producers():
+    explicit = os.environ.get("OPENCAPTURE_GENTL_CTI")
+    if explicit:
+        return list(dict.fromkeys(Path(item).expanduser() for item in explicit.split(os.pathsep) if item))
+
+    bits = struct.calcsize("P") * 8
+    locations = [Path(item) for item in os.environ.get(f"GENICAM_GENTL{bits}_PATH", "").split(os.pathsep) if item]
+    if os.name == "nt":
+        runtime = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Basler" / "pylon" / "Runtime"
+        locations.append(runtime / ("x64" if bits == 64 else "Win32"))
+    else:
+        locations.extend([Path("/opt/pylon/lib/gentlproducer/gtl"), Path("/opt/pylon/lib")])
+    files = []
+    for directory in locations:
+        for name in ("ProducerU3V.cti", "ProducerGEV.cti"):
+            path = directory / name
+            if path.is_file() and path not in files:
+                files.append(path)
+    return files
+
+
+def scan_genicam():
+    from genicam.gentl import GenTLProducer
+
+    devices = {}
+    issues = []
+    producers = basler_producers()
+    if not producers:
+        issues.append("Basler GenTL producers were not found. Install the pylon runtime or set OPENCAPTURE_GENTL_CTI.")
+    for path in producers:
+        try:
+            with ExitStack() as stack:
+                if os.name == "nt":
+                    stack.enter_context(os.add_dll_directory(str(path.resolve().parent)))
+                producer = GenTLProducer.create_producer()
+                producer.open(str(path.resolve(strict=True)))
+                stack.callback(producer.close)
+                system = producer.create_system()
+                system.open()
+                stack.callback(system.close)
+                system.update_interface_info_list(500)
+                for info in system.interface_info_list:
+                    interface = info.create_interface()
+                    interface.open()
+                    try:
+                        interface.update_device_info_list(500)
+                        for device in interface.device_info_list:
+                            serial = device.serial_number.strip()
+                            if not serial:
+                                issues.append(f"{device.display_name} did not report a stable serial number.")
+                                continue
+                            vendor, model = device.vendor.strip(), device.model.strip()
+                            device_id = f"gentl:{vendor}:{serial}"
+                            devices[device_id] = {"id": device_id, "name": f"{vendor} {model}".strip(), "model": model,
+                                                  "serial": serial, "port": info.display_name, "connected": True,
+                                                  "connection": {"U3V": "USB3", "GEV": "GigE"}.get(device.tl_type, device.tl_type)}
+                    finally:
+                        interface.close()
+        except Exception as error:
+            issues.append(f"{path.name}: {error}")
+    return list(devices.values()), issues
+
+
+class DeviceInventory:
+    def __init__(self, lock_path):
+        self.lock = threading.Lock()
+        self.host = FileLock(lock_path, timeout=0, preserve_lock_file=os.name == "nt")
+        self.latest = None
+
+    def snapshot(self, refresh=False):
+        with self.lock:
+            if self.latest is not None and not refresh:
+                return self.latest
+            result = {"devices": [], "cameraDevices": [], "issues": []}
+            try:
+                with self.host:
+                    for key, label, scan in (("devices", "OpenSync", scan_opensync),
+                                             ("cameraDevices", "GenICam", scan_genicam)):
+                        try:
+                            records, issues = scan()
+                            result[key] = records
+                            result["issues"].extend(f"{label}: {issue}" for issue in issues)
+                        except Exception as error:
+                            result["issues"].append(f"{label}: {error}")
+            except Timeout:
+                # Preserve the last completed scan when another utility owns the host.
+                if refresh:
+                    raise ProjectError("The capture host is busy. Stop the camera utility before refreshing devices.", 409)
+                result["issues"].append("The capture host is busy. Refresh devices when it is available.")
+                return result
+            self.latest = result
+            return result

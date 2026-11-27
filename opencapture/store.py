@@ -12,6 +12,8 @@ from pathlib import Path
 
 from filelock import FileLock
 
+from .project_folders import choose_parent, folder_part, project_directories, safe_child
+from .setup_catalog import device_ids, remember_assignment, with_saved_records, workspace_catalog
 from .validation import (
     SETTINGS, ProjectError, catalog_index, object_fields, settings_changes,
     validate_cameras, validate_synchronizer,
@@ -102,12 +104,17 @@ def write_record(path, value):
 
 
 class ProjectStore:
-    def __init__(self, root):
+    def __init__(self, root, library, inventory=None, *, demo=False):
         self.root = Path(root).expanduser().resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self.lock = project_lock(self.root)
+        self.library = library
+        self.inventory = inventory
+        self.demo = demo
 
         with self.lock:
+            if not demo:
+                return
             for identifier, name in ((DEFAULT_PROJECT, "Jet experiment"), ("wake-experiment", "Wake experiment")):
                 folder = self.root / identifier
                 if not folder.exists() and not folder.is_symlink():
@@ -117,11 +124,37 @@ class ProjectStore:
         if not valid_folder_id(identifier):
             raise ProjectError("Unknown project.", 404)
         folder = contained_path(self.root, identifier)
+        if not self.demo:
+            matches = [entry for entry, record in self._locations() if record.get("id") == identifier]
+            if len(matches) > 1:
+                raise ProjectError("Two project folders have the same project ID.", 409)
+            if matches:
+                return matches[0]
+            raise ProjectError("Unknown project.", 404)
         if not folder.is_dir():
             raise ProjectError("Unknown project.", 404)
         return folder
 
+    def _locations(self):
+        for folder in project_directories(self.root):
+            try:
+                record = read_record(contained_path(folder, "project.json"))
+                if isinstance(record, dict) and isinstance(record.get("id"), str) and valid_folder_id(record["id"]):
+                    yield folder, record
+            except (OSError, ProjectError):
+                continue
+
     def list_projects(self):
+        if not self.demo:
+            with self.lock:
+                locations = list(self._locations())
+                projects = [{"id": data["id"], "name": data.get("name", folder.name),
+                             "folder": folder.relative_to(self.root).as_posix()} for folder, data in locations]
+                live_ids = {data["id"] for _, data in locations if data.get("setupVersion") == 2}
+            projects.sort(key=lambda entry: str(entry["name"]).casefold())
+            initial = next((entry["id"] for entry in projects if entry["id"] in live_ids), None)
+            return {"projects": projects, "defaultId": initial,
+                    "root": {**ROOT, "path": str(self.root)}, "demo": False}
         projects = []
         for folder in self.root.iterdir():
             if not valid_folder_id(folder.name):
@@ -149,13 +182,12 @@ class ProjectStore:
             projects.append({"id": folder.name, "name": name if isinstance(name, str) else folder.name})
 
         return {"projects": sorted(projects, key=lambda item: item["name"].casefold()),
-                "defaultId": DEFAULT_PROJECT, "root": ROOT}
+                "defaultId": DEFAULT_PROJECT, "root": ROOT, "demo": True}
 
     def _records(self, identifier):
         folder = self._folder(identifier)
         project = read_record(contained_path(folder, "project.json"))
         definitions = read_record(contained_path(folder, "opensync.json"))
-        ids = catalog_index(definitions)
         if (
             not isinstance(project, dict) or type(project.get("schemaVersion")) is not int
             or project["schemaVersion"] != 1
@@ -165,18 +197,50 @@ class ProjectStore:
             raise ProjectError("Unsupported or inconsistent project.json.", 409)
 
         try:
+            stored = with_saved_records(definitions, project)
+            ids = catalog_index(stored)
             settings_changes({key: project[key] for key in SETTINGS})
             validate_synchronizer(project["synchronizer"], ids, allow_legacy_inputs=True)
             validate_cameras(project["cameras"], ids)
-        except (ProjectError, KeyError) as exc:
+        except (ProjectError, KeyError, TypeError, AttributeError) as exc:
             raise ProjectError(f"Invalid project.json: {exc}", 409) from exc
 
-        return {"project": project, "opensync": definitions}, ids
+        library = self.library.read()
+        inventory = self.inventory.snapshot() if not self.demo else {"issues": []}
+        catalog = workspace_catalog(stored, project, library, inventory, self.demo)
+        return {"project": project, "opensync": catalog, "profileRevision": library["revision"],
+                "projectPath": str(folder), "demo": self.demo, "inventoryIssues": inventory["issues"]}, catalog_index(catalog)
 
     def load(self, identifier):
         with self.lock:
             workspace, _ = self._records(identifier)
         return workspace
+
+    def data_path(self, identifier, relative):
+        parts = relative.split("/")
+        if parts[0] not in ("images", "calibration"):
+            raise ProjectError("Choose the project's images or calibration folder.")
+        with self.lock:
+            path = self._folder(identifier)
+            for part in parts:
+                path = safe_child(path, part)
+            return path
+
+    def files(self, identifier, relative):
+        folder = self.data_path(identifier, relative)
+        if not folder.exists() and relative in ("images", "calibration"):
+            return []
+        if not folder.is_dir():
+            raise ProjectError("Unknown project folder.", 404)
+        entries = []
+        for child in folder.iterdir():
+            try:
+                path = safe_child(folder, child.name)
+            except ProjectError:
+                continue
+            if path.is_dir() or (path.is_file() and path.suffix.lower() in (".tiff", ".tif")):
+                entries.append({"name": child.name, "directory": path.is_dir()})
+        return sorted(entries, key=lambda entry: (not entry["directory"], entry["name"].casefold()))
 
     def calibration_folder(self, identifier):
         with self.lock:
@@ -184,22 +248,34 @@ class ProjectStore:
             folder.mkdir(exist_ok=True)
             return folder
 
-    def _create(self, identifier, settings, sample_frames=False):
+    def _create(self, identifier, settings, sample_frames=False, destination=None):
         project = read_record(SAMPLES / "project.json")
         definitions = read_record(SAMPLES / "opensync.json")
         project.update(settings)
         project.update(id=identifier, revision=1, sampleFrames=sample_frames)
+        if not self.demo:
+            project["setupVersion"] = 2
+            project["cameras"] = []
+            project["synchronizer"] = {"deviceId": None, "profileId": None, "laserProfileId": None,
+                                       "outputs": [], "trigger": [], "gate": [], "registrations": []}
+            for key in ("devices", "cameraDevices", "profiles", "cameraProfiles", "laserProfiles"):
+                definitions[key] = []
+            self.library.read()
+        destination = destination or self.root / identifier
 
         # Publish the pair together so a project is never visible with one missing file.
-        with tempfile.TemporaryDirectory(dir=self.root, prefix=".create-") as staging:
+        with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".create-") as staging:
             stage = Path(staging)
+            if not self.demo:
+                (stage / "images").mkdir()
+                (stage / "calibration").mkdir()
             write_record(stage / "project.json", project)
             write_record(stage / "opensync.json", definitions)
-            stage.rename(self.root / identifier)
-        return {"project": project, "opensync": definitions}
+            stage.rename(destination)
+        return self.load(identifier)
 
     def create(self, body):
-        object_fields(body, (*SETTINGS, "rootId", "creationId"), ("name",))
+        object_fields(body, (*SETTINGS, "rootId", "creationId", "parent"), ("name",))
         if body.get("rootId", ROOT["id"]) != ROOT["id"]:
             raise ProjectError("Choose the capture host's project root.")
 
@@ -209,10 +285,14 @@ class ProjectStore:
             raise ProjectError("The project creation ID must be a canonical UUID.")
 
         identifier = "p-" + token.replace("-", "")
-        encoded = json.dumps(changes, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        parent = body.get("parent", "")
+        intent = {**changes, "parent": parent} if parent else changes
+        encoded = json.dumps(intent, sort_keys=True, separators=(",", ":")).encode("utf-8")
         fingerprint = hashlib.sha256(encoded).hexdigest()
         with self.lock:
-            if contained_path(self.root, identifier).exists():
+            exists = (contained_path(self.root, identifier).exists() if self.demo else
+                      any(data["id"] == identifier for _, data in self._locations()))
+            if exists:
                 workspace, _ = self._records(identifier)
                 if workspace["project"].get("creationFingerprint") != fingerprint:
                     name = workspace["project"]["name"]
@@ -224,13 +304,18 @@ class ProjectStore:
                 return workspace, False
 
             # Publish the fingerprint and project together so a lost success response can be retried after restart.
-            workspace = self._create(identifier, {**changes, "creationFingerprint": fingerprint})
+            destination = None
+            if not self.demo:
+                destination = safe_child(choose_parent(self.root, parent), folder_part(changes["name"]))
+                if destination.exists():
+                    raise ProjectError("A folder with this project name already exists in the selected parent.", 409)
+            workspace = self._create(identifier, {**changes, "creationFingerprint": fingerprint}, destination=destination)
             return workspace, True
 
     def update(self, identifier, section, body):
         if section not in ("settings", "synchronizer", "cameras"):
             raise ProjectError("Unknown project operation.", 404)
-        object_fields(body, ("revision", section), ("revision", section))
+        object_fields(body, ("revision", section, "profileRevision"), ("revision", section))
         if type(body["revision"]) is not int or body["revision"] < 1:
             raise ProjectError("A valid project revision is required.")
 
@@ -248,6 +333,10 @@ class ProjectStore:
                     raise ProjectError("Image layout can only be set when creating a project.")
                 project.update(settings)
             else:
+                if "profileRevision" in body and (type(body["profileRevision"]) is not int
+                        or body["profileRevision"] != workspace["profileRevision"]):
+                    raise ProjectError("The profile library changed. Reopen the assignment to load the latest profiles.", 409)
+                registration_only = False
                 if section == "synchronizer":
                     registration_only = isinstance(changes, dict) and changes.keys() == {"deviceId", "registrations"}
                     if registration_only:
@@ -255,12 +344,24 @@ class ProjectStore:
                             raise ProjectError("Select a synchronizer with a complete assignment.")
                         # Preserve the saved channel plan, including valid legacy input representations.
                         changes = {**project[section], **changes}
+                    if registration_only:
+                        stored = read_record(contained_path(self._folder(identifier), "opensync.json"))
+                        frozen = with_saved_records(stored, project)
+                        ids["profiles"].update({p["id"]: p for p in frozen["profiles"] if p["id"] == changes["profileId"]})
                     validate_synchronizer(changes, ids, allow_legacy_inputs=registration_only)
                 else:
                     validate_cameras(changes, ids)
+                old_devices = device_ids(project)
                 project[section] = changes
+                category = "devices" if section == "synchronizer" else "cameraDevices"
+                for key in device_ids(project)[category] - old_devices[category]:
+                    if not ids[category][key].get("connected"):
+                        raise ProjectError("Refresh and select a connected device before making a new assignment.", 409)
+                if not self.demo or workspace["profileRevision"] > 1:
+                    catalog = {**workspace["opensync"], "profiles": list(ids["profiles"].values())}
+                    remember_assignment(project, section, catalog, registration_only=registration_only)
 
             project["revision"] += 1
             path = contained_path(self._folder(identifier), "project.json")
             write_record(path, project)
-            return workspace
+            return self._records(identifier)[0]

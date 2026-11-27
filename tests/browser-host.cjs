@@ -6,13 +6,18 @@ const {createInterface} = require('node:readline');
 const root = path.resolve(__dirname, '..');
 const python = process.env.OPENCAPTURE_PYTHON ?? 'python';
 
-async function startHost(projects) {
+async function startHost(projects, demo = true, inventoryFile = '') {
     const script = [
-        'import logging, sys, threading',
+        'import json, logging, sys, threading',
         'from werkzeug.serving import make_server',
+        'from pathlib import Path',
         'from opencapture.app import create_app',
         'logging.getLogger("werkzeug").setLevel(logging.WARNING)',
-        'server = make_server("127.0.0.1", 0, create_app(sys.argv[1]))',
+        'class TestInventory:',
+        '    def snapshot(self, refresh=False):',
+        '        return json.loads(Path(sys.argv[3]).read_text(encoding="utf-8"))',
+        'app = create_app(sys.argv[1], profile_root=Path(sys.argv[1]) / ".profiles", demo=sys.argv[2]=="demo", inventory=TestInventory() if sys.argv[3] else None)',
+        'server = make_server("127.0.0.1", 0, app)',
         'threading.Thread(target=server.serve_forever, daemon=True).start()',
         'print(server.server_port, flush=True)',
         'sys.stdin.buffer.read(1)',
@@ -21,7 +26,7 @@ async function startHost(projects) {
     ].join('\n');
     const child = spawn(
         python,
-        ['-u', '-c', script, projects],
+        ['-u', '-c', script, projects, demo ? 'demo' : 'live', inventoryFile],
         {
             cwd: root,
             stdio: ['pipe', 'pipe', 'inherit'],

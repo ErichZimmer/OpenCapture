@@ -11,6 +11,7 @@ from .hardware import hardware_rig_factory
 def main():
     parser = argparse.ArgumentParser(description="Open the local OpenCapture project workspace.")
     parser.add_argument("--projects", metavar="DIRECTORY", help="capture-host directory for project folders")
+    parser.add_argument("--demo", action="store_true", help="use the prototype sample projects and device inventory")
     parser.add_argument("--port", type=int, default=5000, help="loopback HTTP port (default 5000)")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--calibration-hardware", metavar="WIRING.json",
@@ -38,7 +39,7 @@ def main():
             basler, opensync = adapters(workspace)
             return BaslerOpenSyncRig(workspace, basler, opensync)
 
-    app = create_app(args.projects, capture_rig=rig_factory)
+    app = create_app(args.projects, capture_rig=rig_factory, demo=args.demo)
     app.run(host="127.0.0.1", port=args.port, debug=False, use_reloader=False)
 
 

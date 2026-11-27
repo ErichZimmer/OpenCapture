@@ -104,7 +104,7 @@ async function verifyUnregistration(page, projectFile, original) {
 
     await page.reload();
     const syncCard = page.locator('[data-device-key="synchronizer"]');
-    await syncCard.getByText('No sample synchronizer assigned').waitFor();
+    await syncCard.getByText('No synchronizer assigned').waitFor();
     await syncCard.click();
     assert.ok(await profile.isDisabled());
     assert.equal(await main.isChecked(), false);

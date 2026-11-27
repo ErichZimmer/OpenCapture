@@ -1,45 +1,39 @@
 # OpenCapture
 
-OpenCapture is a local Flask workspace for setting up OpenPIV acquisition projects. It saves project settings and device assignments on the capture host. The main acquisition screen uses sample data. The calibration utility includes a fixture source and a separately selectable Basler/OpenSync backend.
-
-The [project scope and implementation plan](docs/scope-and-sdlc.md) describes both stages and their separate verification gates.
+OpenCapture is a local Flask workspace for OpenPIV projects, reusable equipment profiles and capture-host device assignments. The normal setup workspace runs with an empty inventory when no supported hardware is connected.
 
 ## Run locally
 
-From the checkout, use Python 3.11 or later. In PowerShell, run
+Use Python 3.11 or later. In PowerShell, run
 
 ```powershell
 py -m venv .venv
 .\.venv\Scripts\python -m pip install .
-.\.venv\Scripts\python -m opencapture
+.\.venv\Scripts\python -m opencapture --port 5107
 ```
 
-On Linux or macOS, use `python3 -m venv .venv` and `.venv/bin/python` for the install and launch commands. Open [the workspace on port 5000](http://127.0.0.1:5000). The server binds to loopback. All browser scripts, styles and sample assets ship in the package.
+On Linux, use `python3 -m venv .venv` and `.venv/bin/python`. Open [OpenCapture](http://127.0.0.1:5107). The server binds to loopback. Run with `--demo` and a separate `--projects DIRECTORY` to open the v1 sample projects, simulated cameras and capture preview.
 
-## Projects and persistence
+## Projects
 
-The initial workspace contains **Jet experiment** and **Wake experiment**. Use **Projects → Load Project** to switch between them, or **Create Project** to start another. Open **Devices → Assign Synchronizers**, change the assignment, and save. The saved selection appears when you reopen the project or restart the server.
+Choose **Projects → Create Project** and browse to a parent folder within the capture root. The root defaults to `.opencapture/projects/` in the launch directory. Select another with `--projects DIRECTORY` or `OPENCAPTURE_PROJECT_ROOT`. New projects use their name as the folder name. Their stable ID survives renaming or moving the folder within the root. The load dialog browses the same folders and opens existing v1 projects.
 
-In **Assign Synchronizer**, click **Unregister** beside a device and then **Save Assignment**. Removing the active synchronizer leaves the project unassigned and keeps its routing settings for reuse. The device appears under **Unregistered Devices**, ready to register again. Cameras can be released by selecting **Unassigned** under **Project slot** in **Assign Cameras**.
+**Project Settings** and the **project.json** tree entry edit the project's properties and notes. **Image layout** is chosen at creation. The sidebar lists real image directories and downloadable TIFFs under **images** and **calibration**. The device and notes shortcuts edit records in `project.json`. Saves check the project revision and replace that file atomically. Cancel discards the open draft. A failed save leaves it available for correction.
 
-The capture root defaults to `.opencapture/projects/` under the directory where the server starts. Supply `--projects DIRECTORY` or set `OPENCAPTURE_PROJECT_ROOT` to select a different local root. Each project folder contains two records.
+## Shared profiles
 
-- `project.json` holds editable properties, notes, a revision and assignments by device and profile ID. A project's folder ID stays the same when its display name changes.
-- `opensync.json` holds the sample device catalog, stable profile IDs, channel functions and profile parameters for that project.
+Open **Profiles** to create, edit or delete camera, synchronizer and laser profiles. The library lives in `~/.opencapture/profiles/catalog.json` and is shared across capture roots and projects for that user. The optional `OPENCAPTURE_PROFILE_ROOT` overrides the location. **Laser Profiles** opens blank. Selecting a profile loads its Flashlamp or Diode fields. Deleting requires confirmation.
 
-Choose **Single folder** or **Per camera** under **Image layout** in **Create Project**. **Project Settings** displays the saved layout as read-only.
+Each project retains the definitions used for its saved assignments. Edits to the library are available throughout setup. If a shared profile is deleted, a project already using it can still resolve its assignment from the saved copy. Changing a synchronizer's channel counts takes effect in the routing editor when its assignment is saved.
 
-The sidebar presents a sample project tree. The camera and notes entries open the corresponding editors for data in `project.json`. Device connection and detection labels describe the sample inventory. **Send** applies the current settings to the sample preview. **Start Capture** displays the expected frame counts. **Double Exposure** represents two separate exposures, A and B, for each pair.
+## Devices and adapters
 
-The prototype editor supports up to 256 outputs, 256 triggers and 256 gates per profile. Each assignment stores the output function IDs in channel order. A single trigger or gate uses one function ID. Zero or multiple inputs use an array in channel order. Older scalar assignments remain readable when a profile's channel count changes.
+**Devices → Assign Cameras** discovers cameras by serial number. Select a camera profile and an available slot from **cam0** through **cam11**, then save. Choose **Unassigned** to release the slot. A matching model name preselects a profile. **Assign Synchronizers** registers an identified OpenSync with its profile, selects the active device and saves its channel routing and laser profile. **Unregister** followed by **Save Assignment** removes a registration. A saved device that has been unplugged appears as **Offline** and can still be unassigned. **Refresh** rescans the host while keeping the open draft.
 
-The server validates each save against the project's catalog under a capture-root file lock, checks the revision, and replaces `project.json` atomically. A stale edit or storage failure leaves the draft in the open assignment dialog. For a stale edit, copy any desired changes before reopening the project to load its newer revision.
+- **OpenSync** uses the PWA's USB serial filter, 19,200 baud and CRLF framing with an appended error query. Setup sends `*IDN?` to matching candidates and verifies the OpenPIV/OpenSync identity. Registration uses the serial number so changing COM ports preserves the assignment. [Upstream PWA transport](https://github.com/ErichZimmer/OpenSync/blob/92da88892d089379d3a3742a3151689e18cf5eec/software/pwa/modules/connectionManager.mjs)
+- **GenICam** loads the installed Basler USB3 and GigE GenTL producers (`ProducerU3V.cti` and `ProducerGEV.cti`) in place. It searches the matching `GENICAM_GENTL64_PATH` or `GENICAM_GENTL32_PATH` and standard pylon runtime locations. To select specific producers, set `OPENCAPTURE_GENTL_CTI` to an OS-path-separated list of absolute CTI filenames. The **Adapters** menu shows detected devices, producer paths and driver errors.
 
-Each Create Project window keeps one creation ID. If a response is lost, retrying with the same settings opens the project already saved by the host. A retry with changed settings reports a conflict and preserves the draft. A new Create Project window starts a separate creation.
-
-## Calibration images
-
-Open **Utilities → Capture Calibration Images** to preview the selected camera, capture timed or triggered groups, and review the TIFF from each assigned camera. The fixture requires no equipment. See the [calibration guide](docs/calibration.md) for the operator workflow, dataset index and physical adapter setup.
+The calibration utility retains its separate fixture and hardware backends. See the [calibration guide](docs/calibration.md) for its existing workflow.
 
 ## Verification
 
@@ -51,7 +45,7 @@ Run the server checks, verify the offline Arcane dependencies, and build a wheel
 .\.venv\Scripts\python -m pip wheel --no-deps . --wheel-dir dist
 ```
 
-The build verifies the SHA-256 manifest for the selected Arcane files and their licenses. Python installation may require internet access for Flask, filelock and the build tools. An existing wheelhouse can be used with pip's `--no-index --find-links DIRECTORY` options.
+The build verifies the SHA-256 manifest for the selected Arcane files and their licenses. Python installation may require internet access for the Python dependencies and build tools. An existing wheelhouse can be used with pip's `--no-index --find-links DIRECTORY` options.
 
 For the optional browser acceptance check, activate the Python environment and run the following commands with Node.js 22 or later.
 
@@ -62,6 +56,6 @@ npx playwright install chromium
 npm run test:browser
 ```
 
-The browser check launches disposable Flask instances, saves and reloads assignments across a server restart, and forces a conflicting save in a second session. It checks the error dialog, draft values, returned focus and project files. It also exercises the project chooser, settings, camera assignments and profile inspectors. Set `OPENCAPTURE_BROWSER_EXECUTABLE` to use an installed Chromium-based browser, or `OPENCAPTURE_PYTHON` to select a Python interpreter. Set `OPENCAPTURE_SCREENSHOTS` to a directory to keep visual evidence.
+The browser check launches disposable Flask instances, saves and reloads assignments across a server restart, and forces a conflicting save in a second session. It checks the error dialog, draft values, returned focus and project files. It also exercises the project chooser, settings, camera assignments and profile editors. Set `OPENCAPTURE_BROWSER_EXECUTABLE` to use an installed Chromium-based browser, or `OPENCAPTURE_PYTHON` to select a Python interpreter. Set `OPENCAPTURE_SCREENSHOTS` to a directory to keep visual evidence.
 
-The profile inspectors display the sample definitions in `opensync.json`. The capture preview shows expected counts for the selected mode. The bundled Arcane OS code is AGPL-3.0-only and its bundled MIT dependencies retain their licenses. See [vendor provenance and notices](opencapture/static/vendor/PROVENANCE.md).
+The bundled Arcane OS code is AGPL-3.0-only and its bundled MIT dependencies retain their licenses. See [vendor provenance and notices](opencapture/static/vendor/PROVENANCE.md).

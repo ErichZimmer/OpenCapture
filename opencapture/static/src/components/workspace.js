@@ -1,3 +1,5 @@
+import {request} from '../api.js';
+import {showError} from './dialog.js';
 import { sampleCaptureSummary } from '../entities/capture.js';
 import {element as htmlElement, icon} from './controls.js';
 import { bindWorkspaceMenus } from './menus.js';
@@ -58,11 +60,53 @@ function renderSampleFiles(list, cameras) {
     list.replaceChildren(files);
 }
 
-function renderTree(container, project) {
+function readFolderOnOpen(list, id, path) {
+    const folder = list.parentElement;
+    let version = 0;
+    folder.addEventListener('toggle', async function readFolder() {
+        const current = ++version;
+        if (!folder.open) {
+            return;
+        }
+        try {
+            const base = '/api/projects/' + encodeURIComponent(id);
+            const data = await request(base + '/files?path=' + encodeURIComponent(path));
+            if (current !== version || !folder.isConnected) {
+                return;
+            }
+            list.querySelector('.ws-disk-files')?.remove();
+            const children = htmlElement('div', 'ws-disk-files');
+            for (const entry of data.entries) {
+                const relative = path + '/' + entry.name;
+                if (entry.directory) {
+                    readFolderOnOpen(treeFolder(children, entry.name, false), id, relative);
+                } else {
+                    const link = htmlElement('a', 'ws-tree-file', entry.name);
+                    link.href = base + '/file?path=' + encodeURIComponent(relative);
+                    link.download = entry.name;
+                    link.prepend(icon('file'));
+                    children.append(link);
+                }
+            }
+            if (!children.childElementCount) {
+                children.append(htmlElement('small', 'ws-tree-empty', 'Empty folder'));
+            }
+            list.append(children);
+        } catch (error) {
+            if (folder.isConnected && current === version) {
+                await showError('Folder could not be opened', error);
+            }
+        }
+    });
+}
+
+function renderTree(container, project, demo) {
     container.replaceChildren();
     const contents = treeFolder(container, project.name, true);
     const frames = treeFolder(contents, 'images', true);
-    if (project.sampleFrames) {
+    if (!demo) {
+        readFolderOnOpen(frames, project.id, 'images');
+    } else if (project.sampleFrames) {
         const run = treeFolder(frames, 'run_date_261123_time_093012', true);
         run.parentElement.title = 'Illustrative sample dataset';
         run.classList.add('ws-sample-images');
@@ -76,6 +120,9 @@ function renderTree(container, project) {
     openCalibration.type = 'button';
     openCalibration.dataset.command = 'calibration';
     calibration.append(openCalibration);
+    if (!demo) {
+        readFolderOnOpen(calibration, project.id, 'calibration');
+    }
     const devices = treeFolder(contents, 'devices', true);
     const cameraFiles = htmlElement('div', 'ws-camera-files');
     devices.append(cameraFiles);
@@ -116,21 +163,24 @@ function renderDevices(container, project, definitions) {
 
         const match = assignment.profileId === device.defaultProfileId;
         const status = htmlElement('span', 'ws-assigned', match ? 'Profile matched' : 'Profile assigned');
-        meta.append(status);
+        meta.append(device.connected === false ? htmlElement('span', '', 'Offline') : status);
         card.querySelector('.ws-device-copy').append(meta);
         cards.push(card);
     }
 
     if (!cards.length) {
-        cards.push(deviceCard('camera', 'cameras', 'camera', 'Assign cameras…', 'No sample cameras assigned'));
+        cards.push(deviceCard('camera', 'cameras', 'camera', 'Assign cameras…', 'No cameras assigned'));
     }
 
     const synchronizer = findDevice(definitions.devices, project.synchronizer?.deviceId);
-    const description = synchronizer ? 'Connected' : 'No sample synchronizer assigned';
+    let description = 'No synchronizer assigned';
+    if (synchronizer) {
+        description = synchronizer.connected ? 'Connected' : 'Offline';
+    }
     const title = synchronizer ? 'Synchronizer' : 'Assign synchronizer…';
     const syncCard = deviceCard('synchronizer', 'synchronizer', 'sync', title, description);
     if (synchronizer) {
-        syncCard.title = `Sample connection: ${synchronizer.name} · ${synchronizer.port}`;
+        syncCard.title = `${synchronizer.name} · ${synchronizer.port}`;
     }
     cards.push(syncCard);
 
@@ -176,7 +226,7 @@ export function mountWorkspace(element, actions) {
     let showFilename = false;
 
     function updateFrame() {
-        const hasCamera = Boolean(camera.value);
+        const hasCamera = Boolean(camera.value) && Boolean(snapshot?.demo);
         canvas.hidden = !hasCamera;
         empty.hidden = hasCamera;
         filename.hidden = !hasCamera || !showFilename;
@@ -311,13 +361,27 @@ export function mountWorkspace(element, actions) {
 
     syncCaptureControls();
     return function renderWorkspace(next) {
-        layout.inert = !next;
+        layout.inert = false;
+        form.inert = !next || !next.demo;
+        element.querySelector('.ws-sample-label').hidden = !next?.demo;
+        element.querySelector('.ws-preview-source').hidden = !next?.demo;
+        const emptyTitle = empty.querySelector('strong');
+        const emptyAction = empty.querySelector('button');
         if (!next) {
+            canvas.hidden = true;
+            empty.hidden = false;
+            camera.disabled = true;
+            emptyTitle.textContent = 'No project open';
+            emptyAction.dataset.command = 'create';
+            emptyAction.textContent = 'Create Project…';
             element.querySelector('#workspace-status').textContent = 'No project open';
             element.querySelector('.ws-status').classList.remove('is-loaded');
             return;
         }
 
+        emptyAction.dataset.command = 'cameras';
+        emptyAction.textContent = 'Assign cameras…';
+        emptyTitle.textContent = next.project.cameras.length ? 'Live acquisition is unavailable' : 'No camera assigned';
         const changed = snapshot?.project.id !== next.project.id;
         const renamed = snapshot?.project.name !== next.project.name;
         const sampleFramesChanged = snapshot?.project.sampleFrames !== next.project.sampleFrames;
@@ -329,12 +393,12 @@ export function mountWorkspace(element, actions) {
             applySampleSettings();
         }
         if (changed || sampleFramesChanged) {
-            renderTree(tree, next.project);
+            renderTree(tree, next.project, next.demo);
         } else if (renamed) {
             tree.querySelector('summary span').textContent = next.project.name;
         }
         renderCameraFiles(tree.querySelector('.ws-camera-files'), next.project.cameras);
-        if (next.project.sampleFrames) {
+        if (next.demo && next.project.sampleFrames) {
             renderSampleFiles(tree.querySelector('.ws-sample-images'), next.project.cameras);
         }
 
@@ -357,7 +421,7 @@ export function mountWorkspace(element, actions) {
             camera.value = previousCamera;
         }
 
-        const hasCamera = next.project.cameras.length > 0;
+        const hasCamera = next.project.cameras.length > 0 && next.demo;
         camera.disabled = !hasCamera;
         submit.disabled = !hasCamera;
         submit.title = hasCamera ? 'View an illustrative capture result' : 'Assign a sample camera to preview a capture.';

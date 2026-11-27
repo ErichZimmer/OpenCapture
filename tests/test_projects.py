@@ -9,7 +9,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
-from opencapture.app import create_app
+from functools import partial
+from opencapture.app import create_app as application_factory
+
+
+create_app = partial(application_factory, demo=True)
 
 
 class ProjectAPITests(unittest.TestCase):

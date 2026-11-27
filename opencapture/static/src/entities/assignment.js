@@ -12,7 +12,7 @@ export function splitDevices(devices, registrations) {
     for (const device of devices) {
         if (registeredIds.has(device.id)) {
             registered.push(device);
-        } else {
+        } else if (device.connected !== false) {
             available.push(device);
         }
     }

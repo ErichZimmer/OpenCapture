@@ -1,15 +1,23 @@
 import {button, element, field, input, region} from './controls.js';
-import {createDialog} from './dialog.js';
+import {addSaveActions, createDialog, holdDialog, showError} from './dialog.js';
 
 function profileName(label, value) {
     const control = input(value);
-    control.readOnly = true;
+    control.required = true;
+    control.maxLength = 120;
+    control.dataset.key = 'name';
     return field(label, control);
 }
 
-function numericControl(value, placeholder = '—') {
+function numericControl(value, key, placeholder = '—') {
     const control = input(value ?? '', 'number');
-    control.readOnly = true;
+    control.dataset.key = key;
+    control.min = key === 'outputChannels' ? '1' : '0';
+    control.step = key.endsWith('Channels') ? '1' : 'any';
+    if (key.endsWith('Channels')) {
+        control.max = '256';
+        control.required = true;
+    }
     control.placeholder = placeholder;
     return control;
 }
@@ -17,7 +25,7 @@ function numericControl(value, placeholder = '—') {
 function adapterField(adapter) {
     const control = document.createElement('select');
     control.add(new Option(adapter, adapter));
-    control.disabled = true;
+    control.dataset.key = 'adapter';
     const group = field('Adapters', control);
     group.classList.add('oc-profile-adapter');
     return group;
@@ -26,7 +34,7 @@ function adapterField(adapter) {
 function numericFields(fields, profile, className) {
     const group = element('div', className);
     for (const [key, label, placeholder] of fields) {
-        const control = numericControl(profile[key], placeholder);
+        const control = numericControl(profile[key], key, placeholder);
         group.append(field(label, control));
     }
 
@@ -92,7 +100,8 @@ function oscillatorTable(oscillators) {
         heading.scope = 'row';
         row.append(heading);
         for (const [index, oscillator] of oscillators.entries()) {
-            const control = numericControl(oscillator[key]);
+            const control = numericControl(oscillator[key], key);
+            control.dataset.oscillator = String(index);
             control.setAttribute('aria-label', `Oscillator ${index + 1}, ${label}`);
             row.insertCell().append(control);
         }
@@ -174,8 +183,12 @@ function laserFields(profile, kind) {
 function laserDetails(profile = {}) {
     const fields = element('div', 'oc-laser-fields');
 
+    const drafts = new Map([[profile.kind, profile]]);
     function showKind(kind) {
-        const values = kind === profile.kind ? profile : {};
+        if (fields.dataset.kind) {
+            drafts.set(fields.dataset.kind, readFields(fields));
+        }
+        const values = drafts.get(kind) ?? {};
         fields.dataset.kind = kind;
         fields.replaceChildren(...laserFields(values, kind));
     }
@@ -190,7 +203,7 @@ function laserDetails(profile = {}) {
 function syncDetails(profile) {
     return [
         adapterField(profile.adapter),
-        field('Output channels', numericControl(profile.outputChannels)),
+        field('Output channels', numericControl(profile.outputChannels, 'outputChannels')),
         numericFields(
             [
                 ['triggerChannels', 'Trigger channels'],
@@ -202,32 +215,33 @@ function syncDetails(profile) {
     ];
 }
 
-function unavailableAction(label, className) {
-    const control = element('button', `oc-button ${className}`, label);
-    control.type = 'button';
-    control.disabled = true;
-    control.title = 'Sample profiles are read-only.';
-    return control;
+function readFields(form) {
+    const result = {};
+    for (const control of form.querySelectorAll('[data-key]')) {
+        let target = result;
+        if (control.dataset.oscillator !== undefined) {
+            result.oscillators ??= [{}, {}];
+            target = result.oscillators[Number(control.dataset.oscillator)];
+        }
+        if (control.type === 'number') {
+            target[control.dataset.key] = control.value === '' ? null : control.valueAsNumber;
+        } else {
+            target[control.dataset.key] = control.value.trim();
+        }
+    }
+    return result;
 }
 
-export async function showProfiles(kind, snapshot, trigger) {
-    const catalog = snapshot.opensync;
-    let title = 'Laser Profiles';
-    let records = catalog.laserProfiles;
-    let showDetails = laserDetails;
-    let initial;
-    if (kind === 'camera-profiles') {
-        title = 'Camera Profiles';
-        records = catalog.cameraProfiles;
-        showDetails = cameraDetails;
-        initial = snapshot.project.cameras[0]?.profileId;
-    } else if (kind === 'sync-profiles') {
-        title = 'Synchronizer Profiles';
-        records = catalog.profiles;
-        showDetails = syncDetails;
-        initial = snapshot.project.synchronizer.profileId;
-    }
-
+export async function showProfiles(kind, library, project, commit, trigger) {
+    const configs = {
+        'camera-profiles': ['Camera Profiles', 'cameraProfiles', cameraDetails, {adapter: 'GenICam'}],
+        'sync-profiles': ['Synchronizer Profiles', 'profiles', syncDetails, {
+            adapter: 'OpenSync', outputChannels: 8, triggerChannels: 1, gateChannels: 1
+        }],
+        'laser-profiles': ['Laser Profiles', 'laserProfiles', laserDetails, {}]
+    };
+    const [title, category, details, defaults] = configs[kind];
+    const records = library[category];
     const dialog = await createDialog(title, 'profiles', trigger);
     dialog.host.dataset.profileDialog = kind;
     const split = element('div', 'oc-profile-split');
@@ -237,51 +251,100 @@ export async function showProfiles(kind, snapshot, trigger) {
     items.setAttribute('aria-label', 'Available profiles');
     const form = element('section', 'oc-profile-form');
     form.dataset.kind = kind;
+    let selected;
+    let identifier;
+    let baseline;
 
-    function displayProfile(profile) {
-        for (const item of items.children) {
-            item.setAttribute('aria-pressed', String(item.dataset.profile === profile?.id));
+    function draft() {
+        const value = readFields(form);
+        if (category === 'laserProfiles') {
+            value.kind = form.querySelector('[name="profile-laser-type"]:checked')?.value;
         }
-
-        const nameLabel = kind === 'camera-profiles' ? 'Profile Name' : 'Profile name';
-        form.replaceChildren(profileName(nameLabel, profile?.name ?? ''), ...showDetails(profile));
+        return value;
     }
 
+    function markEdited() {
+        save.disabled = JSON.stringify(draft()) === baseline;
+    }
+
+    function display(record) {
+        selected = record;
+        identifier = record?.id ?? 'profile-' + crypto.randomUUID();
+        for (const item of items.children) {
+            item.setAttribute('aria-pressed', String(item.dataset.profile === record?.id));
+        }
+        const label = category === 'cameraProfiles' ? 'Profile Name' : 'Profile name';
+        form.replaceChildren(profileName(label, record?.name ?? ''), ...details(record ?? defaults));
+        baseline = JSON.stringify(draft());
+        remove.disabled = !record;
+        markEdited();
+    }
+
+    async function deleteProfile() {
+        if (!selected || dialog.body.inert) {
+            return;
+        }
+        const release = holdDialog(dialog);
+        try {
+            const prompt = await createDialog('Delete Profile', 'message');
+            prompt.body.append(element('p', 'oc-message',
+                'Delete ' + selected.name + ' from the shared profile library? Projects using it retain a saved copy.'));
+            let confirmed = false;
+            const cancel = button('Cancel', prompt.close);
+            const accept = button('Delete', function acceptDeletion() {
+                confirmed = true;
+                prompt.close();
+            }, 'oc-button oc-danger');
+            prompt.footer.append(cancel, accept);
+            await prompt.showUntilClosed(cancel);
+            if (confirmed) {
+                await commit(category, identifier, null, library.revision);
+                await dialog.close();
+            }
+        } catch (error) {
+            await showError('Profile could not be deleted', error);
+        } finally {
+            if (dialog.host.opened) {
+                release();
+                remove.focus();
+            }
+        }
+    }
+
+    const create = button('New Profile', function newProfile() {
+        display();
+        form.querySelector('input').focus();
+    }, 'oc-button oc-profile-new');
     for (const record of records) {
-        const item = button(
-            record.name,
-            function inspectProfile() {
-                displayProfile(record);
-            },
-            'oc-profile-item'
-        );
+        const item = button(record.name, function chooseProfile() {
+            display(record);
+        }, 'oc-profile-item');
         item.dataset.profile = record.id;
         items.append(item);
     }
-
-    if (kind === 'laser-profiles') {
-        displayProfile();
-    } else if (records.length) {
-        const selected = records.find(
-            function isInitial(record) {
-                return record.id === initial;
-            }
-        ) ?? records[0];
-        displayProfile(selected);
-    } else {
-        form.append(element('p', 'oc-empty', 'No sample profiles are defined.'));
-    }
-
-    side.append(unavailableAction('New Profile', 'oc-profile-new'), items);
+    side.append(create, items);
     split.append(side, form);
     dialog.body.append(split);
-
-    const cancel = button('Cancel', dialog.close);
-    dialog.footer.append(
-        unavailableAction('Delete Profile...', 'oc-profile-delete'),
-        element('small', 'oc-profile-note', 'Sample profiles are read-only.'),
-        cancel,
-        unavailableAction('Save Changes', 'oc-primary')
-    );
-    await dialog.show(items.querySelector('[aria-pressed="true"]') ?? items.firstElementChild ?? cancel);
+    const remove = button('Delete Profile...', deleteProfile, 'oc-button oc-profile-delete');
+    dialog.footer.append(remove);
+    addSaveActions(dialog, 'Save Changes', async function saveProfile() {
+        for (const control of form.querySelectorAll('input')) {
+            if (!control.reportValidity()) {
+                throw new Error(control.validationMessage);
+            }
+        }
+        await commit(category, identifier, draft(), library.revision);
+    }, 'Profile could not be saved');
+    const save = dialog.footer.querySelector('.oc-primary');
+    form.addEventListener('input', markEdited);
+    form.addEventListener('change', markEdited);
+    let initial;
+    if (category !== 'laserProfiles') {
+        const active = category === 'profiles' ? project?.synchronizer.profileId : project?.cameras[0]?.profileId;
+        initial = records.find(function matches(record) {
+            return record.id === active;
+        }) ?? records[0];
+    }
+    display(initial);
+    await dialog.show(items.querySelector('[aria-pressed="true"]') ?? create);
 }

@@ -109,7 +109,7 @@ def catalog_index(definitions):
 
     for camera in definitions["cameraDevices"]:
         default = camera.get("defaultProfileId")
-        if not isinstance(default, str) or default not in ids["cameraProfiles"]:
+        if default is not None and (not isinstance(default, str) or default not in ids["cameraProfiles"]):
             raise ProjectError("Unknown default camera profile in opensync.json.", 409)
     return ids
 
@@ -137,8 +137,10 @@ def validate_synchronizer(value, ids, *, allow_legacy_inputs=False):
     device_id = value["deviceId"]
     if device_id is not None:
         existing_id(device_id, ids["devices"], "synchronizer")
-    existing_id(value["profileId"], ids["profiles"], "synchronizer profile")
-    existing_id(value["laserProfileId"], ids["laserProfiles"], "laser profile")
+    if value["profileId"] is not None or device_id is not None:
+        existing_id(value["profileId"], ids["profiles"], "synchronizer profile")
+    if value["laserProfileId"] is not None:
+        existing_id(value["laserProfileId"], ids["laserProfiles"], "laser profile")
 
     registrations = value["registrations"]
     if not isinstance(registrations, list) or len(registrations) > len(ids["devices"]):
@@ -159,6 +161,10 @@ def validate_synchronizer(value, ids, *, allow_legacy_inputs=False):
         raise ProjectError("Register the selected synchronizer with its selected profile.")
 
     outputs = value["outputs"]
+    if value["profileId"] is None:
+        if any(value[key] != [] for key in ("outputs", "trigger", "gate")):
+            raise ProjectError("Choose a synchronizer profile before assigning channels.")
+        return
     profile = ids["profiles"][value["profileId"]]
     channel_count = profile["outputChannels"]
     if not isinstance(outputs, list) or len(outputs) != channel_count:

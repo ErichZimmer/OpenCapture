@@ -11,9 +11,13 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from opencapture.app import create_app
+from functools import partial
+from opencapture.app import create_app as application_factory
 from opencapture.calibration_dataset import CalibrationDataset
 from opencapture.capture_rig import BaslerOpenSyncRig, FixtureRig, SynchronizationLost
+
+
+create_app = partial(application_factory, demo=True)
 
 
 class CalibrationTests(unittest.TestCase):
