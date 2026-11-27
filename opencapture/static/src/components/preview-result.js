@@ -3,7 +3,7 @@ import {createDialog} from './dialog.js';
 
 export async function showPreviewResult(summary, trigger) {
     const dialog = await createDialog('Capture Preview', 'result', trigger);
-    dialog.body.append(element('p', 'oc-message', 'Expected counts for this sample configuration. No hardware ran or files were written.'));
+    dialog.body.append(element('p', 'oc-message', 'Expected frame counts for this sample configuration.'));
     const facts = [
         ['Acquisition Mode', summary.modeLabel],
         [summary.countLabel, summary.samples],

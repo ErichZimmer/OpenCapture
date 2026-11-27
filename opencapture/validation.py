@@ -1,6 +1,7 @@
 """Validation at the JSON API and project-file boundaries."""
 
 import re
+from sys import float_info
 
 
 class ProjectError(ValueError):
@@ -17,6 +18,21 @@ SETTINGS = {
     "experimentId": 120,
     "operator": 160,
     "notes": 16000,
+}
+
+ACQUISITION_DEFAULTS = {
+    "exposureUs": 300,
+    "interframeUs": 60,
+    "pulseEnergyPercent": 25,
+    "sampleCount": 100,
+    "triggerMode": "free",
+    "repetitionFrequencyHz": None,
+    "triggerSkips": None,
+    "triggerDelayUs": None,
+    "warmUpTriggers": None,
+    "mode": "double_exposure_ab",
+    "saveTiffs": True,
+    "sendLive": False,
 }
 
 CATALOGS = (
@@ -62,6 +78,43 @@ def settings_changes(value):
     if "timeZone" in changes and not changes["timeZone"]:
         raise ProjectError("Enter a time zone.")
     return changes
+
+
+def acquisition_settings(value):
+    object_fields(value, ACQUISITION_DEFAULTS, ACQUISITION_DEFAULTS)
+    if value["mode"] not in ("single_exposure", "double_exposure_ab", "autocorrelation"):
+        raise ProjectError("Choose a supported acquisition mode.")
+    if value["triggerMode"] not in ("free", "triggered"):
+        raise ProjectError("Choose Free Run or Triggered.")
+
+    # Browser number inputs can represent integers exactly up to this limit.
+    max_count = 2**53 - 1
+    for key, label, minimum, maximum, optional in (
+        ("exposureUs", "Exposure (µs)", 1, 1_000_000, False),
+        ("interframeUs", "Interframe time (µs)", 1, 1_000_000, value["mode"] == "single_exposure"),
+        ("pulseEnergyPercent", "Pulse energy (%)", 0, 100, False),
+        ("sampleCount", "Sample count", 1, 1_000_000, False),
+        ("triggerSkips", "Trigger skips", 0, max_count, True),
+        ("warmUpTriggers", "Warm-up triggers", 0, max_count, True),
+    ):
+        number = value[key]
+        if optional and number is None:
+            continue
+        if type(number) is not int or not minimum <= number <= maximum:
+            raise ProjectError(f"{label} must be a whole number from {minimum:,} to {maximum:,}.")
+
+    for key, label, minimum in (
+        ("repetitionFrequencyHz", "Rep. frequency (Hz)", 0.001),
+        ("triggerDelayUs", "Trigger delay (µs)", 0),
+    ):
+        number = value[key]
+        if number is not None and (type(number) not in (int, float) or not minimum <= number <= float_info.max):
+            raise ProjectError(f"{label} must be blank or a finite number of at least {minimum:g}.")
+
+    for key, label in (("saveTiffs", "Save TIFFs"), ("sendLive", "Send live")):
+        if type(value[key]) is not bool:
+            raise ProjectError(f"{label} must be checked or unchecked.")
+    return value
 
 
 def catalog_index(definitions):

@@ -95,6 +95,53 @@ class ProjectAPITests(unittest.TestCase):
         self.assertEqual(first[1], retry[1])
         self.assertEqual(len(list(self.root.glob("p-*"))), 1)
 
+    def test_acquisition_save_upgrades_a_legacy_project_on_write(self):
+        path = self.folder / "project.json"
+        legacy = json.loads(path.read_text(encoding="utf-8"))
+        defaults = legacy.pop("acquisition")
+        path.write_text(json.dumps(legacy), encoding="utf-8")
+        before = path.read_bytes()
+        loaded = self.client.get(self.url)
+        self.assertEqual(loaded.status_code, 200)
+        self.assertNotIn("acquisition", loaded.get_json()["project"])
+        self.assertEqual(path.read_bytes(), before)
+
+        settings = {**defaults, "exposureUs": 440, "triggerMode": "triggered", "triggerSkips": 0,
+                    "triggerDelayUs": 13.5, "mode": "autocorrelation", "saveTiffs": False, "sendLive": True}
+        saved = self.client.put(self.url + "/acquisition", json={"revision": legacy["revision"], "acquisition": settings})
+        self.assertEqual(saved.status_code, 200, saved.get_json())
+        expected = {**legacy, "revision": legacy["revision"] + 1, "acquisition": settings}
+        self.assertEqual(saved.get_json()["project"], expected)
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), expected)
+        restarted = create_app(self.root).test_client()
+        self.assertEqual(restarted.get(self.url).get_json()["project"], expected)
+
+    def test_invalid_and_stale_acquisition_saves_leave_the_manifest_unchanged(self):
+        project = self.client.get(self.url).get_json()["project"]
+        path = self.folder / "project.json"
+        before = path.read_bytes()
+        values = project["acquisition"]
+        for changes in (
+            {"unknownField": 1}, {"exposureUs": 0}, {"interframeUs": None}, {"pulseEnergyPercent": True},
+            {"sampleCount": 2.5}, {"repetitionFrequencyHz": float("nan")}, {"triggerDelayUs": -1},
+            {"triggerSkips": -1}, {"warmUpTriggers": 2**53}, {"mode": "double-pulse"}, {"triggerMode": "auto"},
+            {"saveTiffs": "yes"}, {"sendLive": 1},
+        ):
+            with self.subTest(changes=changes):
+                result = self.client.put(self.url + "/acquisition", json={
+                    "revision": project["revision"], "acquisition": {**values, **changes},
+                })
+                self.assertEqual(result.status_code, 422, result.get_json())
+        self.assertEqual(path.read_bytes(), before)
+
+        single = {**values, "mode": "single_exposure", "interframeUs": None, "exposureUs": 301}
+        saved = self.client.put(self.url + "/acquisition", json={"revision": project["revision"], "acquisition": single})
+        self.assertEqual(saved.status_code, 200, saved.get_json())
+        persist = path.read_bytes()
+        stale = self.client.put(self.url + "/acquisition", json={"revision": project["revision"], "acquisition": values})
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(path.read_bytes(), persist)
+
     def test_browser_asset_mime_types_are_independent_of_host_associations(self):
         for path, expected in (
             ("/static/src/app.js", "text/javascript"),

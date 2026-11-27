@@ -116,43 +116,43 @@
                 <section class="ws-card ws-camera-fields" aria-labelledby="camera-heading">
                     <div class="ws-card-title"><h2 id="camera-heading">Camera</h2></div>
                     <div class="ws-camera-grid">
-                        {{ number_field('exposure', 'Exposure (µs)', 300, 1, 1000000) }}
-                        {{ number_field('spacing', 'Interframe time (µs)', 60, 1, 1000000) }}
-                        {{ number_field('energy', 'Pulse energy (%)', 25, 0, 100) }}
-                        {{ number_field('samples', 'Pair count', 100, 1, 1000000) }}
+                        {{ number_field('exposure', 'Exposure (µs)', acquisition_defaults.exposureUs, 1, 1000000) }}
+                        {{ number_field('spacing', 'Interframe time (µs)', acquisition_defaults.interframeUs, 1, 1000000) }}
+                        {{ number_field('energy', 'Pulse energy (%)', acquisition_defaults.pulseEnergyPercent, 0, 100) }}
+                        {{ number_field('samples', 'Pair count', acquisition_defaults.sampleCount, 1, 1000000) }}
                     </div>
                 </section>
                 <div class="ws-trigger-grid">
                     <section class="ws-card ws-trigger-mode" aria-labelledby="free-run-label">
-                        <label class="ws-radio-heading" id="free-run-label"><input type="radio" name="trigger-mode" value="free" checked> Free Run</label>
+                        <label class="ws-radio-heading" id="free-run-label"><input type="radio" name="trigger-mode" value="free"{% if acquisition_defaults.triggerMode == 'free' %} checked{% endif %}> Free Run</label>
                         {{ number_field('frequency', 'Rep. frequency (Hz)', '', 0.001, '', 'any') }}
                     </section>
                     <section class="ws-card ws-trigger-mode" aria-labelledby="triggered-label">
-                        <label class="ws-radio-heading" id="triggered-label"><input type="radio" name="trigger-mode" value="triggered"> Triggered</label>
+                        <label class="ws-radio-heading" id="triggered-label"><input type="radio" name="trigger-mode" value="triggered"{% if acquisition_defaults.triggerMode == 'triggered' %} checked{% endif %}> Triggered</label>
                         <div class="ws-trigger-fields">
-                            {{ number_field('skips', 'Trigger skips') }}
+                            {{ number_field('skips', 'Trigger skips', '', 0, 9007199254740991) }}
                             {{ number_field('delay', 'Trigger delay (µs)', '', 0, '', 'any') }}
                         </div>
                     </section>
                 </div>
                 <div class="ws-card ws-mode-row">
-                    <label class="ws-inline-field">Warm-up triggers <input name="warm-up" type="number" min="0" step="1" placeholder="—"></label>
+                    <label class="ws-inline-field">Warm-up triggers <input name="warm-up" type="number" min="0" max="9007199254740991" step="1" placeholder="—"></label>
                     <label class="ws-inline-field ws-mode-field">Acquisition Mode
                         <select name="mode" aria-describedby="mode-description">
-                            <option value="single_exposure">Single exposure</option>
-                            <option value="double_exposure_ab" selected>Double Exposure</option>
-                            <option value="autocorrelation">Autocorrelation</option>
+                            <option value="single_exposure"{% if acquisition_defaults.mode == 'single_exposure' %} selected{% endif %}>Single exposure</option>
+                            <option value="double_exposure_ab"{% if acquisition_defaults.mode == 'double_exposure_ab' %} selected{% endif %}>Double Exposure</option>
+                            <option value="autocorrelation"{% if acquisition_defaults.mode == 'autocorrelation' %} selected{% endif %}>Autocorrelation</option>
                         </select>
                     </label>
                     <span class="ws-visually-hidden" id="mode-description">Double Exposure uses two separate exposures, A and B, per pair. Autocorrelation records both pulses in one exposure.</span>
                 </div>
                 <footer class="ws-capture-footer">
-                    <div class="ws-output-options" title="File writing and live streaming require hardware acquisition.">
-                        <label><input type="checkbox" checked disabled> Save TIFFs</label>
-                        <label><input type="checkbox" disabled> Send live</label>
+                    <div class="ws-output-options">
+                        <label><input type="checkbox" name="save-tiffs"{% if acquisition_defaults.saveTiffs %} checked{% endif %}> Save TIFFs</label>
+                        <label><input type="checkbox" name="send-live"{% if acquisition_defaults.sendLive %} checked{% endif %}> Send live</label>
                     </div>
                     <div class="ws-capture-actions">
-                        <button class="ws-secondary" type="button" data-command="send-settings" title="Apply these settings to the sample preview">Send</button>
+                        <button class="ws-secondary" type="submit" title="Save acquisition settings to this project">Send</button>
                         <button class="ws-primary" type="submit" id="sample-result-button">Start Capture</button>
                     </div>
                 </footer>

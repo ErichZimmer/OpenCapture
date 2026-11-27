@@ -17,7 +17,7 @@ from .project_folders import browse_directory, child_folders, host_directory, pr
 from .calibration import CalibrationService
 from .calibration_api import calibration_routes
 from .capture_rig import FixtureRig
-from .validation import ProjectError, object_fields
+from .validation import ACQUISITION_DEFAULTS, ProjectError, object_fields
 
 
 BROWSER_TYPES = {
@@ -67,7 +67,7 @@ def create_app(project_root=None, *, profile_root=None, demo=False, inventory=No
 
     @app.get("/")
     def workspace():
-        return render_template("index.html")
+        return render_template("index.html", acquisition_defaults=ACQUISITION_DEFAULTS)
 
     @app.get("/api/projects")
     def list_projects():

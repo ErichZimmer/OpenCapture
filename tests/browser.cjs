@@ -116,7 +116,7 @@ async function verifyInterframeControl(page) {
 
     await page.getByRole('button', {name: 'Send', exact: true}).click();
     assert.equal(await interframe.inputValue(), '75');
-    assert.equal(await page.locator('#workspace-status').innerText(), 'Sample settings applied');
+    await page.getByText('Acquisition settings saved', {exact: true}).waitFor();
 }
 
 async function verifyPreviewCameras(page) {

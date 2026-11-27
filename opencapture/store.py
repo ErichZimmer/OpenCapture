@@ -18,7 +18,7 @@ from .profiles import PROFILE_TYPES
 from .project_folders import browsable_project_path, host_directory, manifest_lock, project_directories, project_parent, safe_child, storage_lock
 from .setup_catalog import DEVICE_TYPES, device_ids, remember_assignment, with_saved_records, workspace_catalog
 from .validation import (
-    SETTINGS, ProjectError, catalog_index, object_fields, settings_changes,
+    ACQUISITION_DEFAULTS, SETTINGS, ProjectError, acquisition_settings, catalog_index, object_fields, settings_changes,
     validate_cameras, validate_synchronizer,
 )
 
@@ -214,6 +214,8 @@ class ProjectStore:
             stored = with_saved_records(definitions, project)
             ids = catalog_index(stored)
             settings_changes({key: project[key] for key in SETTINGS})
+            if "acquisition" in project:
+                acquisition_settings(project["acquisition"])
             validate_synchronizer(project["synchronizer"], ids, allow_legacy_inputs=True)
             validate_cameras(project["cameras"], ids, reading=True)
         except (ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
@@ -318,7 +320,7 @@ class ProjectStore:
     def _create(self, identifier, settings, sample_frames=False, destination=None):
         project = read_record(SAMPLES / "project.json")
         project.update(settings)
-        project.update(id=identifier, revision=1, sampleFrames=sample_frames)
+        project.update(id=identifier, revision=1, sampleFrames=sample_frames, acquisition=ACQUISITION_DEFAULTS.copy())
         if not sample_frames:
             project["setupVersion"] = 2
             project["cameras"] = []
@@ -379,7 +381,7 @@ class ProjectStore:
             return workspace, True
 
     def update(self, identifier, section, body):
-        if section not in ("settings", "synchronizer", "cameras"):
+        if section not in ("settings", "acquisition", "synchronizer", "cameras"):
             raise ProjectError("Unknown project operation.", 404)
         object_fields(body, ("revision", section, "profileRevision"), ("revision", section))
         if type(body["revision"]) is not int or body["revision"] < 1:
@@ -399,6 +401,8 @@ class ProjectStore:
                 if requested_layout is not None and requested_layout != project["imageLayout"].strip():
                     raise ProjectError("Image layout can only be set when creating a project.")
                 project.update(settings)
+            elif section == "acquisition":
+                project["acquisition"] = acquisition_settings(changes)
             else:
                 if "profileRevision" in body and (type(body["profileRevision"]) is not int
                         or body["profileRevision"] != workspace["profileRevision"]):

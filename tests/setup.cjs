@@ -6,6 +6,100 @@ const test = require('node:test');
 const {chromium} = require('playwright');
 const {startHost, openMenuCommand, stubFolderPicker} = require('./browser-host.cjs');
 
+async function verifyAcquisition(page, projectFile) {
+    const exposure = page.getByRole('spinbutton', {name: 'Exposure (µs)', exact: true});
+    const interframe = page.getByRole('spinbutton', {name: 'Interframe time (µs)', exact: true});
+    const send = page.getByRole('button', {name: 'Send', exact: true});
+    const start = page.getByRole('button', {name: 'Start Capture', exact: true});
+    const savedStatus = page.getByText('Acquisition settings saved', {exact: true});
+    const frequency = page.getByRole('spinbutton', {name: 'Rep. frequency (Hz)'});
+    const original = await readFile(projectFile, 'utf8');
+
+    await exposure.fill('420');
+    await interframe.fill('80');
+    await frequency.fill('7.5');
+    await page.getByRole('radio', {name: 'Triggered'}).check();
+    await page.getByRole('spinbutton', {name: 'Trigger skips'}).fill('0');
+    await page.getByRole('spinbutton', {name: 'Trigger delay (µs)'}).fill('12.25');
+    await page.getByRole('spinbutton', {name: 'Pulse energy (%)'}).fill('0');
+    await page.getByRole('spinbutton', {name: 'Warm-up triggers'}).fill('3');
+    await page.getByRole('spinbutton', {name: 'Pair count'}).fill('27');
+    await page.getByRole('checkbox', {name: 'Save TIFFs'}).uncheck();
+    await page.getByRole('checkbox', {name: 'Send live'}).check();
+    assert.equal(await readFile(projectFile, 'utf8'), original);
+
+    await send.click();
+    await savedStatus.waitFor();
+    const sent = JSON.parse(await readFile(projectFile, 'utf8'));
+    assert.deepEqual(sent.acquisition, {
+        exposureUs: 420,
+        interframeUs: 80,
+        pulseEnergyPercent: 0,
+        sampleCount: 27,
+        triggerMode: 'triggered',
+        repetitionFrequencyHz: 7.5,
+        triggerSkips: 0,
+        triggerDelayUs: 12.25,
+        warmUpTriggers: 3,
+        mode: 'double_exposure_ab',
+        saveTiffs: false,
+        sendLive: true
+    });
+
+    await exposure.fill('580');
+    await page.getByRole('combobox', {name: 'Acquisition Mode'}).selectOption('autocorrelation');
+    const captured = page.waitForResponse('**/api/projects/*/acquisition');
+    await start.click();
+    assert.equal((await captured).status(), 200);
+    await savedStatus.waitFor();
+    const saved = JSON.parse(await readFile(projectFile, 'utf8'));
+    assert.deepEqual(saved.acquisition, {...sent.acquisition, exposureUs: 580, mode: 'autocorrelation'});
+    assert.equal(saved.revision, sent.revision + 1);
+    assert.equal(await page.locator('html-import.oc-result').count(), 0);
+
+    await page.reload();
+    await exposure.waitFor();
+    await page.waitForFunction(function restored() {
+        return document.querySelector('#exposure').value === '580';
+    });
+    assert.equal(await interframe.inputValue(), '80');
+    assert.equal(await frequency.inputValue(), '7.5');
+    assert.ok(await frequency.isDisabled());
+    assert.ok(await page.getByRole('radio', {name: 'Triggered'}).isChecked());
+    assert.equal(await page.getByRole('combobox', {name: 'Acquisition Mode'}).inputValue(), 'autocorrelation');
+    assert.equal(await page.getByRole('checkbox', {name: 'Save TIFFs'}).isChecked(), false);
+    assert.ok(await page.getByRole('checkbox', {name: 'Send live'}).isChecked());
+
+    await exposure.fill('999');
+    const acquisitionUrl = new URL('/api/projects/' + saved.id + '/acquisition', page.url());
+    const otherSave = await page.request.put(acquisitionUrl.href, {
+        data: {
+            revision: saved.revision,
+            acquisition: {...saved.acquisition, exposureUs: 610}
+        }
+    });
+    assert.equal(otherSave.status(), 200);
+    await openMenuCommand(page, 'Projects', 'Project Settings…');
+    const projectSettings = page.locator('html-import.oc-project');
+    await projectSettings.getByRole('button', {name: 'Cancel'}).click();
+    await projectSettings.waitFor({state: 'detached'});
+    assert.equal(await exposure.inputValue(), '999');
+
+    await send.click();
+    const error = page.locator('html-import[data-label="Acquisition settings could not be saved"]');
+    await error.getByText(/Another save changed this project/).waitFor();
+    assert.equal(JSON.parse(await readFile(projectFile, 'utf8')).acquisition.exposureUs, 610);
+    await error.getByRole('button', {name: 'OK'}).click();
+    await error.waitFor({state: 'detached'});
+    assert.equal(await exposure.inputValue(), '999');
+
+    await stubFolderPicker(page, 'load', path.dirname(projectFile));
+    await openMenuCommand(page, 'Projects', 'Load Project…');
+    await page.waitForFunction(function loadedSavedSettings() {
+        return document.querySelector('#exposure').value === '610';
+    });
+}
+
 test('v2 shared profile editing, host folders, empty discovery and offline assignments', async function setup(t) {
     const temporary = await mkdtemp(path.join(tmpdir(), 'opencapture-setup-'));
     const root = path.join(temporary, 'Capture projects');
@@ -84,6 +178,8 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await save(editor, 'Create Project');
     const file = path.join(lab, 'Planar test', 'project.json');
     assert.equal(JSON.parse(await readFile(file)).notes, 'Setup only');
+    await verifyAcquisition(page, file);
+
     const tree = page.locator('#project-tree');
     const syncEntry = tree.locator('[data-command="synchronizer"]');
     const cameraEntry = tree.getByRole('button', {name: 'cam0.json', exact: true});

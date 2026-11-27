@@ -224,11 +224,29 @@ export function mountWorkspace(element, actions) {
     const filename = element.querySelector('#frame-name');
     const form = element.querySelector('#sample-capture');
     const controls = form.elements;
+    const acquisitionNumbers = {
+        exposureUs: controls.namedItem('exposure'),
+        interframeUs: controls.namedItem('spacing'),
+        pulseEnergyPercent: controls.namedItem('energy'),
+        sampleCount: controls.namedItem('samples'),
+        repetitionFrequencyHz: controls.namedItem('frequency'),
+        triggerSkips: controls.namedItem('skips'),
+        triggerDelayUs: controls.namedItem('delay'),
+        warmUpTriggers: controls.namedItem('warm-up')
+    };
+    const triggerMode = controls.namedItem('trigger-mode');
+    const mode = controls.namedItem('mode');
+    const saveTiffs = controls.namedItem('save-tiffs');
+    const sendLive = controls.namedItem('send-live');
     const sampleCountLabel = element.querySelector('#samples-label');
     const submit = element.querySelector('#sample-result-button');
     const resultItem = nav.querySelector('[data-command="sample-result"]');
+    const status = element.querySelector('#workspace-status');
     const panelToggle = element.querySelector('.ws-project-toggle');
     let snapshot = null;
+    let acquisitionProject;
+    let acquisitionEdited = false;
+    let savingAcquisition = false;
     let activeFrame = 0;
     let drawnFrame = '';
     let showFilename = false;
@@ -266,49 +284,101 @@ export function mountWorkspace(element, actions) {
     }
 
     function syncCaptureControls() {
-        const mode = controls.namedItem('mode').value;
-        const timing = controls.namedItem('spacing');
-        timing.disabled = mode === 'single_exposure';
-        sampleCountLabel.textContent = mode === 'double_exposure_ab' ? 'Pair count' : 'Samples';
+        acquisitionNumbers.interframeUs.disabled = mode.value === 'single_exposure';
+        sampleCountLabel.textContent = mode.value === 'double_exposure_ab' ? 'Pair count' : 'Samples';
 
-        const triggered = controls.namedItem('trigger-mode').value === 'triggered';
-        controls.namedItem('frequency').disabled = triggered;
-        controls.namedItem('skips').disabled = !triggered;
-        controls.namedItem('delay').disabled = !triggered;
+        const triggered = triggerMode.value === 'triggered';
+        acquisitionNumbers.repetitionFrequencyHz.disabled = triggered;
+        acquisitionNumbers.triggerSkips.disabled = !triggered;
+        acquisitionNumbers.triggerDelayUs.disabled = !triggered;
     }
 
     function applySampleSettings() {
-        const exposure = controls.namedItem('exposure').valueAsNumber;
-        const energy = controls.namedItem('energy').valueAsNumber;
+        const exposure = acquisitionNumbers.exposureUs.valueAsNumber;
+        const energy = acquisitionNumbers.pulseEnergyPercent.valueAsNumber;
         if (Number.isFinite(exposure) && exposure > 0 && Number.isFinite(energy) && energy >= 0) {
             const gain = Math.min(2.8, Math.sqrt(exposure / 300) * Math.sqrt(energy / 25));
             canvas.style.filter = `brightness(${gain})`;
         }
     }
 
+    function restoreAcquisition(acquisition) {
+        form.reset();
+        if (acquisition) {
+            for (const [key, input] of Object.entries(acquisitionNumbers)) {
+                input.value = acquisition[key] ?? '';
+            }
+            triggerMode.value = acquisition.triggerMode;
+            mode.value = acquisition.mode;
+            saveTiffs.checked = acquisition.saveTiffs;
+            sendLive.checked = acquisition.sendLive;
+        }
+        syncCaptureControls();
+        applySampleSettings();
+    }
+
+    function readAcquisition() {
+        const draft = {
+            triggerMode: triggerMode.value,
+            mode: mode.value,
+            saveTiffs: saveTiffs.checked,
+            sendLive: sendLive.checked
+        };
+        for (const [key, input] of Object.entries(acquisitionNumbers)) {
+            draft[key] = input.value === '' ? null : input.valueAsNumber;
+        }
+        return draft;
+    }
+
+    async function saveAcquisition(event) {
+        event.preventDefault();
+        if (!acquisitionProject || savingAcquisition) {
+            return;
+        }
+
+        const trigger = event.submitter;
+        const draft = readAcquisition();
+        const previousStatus = status.textContent;
+        savingAcquisition = true;
+        form.inert = true;
+        status.textContent = 'Saving acquisition settings…';
+        try {
+            if (!await actions.saveAcquisition(acquisitionProject, draft)) {
+                return;
+            }
+            status.textContent = 'Acquisition settings saved';
+        } catch (error) {
+            status.textContent = previousStatus;
+            await showError('Acquisition settings could not be saved', error);
+            return;
+        } finally {
+            savingAcquisition = false;
+            form.inert = !snapshot;
+            if (status.textContent === 'Saving acquisition settings…') {
+                status.textContent = previousStatus;
+            }
+            trigger?.focus({preventScroll: true});
+        }
+
+        if (trigger === submit) {
+            await showSampleResult(trigger);
+        }
+    }
+
     function showSampleResult(trigger) {
-        if (!snapshot || !snapshot.project.cameras.length || !form.reportValidity()) {
+        if (!snapshot?.demo || !snapshot.project.cameras.length || !form.reportValidity()) {
             return;
         }
 
         applySampleSettings();
-        const mode = controls.namedItem('mode');
-        const samples = controls.namedItem('samples').valueAsNumber;
+        const samples = acquisitionNumbers.sampleCount.valueAsNumber;
         const summary = sampleCaptureSummary(mode.value, samples, snapshot.project.cameras);
         summary.modeLabel = mode.selectedOptions[0].label;
         summary.countLabel = sampleCountLabel.textContent;
-        actions.open('sample-result', trigger, summary);
+        return actions.open('sample-result', trigger, summary);
     }
 
     function activate(command, trigger) {
-        if (command === 'send-settings') {
-            if (form.reportValidity()) {
-                applySampleSettings();
-                element.querySelector('#workspace-status').textContent = 'Sample settings applied';
-            }
-            return;
-        }
-
         if (command === 'frame-label') {
             showFilename = !showFilename;
             nav.querySelector('[data-command="frame-label"]').setAttribute('aria-checked', String(showFilename));
@@ -352,37 +422,31 @@ export function mountWorkspace(element, actions) {
     );
 
     camera.addEventListener('change', updateFrame);
-    form.addEventListener('input', syncCaptureControls);
-    form.addEventListener(
-        'reset',
-        function refreshDefaults() {
-            requestAnimationFrame(syncCaptureControls);
-        }
-    );
-    form.addEventListener(
-        'submit',
-        function previewCapture(event) {
-            event.preventDefault();
-            showSampleResult(submit);
-        }
-    );
+    form.addEventListener('input', function editAcquisition() {
+        acquisitionEdited = true;
+        status.textContent = 'Unsaved acquisition settings';
+        syncCaptureControls();
+    });
+    form.addEventListener('submit', saveAcquisition);
 
     syncCaptureControls();
-    return function renderWorkspace(next) {
+    return function renderWorkspace(next, reloadAcquisition = false) {
         layout.inert = false;
-        form.inert = !next || !next.demo;
+        form.inert = !next || savingAcquisition;
         element.querySelector('.ws-sample-label').hidden = !next?.demo;
         element.querySelector('.ws-preview-source').hidden = !next?.demo;
         const emptyTitle = empty.querySelector('strong');
         const emptyAction = empty.querySelector('button');
         if (!next) {
+            snapshot = null;
+            acquisitionProject = undefined;
             canvas.hidden = true;
             empty.hidden = false;
             camera.disabled = true;
             emptyTitle.textContent = 'No project open';
             emptyAction.dataset.command = 'create';
             emptyAction.textContent = 'Create Project…';
-            element.querySelector('#workspace-status').textContent = 'No project open';
+            status.textContent = 'No project open';
             element.querySelector('.ws-status').classList.remove('is-loaded');
             return;
         }
@@ -390,16 +454,28 @@ export function mountWorkspace(element, actions) {
         emptyAction.dataset.command = 'cameras';
         emptyAction.textContent = 'Assign cameras…';
         emptyTitle.textContent = next.project.cameras.length ? 'Live acquisition is unavailable' : 'No camera assigned';
-        const changed = snapshot?.project.id !== next.project.id;
+        const changed = snapshot?.project.id !== next.project.id || snapshot?.projectPath !== next.projectPath;
         const renamed = snapshot?.project.name !== next.project.name;
         const sampleFramesChanged = snapshot?.project.sampleFrames !== next.project.sampleFrames;
         snapshot = next;
         if (changed) {
             activeFrame = 0;
             drawnFrame = '';
-            form.reset();
-            applySampleSettings();
         }
+
+        const acquisitionChanged = JSON.stringify(acquisitionProject?.acquisition)
+            !== JSON.stringify(next.project.acquisition);
+        const restore = changed || reloadAcquisition || (!acquisitionEdited && acquisitionChanged);
+        if (restore) {
+            restoreAcquisition(next.project.acquisition);
+            acquisitionEdited = false;
+        }
+
+        // Keep the original revision when another session changes the settings under a local draft.
+        if (restore || !acquisitionChanged) {
+            acquisitionProject = next.project;
+        }
+
         if (changed || sampleFramesChanged) {
             renderTree(tree, next.project, next.demo);
         } else if (renamed) {
@@ -432,14 +508,13 @@ export function mountWorkspace(element, actions) {
 
         const hasCamera = next.project.cameras.length > 0 && next.demo;
         camera.disabled = !hasCamera;
-        submit.disabled = !hasCamera;
-        submit.title = hasCamera ? 'View an illustrative capture result' : 'Assign a sample camera to preview a capture.';
+        submit.title = hasCamera ? 'Save settings and view a sample result' : 'Save acquisition settings to this project';
         resultItem.setAttribute('aria-disabled', String(!hasCamera));
-        resultItem.title = submit.title;
+        resultItem.title = hasCamera ? 'View an illustrative capture result' : 'Assign a sample camera to preview a capture.';
 
         renderDevices(devices, next.project.cameras, next.opensync.cameraDevices, synchronizer);
         updateFrame();
-        element.querySelector('#workspace-status').textContent = 'Ready';
+        status.textContent = acquisitionEdited ? 'Unsaved acquisition settings' : 'Ready';
         element.querySelector('.ws-status').classList.add('is-loaded');
     };
 }

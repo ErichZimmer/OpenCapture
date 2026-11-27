@@ -15,10 +15,10 @@ let snapshot;
 let opening = false;
 const workspaceElement = document.querySelector('#workspace');
 workspaceElement.inert = true;
-const render = mountWorkspace(workspaceElement, {open: openDialog});
+const render = mountWorkspace(workspaceElement, {open: openDialog, saveAcquisition});
 
-function displayProject(workspace) {
-    render(workspace);
+function displayProject(workspace, reloadAcquisition = false) {
+    render(workspace, reloadAcquisition);
     snapshot = workspace;
 
     const url = new URL(window.location.href);
@@ -30,6 +30,21 @@ function displayProject(workspace) {
 async function selectProject(id) {
     const workspace = await readProject(id);
     displayProject(workspace);
+}
+
+async function saveAcquisition(project, acquisition) {
+    if (opening) {
+        return false;
+    }
+
+    opening = true;
+    try {
+        const saved = await saveProjectSection(project, 'acquisition', acquisition);
+        displayProject(saved, true);
+        return true;
+    } finally {
+        opening = false;
+    }
 }
 
 async function showAbout(trigger) {
@@ -61,7 +76,7 @@ async function openDialog(name, trigger, summary) {
             const path = await chooseDirectory('load', snapshot?.projectPath ?? '');
             if (path) {
                 const workspace = await request('/api/projects/open', 'POST', {path});
-                displayProject(workspace);
+                displayProject(workspace, true);
             }
             return;
         }
