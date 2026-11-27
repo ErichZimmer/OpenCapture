@@ -45,13 +45,6 @@ def windows_directory(initial, title):
     if foreground:
         user.GetWindowRect(foreground, ct.byref(bounds))
 
-    def create_owner(parent, style):
-        return user.CreateWindowExW(
-            style, "STATIC", None, 0x80000000,  # WS_POPUP, hidden
-            bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top,
-            parent, None, None, None,
-        )
-
     ole.CoInitializeEx.argtypes = (pointer, wintypes.DWORD)
     ole.CoCreateInstance.argtypes = (ct.POINTER(guid), pointer, wintypes.DWORD, ct.POINTER(guid), pointer_out)
     ole.CoTaskMemFree.argtypes = (pointer,)
@@ -76,15 +69,6 @@ def windows_directory(initial, title):
     dialog_iid = guid_bytes("42f85136-db7e-439c-85f1-e4075d135fc8")  # IFileDialog
     item_iid = guid_bytes("43826d1e-e718-42ee-bc55-a1e261c37bfe")  # IShellItem
     with ExitStack() as resources:
-        # A local owner keeps the dialog above the active window without leaving that window
-        # disabled if Flask has to terminate the picker process.
-        owner = create_owner(foreground, 0x80) if foreground else None  # WS_EX_TOOLWINDOW
-        if not owner:
-            owner = create_owner(None, 0x88)  # WS_EX_TOOLWINDOW | WS_EX_TOPMOST
-        if not owner:
-            raise ct.WinError(ct.get_last_error())
-        resources.callback(user.DestroyWindow, owner)
-
         check(ole.CoInitializeEx(None, 2))  # COINIT_APARTMENTTHREADED
         resources.callback(ole.CoUninitialize)
         dialog = pointer()
@@ -99,6 +83,18 @@ def windows_directory(initial, title):
         resources.callback(release, folder)
         check(method(dialog, 12, pointer)(dialog, folder))  # SetFolder
         check(method(dialog, 17, wintypes.LPCWSTR)(dialog, title))  # SetTitle
+
+        # The dialog inherits the hidden owner's topmost position without sharing
+        # an input queue with the foreground application.
+        owner = user.CreateWindowExW(
+            0x88, "STATIC", None, 0x80000000,  # WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WS_POPUP
+            bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top,
+            None, None, None, None,
+        )
+        if not owner:
+            raise ct.WinError(ct.get_last_error())
+        resources.callback(user.DestroyWindow, owner)
+
         result = method(dialog, 3, wintypes.HWND)(dialog, owner)  # IModalWindow::Show
         if result & 0xffffffff == 0x800704c7:  # HRESULT_FROM_WIN32(ERROR_CANCELLED)
             return None
