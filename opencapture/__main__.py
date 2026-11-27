@@ -1,4 +1,8 @@
 import argparse
+import json
+import os
+import sys
+import tempfile
 from importlib import import_module
 from pathlib import Path
 
@@ -7,13 +11,58 @@ from filelock import Timeout
 from .adapter_registry import ADAPTER_EXPORTS, AdapterRegistry
 from .app import create_app
 from .capture_rig import BaslerOpenSyncRig, FixtureRig
+from .discovery import DeviceInventory
+from .experiment import load_experiment
 from .hardware import hardware_rig_factory
+from .project_folders import default_project_root, outside_state
+from .store import ROOT
 from .user_state import UserState
 from .validation import ProjectError
 
 
-def main():
-    parser = argparse.ArgumentParser(description='Open the local OpenCapture project workspace.')
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='OpenCapture capture host')
+    commands = parser.add_subparsers(dest='command', required=True)
+    serve = commands.add_parser('serve', help='open the local project workspace')
+    validate = commands.add_parser('validate', help='print a resolved experiment plan')
+    validate.add_argument('experiment', metavar='experiment.yaml')
+    validate.add_argument(
+        '--projects',
+        metavar='DIRECTORY',
+        help='authorized capture root',
+    )
+    commands.add_parser('devices', help='list devices using identification queries')
+    _serve_options(serve)
+
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    first = arguments[0] if arguments else ''
+    if not first or (first.startswith('-') and first not in ('-h', '--help')):
+        arguments.insert(0, 'serve')
+    args = parser.parse_args(arguments)
+
+    try:
+        if args.command == 'validate':
+            root = (
+                args.projects
+                or os.environ.get('OPENCAPTURE_PROJECT_ROOT')
+                or default_project_root(Path.home() / '.opencapture')
+            )
+            plan = load_experiment(args.experiment, {ROOT['id']: root})
+            print(json.dumps(plan.as_dict(), indent=2))
+        elif args.command == 'devices':
+            lock = os.environ.get('OPENCAPTURE_HOST_LOCK')
+            if not lock:
+                lock = Path(tempfile.gettempdir()) / 'opencapture-acquisition.lock'
+            state = (Path.home() / '.opencapture').resolve()
+            inventory = DeviceInventory(outside_state(lock, state))
+            print(json.dumps(inventory.snapshot(refresh=True), indent=2))
+        else:
+            _serve(serve, args)
+    except (OSError, ProjectError, Timeout) as error:
+        parser.error(str(error))
+
+
+def _serve_options(parser):
     parser.add_argument(
         '--projects',
         metavar='DIRECTORY',
@@ -48,8 +97,9 @@ def main():
         action='store_true',
         help='verify the complete local app-data manifest',
     )
-    args = parser.parse_args()
 
+
+def _serve(parser, args):
     if args.install_adapter and args.install_adapter[0] not in ADAPTER_EXPORTS:
         parser.error('Choose genicam or opensync for --install-adapter.')
 

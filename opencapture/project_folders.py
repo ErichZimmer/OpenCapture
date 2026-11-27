@@ -86,6 +86,24 @@ def host_directory(root, value):
     return parent
 
 
+def capture_destination(roots, root_id, relative):
+    if not isinstance(root_id, str) or root_id not in roots:
+        raise ProjectError('Choose an authorized capture root.')
+    if not isinstance(relative, str):
+        raise ProjectError('Choose a folder relative to the capture root.')
+
+    state = (Path.home() / '.opencapture').resolve()
+    folder = outside_state(roots[root_id], state)
+    parts = relative.split('/') if relative else ()
+    for part in parts:
+        folder = safe_child(folder, part)
+
+    if not folder.is_dir() or not os.access(folder, os.W_OK | os.X_OK):
+        raise ProjectError('Choose an existing, writable capture folder.')
+
+    return outside_state(folder, state)
+
+
 def storage_lock(path):
     try:
         metadata = path.lstat()

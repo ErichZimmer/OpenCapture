@@ -1,0 +1,163 @@
+# Experiment YAML v1
+
+Run `opencapture validate experiment.yaml` on the capture host to print the
+resolved acquisition plan as JSON. Validation reads the experiment and its
+equipment profiles. It checks the destination without creating a dataset or
+contacting a device. A validation error exits with status 2.
+
+The following experiment requests three A/B pairs from one Basler camera.
+OpenSync output 2 drives camera input Line1. Output 1 drives the diode.
+
+```yaml
+schema_version: 1
+name: Jet experiment
+destination: {root: projects, folder: ""}
+capture:
+  mode: double_exposure_ab
+  samples: 3
+  timing: free_run
+  repetition_frequency_hz: 5
+  interframe_us: 400
+  start: software
+  on_overtrigger: stop
+cameras:
+  - alias: cam0
+    serial: "40192001"
+    pixel_format: Mono8
+    exposure_us: 300
+    trigger_input: Line1
+    trigger_edge: rising
+    profile: {id: ace2, name: Basler ace 2, adapter: GenICam}
+opensync:
+  device: "opensync:SYNC001"
+  sequence_profile: piv-v1
+  profile:
+    id: sync-standard
+    name: OpenSync
+    adapter: OpenSync
+    outputChannels: 8
+    triggerChannels: 1
+    gateChannels: 1
+  laser_profile: {id: diode, name: OpenLDS, kind: diode}
+  outputs:
+    - diode-1
+    - camera-0
+    - unassigned
+    - unassigned
+    - unassigned
+    - unassigned
+    - unassigned
+    - unassigned
+  trigger: [disabled]
+  gate: [disabled]
+```
+
+## Capture and timing
+
+| Mode | Frame roles in sample order | Frames per camera for N samples | Illumination pulses per sample |
+| --- | --- | ---: | ---: |
+| `single_exposure` | Single exposure | N | 1 |
+| `double_exposure_ab` (Double Exposure) | A, then B | 2N | 2 |
+| `autocorrelation` | One exposure containing both pulses | N | 2 |
+
+For a single exposure, change the example's `mode` to `single_exposure`.
+For autocorrelation, select `autocorrelation` and set `interframe_us: 60`
+to put the second pulse inside the 300 µs exposure.
+
+The browser label is **Interframe time (µs)**. Its value specifies programmed
+A–B spacing in Double Exposure and programmed illumination pulse separation
+in Autocorrelation. The resolved sequence records ordered nominal events
+relative to the first event of the sample, with one-based camera and
+illumination outputs. A/B schedules two camera edges and two light pulses.
+Autocorrelation schedules one camera edge and two light pulses. The plan
+records `programmed_ab_spacing_us` for A/B and
+`programmed_illumination_separation_us` for both two-pulse modes. Physical
+edge timing, camera latency and successful frame receipt require bench or
+run evidence.
+
+- `samples` is an integer from 1 to 1,000,000. Double Exposure uses **Pair
+  count**. Each camera exposure is 1–1,000,000 whole µs. Two-pulse spacing
+  uses the same range and defaults to 60 µs. Single exposure ignores spacing.
+- `timing: free_run` uses the OpenSync repetition frequency in Hz. A blank
+  or omitted frequency resolves to 1 Hz. The minimum is 0.001 Hz. The
+  exposure must fit in the sample period, including the offset of B.
+- `timing: hardware` requires one active OpenSync trigger input
+  (`rising` or `falling`). Omit the repetition frequency. Optional
+  `trigger_delay_us` and `trigger_skips` specify a nonnegative delay and
+  a whole number of skipped input triggers. Free run uses disabled trigger
+  inputs. Each gate input takes `disabled`, `active-high` or `active-low`.
+- `start` independently selects `software` (default) or `physical` run
+  start. `on_overtrigger` accepts `stop` (default) or `continue`.
+- `pulse_energy_percent` defaults to 25 and accepts whole percentages from
+  0 to 100. `warm_up_triggers` is optional. Both trigger counts use the
+  saved project's integer range of 0 through 2⁵³ − 1. `save_tiffs` preserves
+  the project's output choice and defaults to true.
+
+## Equipment and routing
+
+Assign one to eight unique slots `cam0` through `cam7` and quote each camera
+serial as text. Supported unpacked formats are Mono8, Mono10, Mono12 and
+Mono16. Each camera has a numbered input such as Line1 and a `rising` or
+`falling` activation edge. Give the corresponding `camera-0` through
+`camera-7` function exactly one position in the OpenSync outputs list.
+The resolved camera records that position as `opensync_output`.
+
+Supply all output, trigger and gate positions declared by the synchronizer
+profile. List spare outputs as `unassigned`. Diodes use `diode-1` for each
+pulse. Flashlamp profiles use `flashlamp-1` and `q-switch-1` for the first
+oscillator. Two-pulse modes also require `flashlamp-2` and `q-switch-2`.
+The illumination event names the output that emits the light pulse (the
+Q-switch for a flashlamp). The full routing and oscillator parameters stay
+in the plan for subsequent device programming.
+
+A profile field accepts either an embedded OpenCapture profile record or a
+relative file name, for example `profile: profiles/camera-ace2.json`.
+Place referenced YAML or JSON files under the experiment directory.
+The existing library JSON format includes an optional matching `type`
+(`camera`, `laser` or `synchronizer`). Each file is read once during
+resolution. The snapshot contains the validated values. Camera exposure,
+minimum A/B spacing, frame rate, light pulse separation and sample frequency
+are checked against applicable supplied limits.
+
+PyYAML's SafeLoader reads one UTF-8 document of up to 256 KiB per file.
+The schema permits ordinary mappings, lists and scalar values. Field
+names must be unique strings. Tags, anchors, aliases, merge keys, more
+than 32 nesting levels, more than 8,192 nodes, and scalars longer than
+4,096 characters are rejected.
+
+## Destinations and saved projects
+
+The host authorizes the root. The CLI's `projects` root comes from
+`--projects DIRECTORY`, `OPENCAPTURE_PROJECT_ROOT`, or the existing
+`~/OpenCapture Projects` directory, in that order. Use an empty `folder`
+for the root itself or a slash-separated relative path to an existing,
+writable directory. The planner checks each component for traversal,
+links and unsafe folder names, and keeps datasets outside
+`~/.opencapture`. A future writer must recheck access before creation.
+
+Python callers use `load_experiment(path, roots)` or
+`load_project_plan(folder, roots, destination)` from
+`opencapture.experiment`. Supply a trusted mapping such as
+`{'projects': capture_root}` and the same destination selection as in YAML.
+Both return a frozen `CapturePlan`. Call `as_dict()` to obtain a detached
+copy for the acquisition service or reporting.
+
+The project resolver reads `project.json`, giving its `setupRecords`
+precedence over the local `opensync.json` catalog. V2 projects can supply
+all assigned equipment in `setupRecords` alone. Existing projects supply
+the exposure, sample timing, slot and output assignments. V2 has no stored
+pixel format, camera input or camera edge, so its plan uses Mono8, Line1
+and rising. The OpenSync selector uses the saved serial when available
+and the saved port for older registrations. The caller can select `start`
+and `on_overtrigger` when resolving a project.
+
+## Device inventory and server
+
+`opencapture devices` prints the host inventory and any discovery issues.
+It uses the host acquisition lock, identifies OpenSync over serial and
+enumerates GenTL device information with the cameras closed. The only
+serial commands are identification and its associated error query.
+
+`opencapture serve --port 5107` starts the existing workspace.
+`python -m opencapture --port 5107` and the other existing workspace flags
+continue to work.

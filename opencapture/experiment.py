@@ -1,0 +1,482 @@
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+
+from .profiles import PROFILE_CATEGORIES, validate_profile
+from .project_folders import capture_destination, outside_state, safe_child
+from .sequence import SEQUENCE_PROFILE, plan_sequence
+from .setup_catalog import DEVICE_TYPES, with_saved_records
+from .store import SAMPLES, contained_path, finite_number
+from .user_state import read_regular_file
+from .validation import (
+    ACQUISITION_DEFAULTS,
+    CAMERA_SLOTS,
+    ProjectError,
+    acquisition_settings,
+    camera_identity,
+    catalog_index,
+    object_fields,
+    validate_cameras,
+    validate_synchronizer,
+)
+
+MAX_YAML_BYTES = 256 * 1024
+CAPTURE_SETTINGS = {
+    'mode': 'mode',
+    'samples': 'sampleCount',
+    'interframe_us': 'interframeUs',
+    'pulse_energy_percent': 'pulseEnergyPercent',
+    'repetition_frequency_hz': 'repetitionFrequencyHz',
+    'trigger_skips': 'triggerSkips',
+    'trigger_delay_us': 'triggerDelayUs',
+    'warm_up_triggers': 'warmUpTriggers',
+    'save_tiffs': 'saveTiffs',
+}
+PIXEL_FORMATS = ('Mono8', 'Mono10', 'Mono12', 'Mono16')
+
+
+class _ExperimentLoader(yaml.SafeLoader):
+    depth = 0
+    nodes = 0
+
+    def compose_node(self, parent, index):
+        self.nodes += 1
+        if self.depth >= 32 or self.nodes > 8192:
+            raise ProjectError('The YAML document is too complex.')
+
+        event = self.peek_event()
+        if event.anchor is not None or event.tag is not None:
+            raise ProjectError('YAML anchors, aliases and tags are unsupported.')
+        if isinstance(event, yaml.ScalarEvent) and len(event.value) > 4096:
+            raise ProjectError('The YAML scalar is too long.')
+
+        self.depth += 1
+        try:
+            node = super().compose_node(parent, index)
+        finally:
+            self.depth -= 1
+
+        kind = node.tag.removeprefix('tag:yaml.org,2002:')
+        if kind not in ('map', 'seq', 'str', 'int', 'float', 'null', 'bool'):
+            raise ProjectError(f'Unsupported YAML value type: {kind}.')
+        return node
+
+    def construct_mapping(self, node, deep=False):
+        result = {}
+        for key_node, value_node in node.value:
+            if key_node.tag != 'tag:yaml.org,2002:str':
+                raise ProjectError('YAML field names must be strings.')
+            key = key_node.value
+            if key in result:
+                raise ProjectError(f'Duplicate YAML field: {key}.')
+            result[key] = self.construct_object(value_node, deep=deep)
+
+        return result
+
+
+# JSON profile exports may encode a float as 1e-06 without a decimal point.
+_ExperimentLoader.add_implicit_resolver(
+    'tag:yaml.org,2002:float',
+    re.compile(r'^[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)[eE][-+]?[0-9]+$'),
+    list('-+.0123456789'),
+)
+
+
+def _read_yaml(path):
+    contents = read_regular_file(path, limit=MAX_YAML_BYTES)
+    try:
+        return yaml.load(contents.decode('utf-8-sig'), Loader=_ExperimentLoader)
+    except (UnicodeError, ValueError, yaml.YAMLError) as error:
+        raise ProjectError(f'Invalid {path.name}: {error}') from error
+
+
+@dataclass(frozen=True, slots=True)
+class CapturePlan:
+    """
+    Hold a resolved acquisition plan as an immutable JSON snapshot.
+
+    The resolvers create plans after validating all settings and routing.
+    Use as_dict() for an independent, serializable copy of the snapshot.
+    """
+
+    snapshot: str
+
+    def as_dict(self):
+        return json.loads(self.snapshot)
+
+
+def _text(value, label):
+    if (
+        not isinstance(value, str)
+        or not value.strip()
+        or len(value) > 120
+        or not value.isprintable()
+    ):
+        raise ProjectError(f'Invalid {label}.')
+
+    return value.strip()
+
+
+def _profile(source, kind, directory, cache):
+    if isinstance(source, str):
+        if directory is None:
+            raise ProjectError('Saved project profiles must be embedded.')
+
+        path = directory
+        for part in source.split('/'):
+            path = safe_child(path, part)
+
+        if path not in cache:
+            cache[path] = _read_yaml(path)
+        source = cache[path]
+
+    if not isinstance(source, dict):
+        raise ProjectError(f'Expected a {kind} profile record.')
+
+    record = dict(source)
+    if record.pop('type', kind) != kind:
+        raise ProjectError(f'Expected a {kind} profile.')
+    identifier = _text(record.pop('id', None), 'profile ID')
+
+    return validate_profile(PROFILE_CATEGORIES[kind], record, identifier)
+
+
+def _capture(value):
+    required = ('mode', 'samples', 'timing')
+    policy = ('timing', 'start', 'on_overtrigger')
+    object_fields(value, (*CAPTURE_SETTINGS, *policy), required)
+    timing = value['timing']
+    if timing not in ('free_run', 'hardware'):
+        raise ProjectError('Choose free_run or hardware sample timing.')
+    start = value.get('start', 'software')
+    if start not in ('software', 'physical'):
+        raise ProjectError('Choose a software or physical run start.')
+    overtrigger = value.get('on_overtrigger', 'stop')
+    if overtrigger not in ('stop', 'continue'):
+        raise ProjectError('Choose stop or continue for overtrigger.')
+
+    settings = ACQUISITION_DEFAULTS.copy()
+    for field, key in CAPTURE_SETTINGS.items():
+        if field in value:
+            settings[key] = value[field]
+    settings['triggerMode'] = 'free' if timing == 'free_run' else 'triggered'
+    acquisition_settings(settings)
+
+    capture = {field: settings[key] for field, key in CAPTURE_SETTINGS.items()}
+    if capture['mode'] == 'single_exposure':
+        capture['interframe_us'] = None
+    if timing == 'free_run':
+        trigger_fields = ('trigger_delay_us', 'trigger_skips')
+        if any(capture[key] is not None for key in trigger_fields):
+            raise ProjectError('Trigger delay and skips require hardware timing.')
+        if capture['repetition_frequency_hz'] is None:
+            capture['repetition_frequency_hz'] = 1
+    elif capture['repetition_frequency_hz'] is not None:
+        raise ProjectError('Repetition frequency requires free-run timing.')
+
+    return {
+        **capture,
+        'timing': timing,
+        'start': start,
+        'on_overtrigger': overtrigger,
+    }
+
+
+def _channels(value, count, choices):
+    if not isinstance(value, list) or len(value) != count:
+        raise ProjectError('Assign each OpenSync input in the profile.')
+    if any(item not in choices for item in value):
+        raise ProjectError('Unsupported OpenSync input function.')
+
+    return value
+
+
+def _opensync(value, capture, directory, cache):
+    fields = ('device', 'profile', 'laser_profile', 'outputs', 'trigger', 'gate')
+    object_fields(value, (*fields, 'sequence_profile'), fields)
+    if value.get('sequence_profile', SEQUENCE_PROFILE) != SEQUENCE_PROFILE:
+        raise ProjectError('Unsupported OpenSync sequence profile.')
+
+    profile = _profile(value['profile'], 'synchronizer', directory, cache)
+    trigger = _channels(
+        value['trigger'],
+        profile['triggerChannels'],
+        ('disabled', 'rising', 'falling'),
+    )
+    gate = _channels(
+        value['gate'],
+        profile['gateChannels'],
+        ('disabled', 'active-high', 'active-low'),
+    )
+    active = sum(edge != 'disabled' for edge in trigger)
+    if active != int(capture['timing'] == 'hardware'):
+        message = (
+            'Enable one trigger input for hardware timing '
+            'and zero for free run.'
+        )
+        raise ProjectError(message)
+
+    laser = _profile(value['laser_profile'], 'laser', directory, cache)
+
+    return {
+        'device': _text(value['device'], 'OpenSync device selector'),
+        'profile': profile,
+        'laser_profile': laser,
+        'outputs': value['outputs'],
+        'trigger': trigger,
+        'gate': gate,
+        'sequence_profile': SEQUENCE_PROFILE,
+    }
+
+
+def _cameras(rows, directory, cache):
+    if not isinstance(rows, list) or not 1 <= len(rows) <= len(CAMERA_SLOTS):
+        raise ProjectError('Assign one to eight cameras.')
+
+    fields = (
+        'alias',
+        'serial',
+        'pixel_format',
+        'exposure_us',
+        'trigger_input',
+        'trigger_edge',
+        'profile',
+    )
+    cameras = []
+    aliases = set()
+    serials = set()
+    for row in rows:
+        object_fields(row, fields, fields)
+        alias = row['alias']
+        serial = _text(row['serial'], 'Basler serial number')
+        if alias not in CAMERA_SLOTS or alias in aliases or serial in serials:
+            raise ProjectError('Choose unique slots cam0–cam7 and serials.')
+        aliases.add(alias)
+        serials.add(serial)
+
+        if row['pixel_format'] not in PIXEL_FORMATS:
+            raise ProjectError('Choose an unpacked monochrome pixel format.')
+        exposure = row['exposure_us']
+        if type(exposure) is not int or not 1 <= exposure <= 1_000_000:
+            raise ProjectError('Set exposure to 1–1,000,000 whole µs.')
+        line = _text(row['trigger_input'], 'camera trigger input')
+        if not re.fullmatch(r'Line[0-9]+', line):
+            raise ProjectError('Choose a numbered camera trigger input.')
+        if row['trigger_edge'] not in ('rising', 'falling'):
+            raise ProjectError('Choose a rising or falling camera trigger edge.')
+
+        camera = {
+            **row,
+            'serial': serial,
+            'trigger_input': line,
+            'profile': _profile(row['profile'], 'camera', directory, cache),
+        }
+        cameras.append(camera)
+
+    return sorted(cameras, key=lambda camera: camera['alias'])
+
+
+def _resolve(document, roots, directory=None):
+    fields = (
+        'schema_version',
+        'name',
+        'destination',
+        'capture',
+        'opensync',
+        'cameras',
+    )
+    object_fields(document, fields, fields)
+    version = document['schema_version']
+    if type(version) is not int or version != 1:
+        raise ProjectError('Unsupported experiment schema version.')
+    name = _text(document['name'], 'experiment name')
+
+    destination = document['destination']
+    object_fields(destination, ('root', 'folder'), ('root', 'folder'))
+    folder = capture_destination(
+        roots,
+        destination['root'],
+        destination['folder'],
+    )
+
+    cache = {}
+    capture = _capture(document['capture'])
+    opensync = _opensync(document['opensync'], capture, directory, cache)
+    cameras = _cameras(document['cameras'], directory, cache)
+    sequence = plan_sequence(capture, cameras, opensync)
+
+    snapshot = {
+        'schema_version': version,
+        'name': name,
+        'destination': {**destination, 'path': str(folder)},
+        'capture': capture,
+        'opensync': opensync,
+        'cameras': cameras,
+        'sequence': sequence,
+    }
+    return CapturePlan(json.dumps(snapshot, sort_keys=True, allow_nan=False))
+
+
+def load_experiment(path, roots):
+    """
+    Resolve an experiment YAML file and its relative equipment profiles.
+
+    Supply a file path and a trusted mapping of root IDs to host directories.
+    Returns a frozen CapturePlan. Invalid input raises ProjectError and
+    filesystem failures may raise OSError. Resolution only reads files.
+    """
+    path = Path(path)
+    return _resolve(_read_yaml(path), roots, path.parent.resolve())
+
+
+def _project_document(project, ids, destination, start, on_overtrigger):
+    assignments = project['cameras']
+    sync = project['synchronizer']
+    validate_cameras(assignments, ids)
+    validate_synchronizer(sync, ids, allow_legacy_inputs=True)
+    if sync['deviceId'] is None or sync['laserProfileId'] is None:
+        raise ProjectError('Assign an OpenSync device and a laser profile.')
+
+    saved_settings = project.get('acquisition', ACQUISITION_DEFAULTS)
+    settings = acquisition_settings(saved_settings)
+    capture = {field: settings[key] for field, key in CAPTURE_SETTINGS.items()}
+    if settings['triggerMode'] == 'free':
+        capture.update(
+            timing='free_run',
+            trigger_skips=None,
+            trigger_delay_us=None,
+        )
+    else:
+        capture.update(timing='hardware', repetition_frequency_hz=None)
+    capture.update(start=start, on_overtrigger=on_overtrigger)
+
+    cameras = []
+    for assignment in assignments:
+        device = ids['cameraDevices'][assignment['deviceId']]
+        manufacturer, serial = camera_identity(device)
+        if manufacturer != 'basler' or not isinstance(device.get('serial'), str):
+            raise ProjectError('Assign a Basler camera with a serial number.')
+
+        cameras.append(
+            {
+                'alias': assignment['slot'],
+                'serial': serial,
+                'pixel_format': 'Mono8',
+                'exposure_us': settings['exposureUs'],
+                'trigger_input': 'Line1',
+                'trigger_edge': 'rising',
+                'profile': ids['cameraProfiles'][assignment['profileId']],
+            }
+        )
+
+    device = ids['devices'][sync['deviceId']]
+    selector = device.get('port')
+    if device.get('serial'):
+        selector = 'opensync:' + _text(device['serial'], 'OpenSync serial')
+    elif device['id'].startswith('opensync:'):
+        selector = device['id']
+
+    inputs = {}
+    for kind in ('trigger', 'gate'):
+        selection = sync[kind]
+        inputs[kind] = [selection] if isinstance(selection, str) else selection
+
+    return {
+        'schema_version': 1,
+        'name': project['name'],
+        'destination': destination,
+        'capture': capture,
+        'cameras': cameras,
+        'opensync': {
+            'device': selector,
+            'profile': ids['profiles'][sync['profileId']],
+            'laser_profile': ids['laserProfiles'][sync['laserProfileId']],
+            'outputs': sync['outputs'],
+            **inputs,
+        },
+    }
+
+
+def _unique_fields(pairs):
+    record = {}
+    for key, value in pairs:
+        if key in record:
+            raise ProjectError(f'Duplicate saved project field: {key}.')
+        record[key] = value
+
+    return record
+
+
+def _saved_record(path):
+    contents = read_regular_file(path)
+    try:
+        return json.loads(
+            contents.decode('utf-8-sig'),
+            object_pairs_hook=_unique_fields,
+            parse_float=finite_number,
+            parse_constant=finite_number,
+        )
+    except (ValueError, RecursionError) as error:
+        raise ProjectError(f'Invalid {path.name}: {error}') from error
+
+
+def load_project_plan(
+    folder,
+    roots,
+    destination,
+    *,
+    start='software',
+    on_overtrigger='stop',
+):
+    """
+    Resolve a saved project using its project-owned equipment definitions.
+
+    Supply the project directory, trusted root mapping and destination
+    selection (root ID and relative folder). Start and overtrigger select
+    run policies absent from v2 projects. Returns a frozen CapturePlan.
+    Invalid settings raise ProjectError. File access may raise OSError.
+    This reads saved records without opening devices or a profile library.
+    """
+    state = (Path.home() / '.opencapture').resolve()
+    folder = outside_state(folder, state)
+    project = _saved_record(contained_path(folder, 'project.json'))
+    try:
+        schema = project['schemaVersion']
+        setup_version = project.get('setupVersion', 1)
+        if (
+            type(schema) is not int
+            or schema != 1
+            or type(setup_version) is not int
+            or setup_version not in (1, 2)
+        ):
+            raise ProjectError('Unsupported saved project version.')
+
+        legacy = contained_path(folder, 'opensync.json')
+        if setup_version == 1 or legacy.exists():
+            definitions = _saved_record(legacy)
+        else:
+            definitions = _saved_record(SAMPLES / 'opensync.json')
+            for category in (*DEVICE_TYPES, *PROFILE_CATEGORIES.values()):
+                definitions[category] = []
+
+        for records in project.get('setupRecords', {}).values():
+            identifiers = [row['id'] for row in records]
+            if len(set(identifiers)) != len(identifiers):
+                raise ProjectError('Duplicate saved equipment ID.')
+
+        definitions = with_saved_records(definitions, project)
+        ids = catalog_index(definitions)
+        document = _project_document(
+            project,
+            ids,
+            destination,
+            start,
+            on_overtrigger,
+        )
+    except (AttributeError, KeyError, TypeError, IndexError) as error:
+        raise ProjectError(f'Invalid saved project setup: {error}') from error
+
+    return _resolve(document, roots)
