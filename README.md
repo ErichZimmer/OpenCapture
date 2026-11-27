@@ -16,7 +16,7 @@ On Linux, use `python3 -m venv .venv` and `.venv/bin/python`. Open [OpenCapture]
 
 ## Projects
 
-In **Projects → Create Project**, **Browse...** opens the capture host’s system folder picker at the user’s home directory. Select the parent directory or paste its path into **Parent folder**. OpenCapture creates a folder with the project name inside it. The default parent is `.opencapture/projects/` in the launch directory, configurable with `--projects DIRECTORY` or `OPENCAPTURE_PROJECT_ROOT`.
+In **Projects → Create Project**, **Browse...** opens the capture host’s system folder picker at the user’s home directory. Select the parent directory or paste its path into **Parent folder**. OpenCapture creates a folder with the project name inside it. The default parent is `~/.opencapture/projects/`. Use `--projects DIRECTORY` or `OPENCAPTURE_PROJECT_ROOT` to use an existing project root, including projects stored in a previous launch directory.
 
 **Projects → Load Project…** also starts in the user’s home directory. Select the OpenCapture project directory containing `project.json`. OpenCapture remembers projects opened outside the default directory across restarts. If the directory lacks a valid OpenCapture project, a modal identifies the selected directory and the current project stays open.
 
@@ -26,7 +26,7 @@ In **Projects → Create Project**, **Browse...** opens the capture host’s sys
 
 ## Shared profiles
 
-Open **Profiles** to create, edit or delete camera, synchronizer and laser profiles. The library lives in `~/.opencapture/profiles/catalog.json` and is shared across capture roots and projects for that user. The optional `OPENCAPTURE_PROFILE_ROOT` overrides the location. **Laser Profiles** opens blank. Selecting a profile loads its Flashlamp or Diode fields. Deleting requires confirmation.
+Open **Profiles** to create, edit or delete camera, synchronizer and laser profiles. The library lives in `~/.opencapture/profiles/catalog.json` and is shared across capture roots and projects for that user. OpenCapture seeds a new library from the default profiles in the installed package. The optional `OPENCAPTURE_PROFILE_ROOT` overrides the location. **Laser Profiles** opens blank. Selecting a profile loads its Flashlamp or Diode fields. Deleting requires confirmation.
 
 Each project retains the definitions used for its saved assignments. Edits to the library are available throughout setup. If a shared profile is deleted, a project already using it can still resolve its assignment from the saved copy. Changing a synchronizer's channel counts takes effect in the routing editor when its assignment is saved.
 

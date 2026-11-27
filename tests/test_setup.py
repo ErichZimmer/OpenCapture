@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -35,6 +36,37 @@ class SetupTests(unittest.TestCase):
     def profile(self, category, identifier, record):
         revision = self.ok(self.client.get("/api/profiles"))["revision"]
         return self.ok(self.client.put(f"/api/profiles/{category}/{identifier}", json={"revision": revision, "profile": record}))
+
+    def test_default_state_uses_the_home_directory(self):
+        home = self.base / "operator"
+        launch = self.base / "launch directory"
+        home.mkdir()
+        launch.mkdir()
+        state = home / ".opencapture"
+
+        with (
+            patch.dict(os.environ),
+            patch.object(Path, "home", return_value=home),
+            patch.object(Path, "cwd", return_value=launch),
+        ):
+            os.environ.pop("OPENCAPTURE_PROJECT_ROOT", None)
+            os.environ.pop("OPENCAPTURE_PROFILE_ROOT", None)
+            client = create_app(inventory=self.inventory).test_client()
+            library = self.ok(client.get("/api/projects"))
+            self.assertEqual(Path(library["root"]["path"]), state / "projects")
+            self.assertTrue((state / "profiles" / "catalog.json").is_file())
+            self.assertFalse((launch / ".opencapture").exists())
+
+            created = self.ok(client.post("/api/projects", json={"name": "Installed capture"}))
+            self.assertEqual(Path(created["projectPath"]), state / "projects" / "Installed capture")
+            restarted = create_app(inventory=self.inventory).test_client()
+            reopened = self.ok(restarted.get("/api/projects/" + created["project"]["id"]))
+            self.assertEqual(reopened["project"], created["project"])
+
+            override = self.base / "configured projects"
+            os.environ["OPENCAPTURE_PROJECT_ROOT"] = str(override)
+            client = create_app(inventory=self.inventory).test_client()
+            self.assertEqual(Path(self.ok(client.get("/api/projects"))["root"]["path"]), override)
 
     def test_empty_host_named_folders_real_tree_notes_and_retry(self):
         self.assertEqual(self.ok(self.client.get("/api/projects"))["projects"], [])

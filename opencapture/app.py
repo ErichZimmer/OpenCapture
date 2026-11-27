@@ -53,7 +53,7 @@ def create_app(project_root=None, *, profile_root=None, demo=False, inventory=No
         MAX_CONTENT_LENGTH=MAX_RECORD_BYTES,
         TRUSTED_HOSTS=["localhost", "127.0.0.1", "[::1]"],
     )
-    root = project_root or os.environ.get("OPENCAPTURE_PROJECT_ROOT") or Path.cwd() / ".opencapture" / "projects"
+    root = project_root or os.environ.get("OPENCAPTURE_PROJECT_ROOT") or Path.home() / ".opencapture" / "projects"
     profile_root = profile_root or os.environ.get("OPENCAPTURE_PROFILE_ROOT")
     if not profile_root:
         profile_root = Path(root) / ".profiles" if demo else Path.home() / ".opencapture" / "profiles"
