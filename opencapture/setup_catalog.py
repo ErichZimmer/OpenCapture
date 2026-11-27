@@ -1,8 +1,8 @@
 """Combine the shared setup library and live discovery with project-owned assignment records."""
 
 from .profiles import PROFILE_TYPES
-from .validation import CAMERA_OUTPUT_FUNCTIONS
 from .validation import camera_identity
+from .validation import is_out_of_range_camera_output
 
 DEVICE_TYPES = ('cameraDevices', 'devices')
 
@@ -71,7 +71,7 @@ def workspace_catalog(saved, project, library, inventory, demo):
     result['outputFunctions'] = [
         function
         for function in saved['outputFunctions']
-        if not function['id'].startswith('camera-') or function['id'] in CAMERA_OUTPUT_FUNCTIONS
+        if not is_out_of_range_camera_output(function['id'])
     ]
 
     used = profile_ids(project)

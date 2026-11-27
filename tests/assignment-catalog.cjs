@@ -28,6 +28,21 @@ async function configureSmallCatalog(folder) {
     };
     catalog.profiles.push(archivedProfile);
 
+    catalog.outputFunctions.push(
+        {
+            id: 'camera-illuminator',
+            name: 'Camera illuminator'
+        },
+        {
+            id: 'camera-8',
+            name: 'cam8'
+        },
+        {
+            id: 'camera-11',
+            name: 'cam11'
+        }
+    );
+
     // A newly exposed channel must pick the inactive function by ID, independent of catalog order.
     catalog.outputFunctions.reverse();
     catalog.triggerFunctions.reverse();
@@ -249,10 +264,12 @@ async function verifyAssignmentCatalog(t) {
     }
 
     const second = assignment.getByLabel('Channel 2 function');
+    const third = assignment.getByLabel('Channel 3 function');
     const eighth = assignment.getByLabel('Channel 8 function');
     await second.selectOption('diode-1');
+    await third.selectOption('camera-illuminator');
     assert.deepEqual(
-        await eighth.locator('option[value^="camera-"]').allTextContents(),
+        await eighth.locator('option').filter({hasText: /^cam[0-9]+$/}).allTextContents(),
         ['cam7', 'cam6', 'cam5', 'cam4', 'cam3', 'cam2', 'cam1', 'cam0']
     );
     await eighth.selectOption('camera-6');
@@ -281,12 +298,14 @@ async function verifyAssignmentCatalog(t) {
     assert.equal(compact.profileId, 'sync-lab');
     assert.equal(compact.outputs.length, 4);
     assert.equal(compact.outputs[1], 'diode-1');
+    assert.equal(compact.outputs[2], 'camera-illuminator');
     assert.deepEqual(compact.trigger, []);
     assert.deepEqual(compact.gate, ['active-high', 'active-low']);
 
     await page.reload();
     await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
     assert.equal(await gate2.inputValue(), 'active-low');
+    assert.equal(await third.inputValue(), 'camera-illuminator');
     await mainDevice.check();
     assert.equal(await eighth.inputValue(), 'unassigned');
     assert.equal(await trigger.inputValue(), 'disabled');

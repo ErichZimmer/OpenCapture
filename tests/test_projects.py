@@ -377,8 +377,12 @@ class ProjectAPITests(unittest.TestCase):
             {'id': f'camera-{index}', 'name': f'cam{index}'}
             for index in range(8, 12)
         )
-        custom = {'id': 'lab/monitor', 'name': 'Bench monitor'}
-        catalog['outputFunctions'].append(custom)
+        catalog['outputFunctions'].extend(
+            [
+                {'id': 'lab/monitor', 'name': 'Bench monitor'},
+                {'id': 'camera-illuminator', 'name': 'Camera illuminator'},
+            ]
+        )
         catalog_path.write_text(json.dumps(catalog), encoding='utf-8')
         original_catalog = catalog_path.read_bytes()
         project_path = self.folder / 'project.json'
@@ -432,12 +436,16 @@ class ProjectAPITests(unittest.TestCase):
                 self.assertEqual(rejected.status_code, 422)
                 self.assertEqual(project_path.read_bytes(), original_project)
 
-        non_camera = [
-            function['id']
-            for function in functions
-            if not function['id'].startswith('camera-')
+        assignment['outputs'] = [
+            'unassigned',
+            'flashlamp-1',
+            'q-switch-1',
+            'flashlamp-2',
+            'q-switch-2',
+            'diode-1',
+            'lab/monitor',
+            'camera-illuminator',
         ]
-        assignment['outputs'] = [*non_camera, 'camera-7']
         response = self.client.put(
             self.url + '/synchronizer',
             json={

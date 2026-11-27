@@ -1,5 +1,6 @@
 """Validation at the JSON API and project-file boundaries."""
 
+import re
 from sys import float_info
 
 
@@ -234,6 +235,26 @@ def validate_input_channels(value, count, functions, label, allow_legacy):
         existing_id(function, functions, input_label)
 
 
+def is_out_of_range_camera_output(identifier):
+    """
+    Identify a numeric camera route outside the v2 slot range.
+
+    Parameters
+    ----------
+    identifier : str
+        Output function ID from a validated catalog.
+
+    Returns
+    -------
+    bool
+        True for numbered camera routes other than camera-0 through
+        camera-7. Non-camera function IDs return False.
+    """
+    camera_route = re.fullmatch(r'camera-[0-9]+', identifier)
+
+    return camera_route is not None and identifier not in CAMERA_OUTPUT_FUNCTIONS
+
+
 def validate_synchronizer(value, ids, *, allow_legacy_inputs=False):
     fields = (
         'deviceId',
@@ -292,7 +313,7 @@ def validate_synchronizer(value, ids, *, allow_legacy_inputs=False):
 
     for output in outputs:
         existing_id(output, ids['outputFunctions'], 'output function')
-        if output.startswith('camera-') and output not in CAMERA_OUTPUT_FUNCTIONS:
+        if is_out_of_range_camera_output(output):
             message = 'Choose a camera output from cam0 through cam7.'
             raise ProjectError(message)
 
