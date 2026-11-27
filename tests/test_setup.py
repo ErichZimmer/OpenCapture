@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from opencapture.app import create_app
-from opencapture.discovery import scan_genicam, scan_opensync
+from opencapture.discovery import DeviceInventory, scan_genicam, scan_opensync
 
 
 class SetupTests(unittest.TestCase):
@@ -113,6 +113,54 @@ class SetupTests(unittest.TestCase):
         final = self.ok(self.client.put(url + "/synchronizer", json={"revision": 4, "synchronizer": {"deviceId": None, "registrations": []}}))
         self.assertEqual((final["opensync"]["devices"], final["opensync"]["cameraDevices"]), ([], []))
 
+    def test_legacy_camera_matches_a_single_physical_serial(self):
+        create_app(self.base / "legacy", profile_root=self.base / "profiles", demo=True)
+        live = create_app(self.base / "legacy", profile_root=self.base / "profiles", inventory=self.inventory).test_client()
+        camera = {"id": "gentl:Basler:40192001", "serial": "40192001", "model": "a2a1920-160um",
+                  "name": "Basler a2a1920-160um", "connection": "USB3", "port": "USB", "connected": True}
+        self.detected["cameraDevices"] = [camera]
+        url = "/api/projects/jet-experiment"
+        first = self.ok(live.get(url))
+        rows = first["opensync"]["cameraDevices"]
+        self.assertEqual([(r["id"], r["connected"]) for r in rows], [("camera-device-01", True)])
+        assignments = first["project"]["cameras"] + [{"deviceId": camera["id"], "slot": "cam1", "profileId": "camera-ace2"}]
+        self.assertEqual(live.put(url + "/cameras", json={"revision": 1, "cameras": assignments}).status_code, 422)
+        self.detected["cameraDevices"].append({**camera, "id": "gentl:Other:40192001"})
+        self.assertEqual(live.put(url + "/cameras", json={"revision": 1, "cameras": assignments}).status_code, 422)
+
+    def test_new_camera_prefers_shared_replacement_for_archived_model_profile(self):
+        camera = {"id": "cam-A", "name": "Bench", "model": "Bench", "serial": "A", "connection": "USB3",
+                  "port": "USB3", "connected": True}
+        self.detected["cameraDevices"] = [camera]
+        profile = {"name": "Bench", "adapter": "GenICam", "minExposureUs": 10}
+        old = self.profile("cameraProfiles", "camera-old", profile)
+        url = "/api/projects/" + self.create()["project"]["id"]
+        assignment = {"deviceId": "cam-A", "slot": "cam0", "profileId": "camera-old"}
+        self.ok(self.client.put(url + "/cameras", json={"revision": 1, "cameras": [assignment]}))
+        self.ok(self.client.delete("/api/profiles/cameraProfiles/camera-old", json={"revision": old["revision"]}))
+        self.profile("cameraProfiles", "camera-new", {**profile, "minExposureUs": 500})
+        self.detected["cameraDevices"].append({**camera, "id": "cam-B", "serial": "B"})
+        workspace = self.ok(self.client.get(url + "/devices"))
+        self.assertEqual(workspace["opensync"]["cameraDevices"][1]["defaultProfileId"], "camera-new")
+        self.assertEqual(workspace["project"]["cameras"][0]["profileId"], "camera-old")
+        invalid = [assignment, {**assignment, "deviceId": "cam-B", "slot": "cam1"}]
+        self.assertEqual(self.client.put(url + "/cameras", json={"revision": 2, "cameras": invalid}).status_code, 422)
+
+    def test_unplug_between_refresh_and_first_assignment(self):
+        device = {"id": "gentl:Basler:A1", "name": "Basler", "model": "ace", "serial": "A1",
+                  "port": "USB", "connection": "USB3", "connected": True}
+        host = DeviceInventory(self.base / "capture.lock")
+        with patch("opencapture.discovery.scan_opensync", return_value=([], [])), patch("opencapture.discovery.scan_genicam") as scan:
+            scan.return_value = ([device], [])
+            client = create_app(self.base / "hotplug", profile_root=self.base / "profiles", inventory=host).test_client()
+            workspace = self.ok(client.post("/api/projects", json={"name": "Hotplug"}))
+            url = "/api/projects/" + workspace["project"]["id"]
+            self.assertEqual(len(self.ok(client.get(url + "/devices"))["opensync"]["cameraDevices"]), 1)
+            scan.return_value = ([], [])
+            cameras = [{"deviceId": device["id"], "profileId": "camera-ace2", "slot": "cam0"}]
+            self.assertEqual(client.put(url + "/cameras", json={"revision": 1, "cameras": cameras}).status_code, 409)
+            self.assertEqual(self.ok(client.get(url))["project"]["cameras"], [])
+
     def test_opensync_pwa_filter_identity_and_transport(self):
         def info(com, vid, pid):
             return SimpleNamespace(device=com, vid=vid, pid=pid, serial_number=None)
@@ -137,12 +185,20 @@ class SetupTests(unittest.TestCase):
         producer = Mock()
         system = producer.create_system.return_value
         info = Mock(display_name="USB port 3")
-        system.interface_info_list = [info]
+        broken = Mock()
+        broken.create_interface.side_effect = RuntimeError("Interface unplugged")
+        system.interface_info_list = [broken, info]
         interface = info.create_interface.return_value
-        interface.device_info_list = [SimpleNamespace(serial_number="A1", vendor="Basler", model="ace", tl_type="U3V")]
+        class Unplugged:
+            @property
+            def serial_number(self):
+                raise RuntimeError("Camera unplugged")
+        interface.device_info_list = [Unplugged(), SimpleNamespace(serial_number="A1", vendor="Basler", model="ace", tl_type="U3V")]
         with patch("opencapture.discovery.basler_producers", return_value=[cti]), patch("genicam.gentl.GenTLProducer.create_producer", return_value=producer):
             found, issues = scan_genicam()
-        self.assertEqual(issues, [])
+        self.assertEqual(len(issues), 2)
+        self.assertIn("Interface unplugged", issues[0])
+        self.assertIn("Camera unplugged", issues[1])
         self.assertEqual((found[0]["id"], found[0]["connection"]), ("gentl:Basler:A1", "USB3"))
         interface.close.assert_called_once()
         system.close.assert_called_once()

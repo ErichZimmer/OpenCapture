@@ -178,12 +178,13 @@ def validate_synchronizer(value, ids, *, allow_legacy_inputs=False):
         )
 
 
-def validate_cameras(value, ids):
+def validate_cameras(value, ids, *, reading=False):
     if not isinstance(value, list) or len(value) > 12:
         raise ProjectError("Assign up to twelve project cameras.")
 
     devices = set()
     slots = set()
+    serials = set()
     for camera in value:
         fields = ("deviceId", "profileId", "slot")
         object_fields(camera, fields, fields)
@@ -195,5 +196,9 @@ def validate_cameras(value, ids):
         if slot in slots or camera["deviceId"] in devices:
             raise ProjectError("Assign each camera and project slot at most once.")
 
+        serial = ids["cameraDevices"][camera["deviceId"]].get("serial")
+        if not reading and serial and serial in serials:
+            raise ProjectError("Assign each physical camera serial number to only one project slot.")
+        serials.add(serial)
         slots.add(slot)
         devices.add(camera["deviceId"])

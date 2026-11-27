@@ -113,6 +113,11 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     assert.ok(await profiles.getByRole('radio', {name: 'Diode'}).isChecked());
     assert.equal(await profiles.getByLabel('Minimum separation (µs)').inputValue(), '2.5');
     await profiles.getByLabel('Profile name', {exact: true}).fill('Renamed diode');
+    await profiles.getByRole('button', {name: 'Bench diode', exact: true}).click();
+    assert.equal(await profiles.getByLabel('Profile name', {exact: true}).inputValue(), 'Renamed diode');
+    await profiles.getByRole('button', {name: 'New Profile'}).click();
+    await page.locator('html-import.oc-message').getByRole('button', {name: 'Keep editing'}).click();
+    assert.equal(await profiles.getByLabel('Profile name', {exact: true}).inputValue(), 'Renamed diode');
     await save(profiles);
     await editProfiles('Laser');
     await profiles.getByRole('button', {name: 'Renamed diode', exact: true}).click();

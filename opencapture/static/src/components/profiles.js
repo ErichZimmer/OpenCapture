@@ -280,6 +280,40 @@ export async function showProfiles(kind, library, project, commit, trigger) {
         markEdited();
     }
 
+    async function selectDraft(record) {
+        if (dialog.body.inert || (record && selected?.id === record.id)) {
+            return;
+        }
+        const values = draft();
+        const hasValues = selected || category !== 'laserProfiles' || values.name
+            || Array.from(form.querySelectorAll('input[type="number"]')).some(function entered(control) {
+                return control.value !== '';
+            });
+        if (hasValues && JSON.stringify(values) !== baseline) {
+            const release = holdDialog(dialog);
+            let discard = false;
+            try {
+                const prompt = await createDialog('Discard changes?', 'message');
+                prompt.body.append(element('p', 'oc-message', 'Discard the unsaved changes to this profile?'));
+                const keep = button('Keep editing', prompt.close);
+                prompt.footer.append(keep, button('Discard', function confirmDiscard() {
+                    discard = true;
+                    prompt.close();
+                }, 'oc-button oc-danger'));
+                await prompt.showUntilClosed(keep);
+            } catch (error) {
+                await showError('Profile selection failed', error);
+            } finally {
+                release();
+            }
+            if (!discard) {
+                return;
+            }
+        }
+        display(record);
+        form.querySelector('input').focus();
+    }
+
     async function deleteProfile() {
         if (!selected || dialog.body.inert) {
             return;
@@ -312,12 +346,11 @@ export async function showProfiles(kind, library, project, commit, trigger) {
     }
 
     const create = button('New Profile', function newProfile() {
-        display();
-        form.querySelector('input').focus();
+        return selectDraft();
     }, 'oc-button oc-profile-new');
     for (const record of records) {
         const item = button(record.name, function chooseProfile() {
-            display(record);
+            return selectDraft(record);
         }, 'oc-profile-item');
         item.dataset.profile = record.id;
         items.append(item);

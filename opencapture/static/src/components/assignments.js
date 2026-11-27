@@ -58,8 +58,13 @@ function addDeviceSelection(parent, draft, catalog, showProfile) {
     const registeredPanel = region('Registered Devices');
     const availableList = element('div', 'oc-device-list');
     const registeredList = element('div', 'oc-device-list');
-    const registrationProfile = draft.profileId ?? catalog.profiles[0]?.id;
-    const newProfile = select(catalog.profiles, registrationProfile, 'Registration profile');
+    const shared = catalog.profiles.filter(function current(profile) {
+        return !profile.archived;
+    });
+    const registrationProfile = shared.some(function matches(profile) {
+        return profile.id === draft.profileId;
+    }) ? draft.profileId : shared[0]?.id;
+    const newProfile = select(shared, registrationProfile, 'Registration profile');
     const activeProfile = select(catalog.profiles, draft.profileId, 'Assigned device profile');
     const unassigned = new Option('Unassigned', '');
     unassigned.disabled = true;
@@ -379,7 +384,12 @@ export async function showCameras(snapshot, save, trigger, refresh) {
             const location = device.connected ? device.port : device.port + ' · Offline';
             row.insertCell().append(element('strong', '', device.connection), element('small', '', location));
             row.insertCell().append(element('span', '', device.name), element('small', '', device.serial));
-            const profile = select(catalog.cameraProfiles, draft.profileId, 'Camera profile for ' + device.serial);
+            const choices = catalog.cameraProfiles.filter(function available(profile) {
+                return !profile.archived || snapshot.project.cameras.some(function saved(assignment) {
+                    return assignment.deviceId === device.id && assignment.profileId === profile.id;
+                });
+            });
+            const profile = select(choices, draft.profileId, 'Camera profile for ' + device.serial);
             profile.prepend(new Option('Choose a profile…', ''));
             profile.value = draft.profileId;
             const slot = select(slots, draft.slot, 'Project slot for ' + device.serial);

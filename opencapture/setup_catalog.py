@@ -27,6 +27,25 @@ def with_saved_records(definitions, project):
     return result
 
 
+def reconcile_camera_ids(devices, saved, assigned):
+    # V1 used project-local aliases. A uniquely matching serial keeps its original slot and ID.
+    by_serial = {}
+    for device in devices.values():
+        by_serial.setdefault(device["serial"], []).append(device)
+    legacy = [row for row in saved if row["id"] in assigned and not row["id"].startswith("gentl:")]
+    for row in legacy:
+        candidates = by_serial.get(row.get("serial"), [])
+        if row["id"] in devices or len(candidates) != 1:
+            continue
+        live = candidates[0]
+        if live["id"] not in devices or live["id"] in assigned:
+            continue
+        if sum(item.get("serial") == row.get("serial") for item in legacy) != 1:
+            continue
+        devices.pop(live["id"])
+        devices[row["id"]] = {**live, "id": row["id"]}
+
+
 def workspace_catalog(saved, project, library, inventory, demo):
     result = dict(saved)
     used = profile_ids(project)
@@ -36,19 +55,21 @@ def workspace_catalog(saved, project, library, inventory, demo):
         records = {row["id"]: row for row in library[key]}
         for row in saved[key]:
             if row["id"] in used[key] and row["id"] not in records:
-                records[row["id"]] = row
+                records[row["id"]] = {**row, "archived": True}
         result[key] = list(records.values())
 
     assigned = device_ids(project)
     for key in DEVICE_TYPES:
         found = saved[key] if demo else inventory[key]
         devices = {row["id"]: {**row, "connected": True} for row in found}
+        if not demo and key == "cameraDevices":
+            reconcile_camera_ids(devices, saved[key], assigned[key])
         for row in saved[key]:
             if row["id"] in assigned[key] and row["id"] not in devices:
                 devices[row["id"]] = {**row, "connected": False}
         result[key] = list(devices.values())
 
-    matches = {profile["name"].casefold(): profile["id"] for profile in result["cameraProfiles"]}
+    matches = {profile["name"].casefold(): profile["id"] for profile in result["cameraProfiles"] if not profile.get("archived")}
     known = set(matches.values())
     for camera in result["cameraDevices"]:
         default = camera.get("defaultProfileId")
@@ -62,7 +83,7 @@ def remember_assignment(project, section, catalog, *, registration_only=False):
     used = {**profile_ids(project), **device_ids(project)}
     kinds = ("cameraDevices", "cameraProfiles") if section == "cameras" else ("devices", "profiles", "laserProfiles")
     for key in kinds:
-        records = {row["id"]: {k: v for k, v in row.items() if k != "connected"}
+        records = {row["id"]: {k: v for k, v in row.items() if k not in ("connected", "archived")}
                    for row in catalog[key] if row["id"] in used[key]}
         if key == "cameraDevices":
             for camera in records.values():

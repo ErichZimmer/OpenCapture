@@ -201,7 +201,7 @@ class ProjectStore:
             ids = catalog_index(stored)
             settings_changes({key: project[key] for key in SETTINGS})
             validate_synchronizer(project["synchronizer"], ids, allow_legacy_inputs=True)
-            validate_cameras(project["cameras"], ids)
+            validate_cameras(project["cameras"], ids, reading=True)
         except (ProjectError, KeyError, TypeError, AttributeError) as exc:
             raise ProjectError(f"Invalid project.json: {exc}", 409) from exc
 
@@ -351,12 +351,24 @@ class ProjectStore:
                     validate_synchronizer(changes, ids, allow_legacy_inputs=registration_only)
                 else:
                     validate_cameras(changes, ids)
-                old_devices = device_ids(project)
-                project[section] = changes
                 category = "devices" if section == "synchronizer" else "cameraDevices"
-                for key in device_ids(project)[category] - old_devices[category]:
-                    if not ids[category][key].get("connected"):
+                added = device_ids({**project, section: changes})[category] - device_ids(project)[category]
+                if added and not self.demo:
+                    self.inventory.snapshot(refresh=True)
+                    fresh, fresh_ids = self._records(identifier)
+                    if any(not fresh_ids[category].get(key, {}).get("connected") for key in added):
                         raise ProjectError("Refresh and select a connected device before making a new assignment.", 409)
+                    workspace["opensync"][category] = fresh["opensync"][category]
+                assigned = changes if section == "cameras" else changes["registrations"]
+                previous = project["cameras"] if section == "cameras" else project["synchronizer"]["registrations"]
+                profile_kind = "cameraProfiles" if section == "cameras" else "profiles"
+                retained = {(row["deviceId"], row["profileId"]) for row in previous}
+                archived = {record["id"] for record in workspace["opensync"][profile_kind] if record.get("archived")}
+                for row in assigned:
+                    if (row["profileId"] in archived and
+                            (row["deviceId"], row["profileId"]) not in retained):
+                        raise ProjectError("Choose a current shared profile for a new assignment.")
+                project[section] = changes
                 if not self.demo or workspace["profileRevision"] > 1:
                     catalog = {**workspace["opensync"], "profiles": list(ids["profiles"].values())}
                     remember_assignment(project, section, catalog, registration_only=registration_only)

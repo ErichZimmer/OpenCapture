@@ -60,6 +60,28 @@ def basler_producers():
     return files
 
 
+def enumerate_interface(info, devices, issues, label):
+    interface = info.create_interface()
+    interface.open()
+    try:
+        interface.update_device_info_list(500)
+        for index, device in enumerate(interface.device_info_list, 1):
+            try:
+                serial = device.serial_number.strip()
+                if not serial:
+                    raise ValueError("No stable serial number was reported.")
+                vendor, model = device.vendor.strip(), device.model.strip()
+                transport = device.tl_type
+                key = f"gentl:{vendor}:{serial}"
+                devices[key] = {"id": key, "name": f"{vendor} {model}".strip(), "model": model, "vendor": vendor,
+                                "serial": serial, "port": info.display_name, "connected": True,
+                                "connection": {"U3V": "USB3", "GEV": "GigE"}.get(transport, transport)}
+            except Exception as error:
+                issues.append(f"{label}, camera {index}: {error}")
+    finally:
+        interface.close()
+
+
 def scan_genicam():
     from genicam.gentl import GenTLProducer
 
@@ -80,23 +102,12 @@ def scan_genicam():
                 system.open()
                 stack.callback(system.close)
                 system.update_interface_info_list(500)
-                for info in system.interface_info_list:
-                    interface = info.create_interface()
-                    interface.open()
+                for index, info in enumerate(system.interface_info_list, 1):
+                    label = f"{path.name}, interface {index}"
                     try:
-                        interface.update_device_info_list(500)
-                        for device in interface.device_info_list:
-                            serial = device.serial_number.strip()
-                            if not serial:
-                                issues.append(f"{device.display_name} did not report a stable serial number.")
-                                continue
-                            vendor, model = device.vendor.strip(), device.model.strip()
-                            device_id = f"gentl:{vendor}:{serial}"
-                            devices[device_id] = {"id": device_id, "name": f"{vendor} {model}".strip(), "model": model,
-                                                  "serial": serial, "port": info.display_name, "connected": True,
-                                                  "connection": {"U3V": "USB3", "GEV": "GigE"}.get(device.tl_type, device.tl_type)}
-                    finally:
-                        interface.close()
+                        enumerate_interface(info, devices, issues, label)
+                    except Exception as error:
+                        issues.append(f"{label}: {error}")
         except Exception as error:
             issues.append(f"{path.name}: {error}")
     return list(devices.values()), issues
