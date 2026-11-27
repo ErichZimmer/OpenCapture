@@ -240,9 +240,12 @@ class UserStateTests(unittest.TestCase):
                 raise PermissionError(errno.EACCES, "parent directory denied file creation")
             return open_temporary(*args, dir=dir, **kwargs)
 
+        interrupted = self.root / "profiles" / ".opencapture-temporary-4bmed1zt"
+        interrupted.parent.mkdir(parents=True)
+        interrupted.write_bytes(b"incomplete first-launch write")
         with patch("opencapture.store.tempfile.NamedTemporaryFile", side_effect=denied):
             state = UserState(self.root)
-            interrupted = self.root / "profiles" / ".opencapture-temporary-4bmed1zt"
+            self.assertFalse(interrupted.exists())
             interrupted.write_bytes(b"incomplete staged profile")
             restored = UserState(self.root)
         self.assertFalse(interrupted.exists())

@@ -140,10 +140,11 @@ class UserState:
             self.root.mkdir(parents=True, exist_ok=True)
             with self.lock:
                 if not self._manifest_path().exists():
+                    self._clear_staged_writes()
                     self._initialize(profiles_only, legacy_profiles)
                 else:
                     manifest = self.manifest()
-                    self._clear_staged_writes(manifest)
+                    self._clear_staged_writes(manifest["files"])
                     self.finish_pending(manifest)
 
     def _manifest_path(self):
@@ -157,14 +158,14 @@ class UserState:
         self.finish_pending(manifest)
         return manifest
 
-    def _clear_staged_writes(self, manifest):
+    def _clear_staged_writes(self, indexed=()):
         if self.staging_dir is None:
             return
         folders = (self.root, contained_path(self.root, "profiles"), contained_path(self.root, "adapters"))
         pattern = re.escape(STATE_TEMP_PREFIX) + r"[a-z0-9_]{8}"
         for folder in folders:
             for path in folder.glob(f"{STATE_TEMP_PREFIX}*"):
-                if re.fullmatch(pattern, path.name) and path.relative_to(self.root).as_posix() not in manifest["files"]:
+                if re.fullmatch(pattern, path.name) and path.relative_to(self.root).as_posix() not in indexed:
                     regular_file(path)
                     path.unlink()
 
