@@ -94,14 +94,14 @@ async function verifyInterframeControl(page) {
 
     for (const [label, disabled] of [
         ['Single exposure', true],
-        ['Autocorrelation (single exposure, double pulse)', false],
-        ['Double Pulse', false]
+        ['Autocorrelation', false],
+        ['Double Exposure', false]
     ]) {
         await mode.selectOption({label});
         assert.equal(await page.locator('#spacing-label').innerText(), 'Interframe time (µs)');
         assert.equal(await interframe.isDisabled(), disabled);
         assert.equal(await interframe.inputValue(), '75');
-        const countLabel = label === 'Double Pulse' ? 'Pair count' : 'Samples';
+        const countLabel = label === 'Double Exposure' ? 'Pair count' : 'Samples';
         assert.equal(await page.locator('#samples-label').innerText(), countLabel);
 
         await page.getByRole('button', {name: 'Start Capture'}).click();
@@ -109,7 +109,7 @@ async function verifyInterframeControl(page) {
         assert.equal(await result.locator('dd').first().innerText(), label);
         assert.equal(await result.locator('dt').nth(1).innerText(), countLabel);
         assert.equal(await result.locator('dd').nth(1).innerText(), '100');
-        assert.equal(await result.locator('dd').last().innerText(), label === 'Double Pulse' ? '200' : '100');
+        assert.equal(await result.locator('dd').last().innerText(), label === 'Double Exposure' ? '200' : '100');
         await result.getByRole('button', {name: 'Close'}).last().click();
         await result.waitFor({state: 'detached'});
     }
