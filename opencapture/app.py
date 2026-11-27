@@ -66,17 +66,14 @@ def create_app(project_root=None, *, profile_root=None, demo=False, inventory=No
     profile_root = profile_root or os.environ.get("OPENCAPTURE_PROFILE_ROOT")
     if demo and not profile_root:
         profile_root = Path(root) / ".profiles"
-    if profile_root:
-        profile_root = Path(profile_root).expanduser().resolve()
-    home_profiles = not profile_root or profile_root.is_relative_to(home_state)
+    profile_root = Path(profile_root).expanduser().resolve() if profile_root else None
+    home_profiles = profile_root is None or profile_root == home_state / "profiles"
+    if not home_profiles and profile_root.is_relative_to(home_state):
+        raise ProjectError("Choose a separate profile library outside the OpenCapture app-data folder.", 409)
     if user_state is None and (home_profiles or (not demo and inventory is None)):
-        user_state = UserState(home_state, legacy_profiles=profile_root)
+        user_state = UserState(home_state)
     if user_state is not None and not demo:
         user_state.verify()
-    if home_profiles and profile_root is not None and profile_root != home_state / "profiles":
-        previous = user_state.manifest().get("legacyProfileSource")
-        if profile_root.relative_to(home_state).as_posix() != previous:
-            raise ProjectError("Choose a separate profile library outside the OpenCapture app-data folder.", 409)
     profiles = ProfileLibrary(state=user_state) if home_profiles else ProfileLibrary(profile_root)
     if inventory is None:
         inventory = DeviceInventory(capture_lock, AdapterRegistry(user_state) if user_state is not None else None)

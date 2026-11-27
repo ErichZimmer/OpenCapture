@@ -10,7 +10,7 @@ from opencapture.adapter_registry import AdapterRegistry
 from opencapture.app import create_app
 from opencapture.discovery import DeviceInventory
 from opencapture.profile_library import ProfileLibrary
-from opencapture.store import MAX_RECORD_BYTES, ProjectStore, read_record, write_record
+from opencapture.store import read_record, write_record
 from opencapture.user_state import STARTER, UserState
 from opencapture.validation import ProjectError
 
@@ -41,38 +41,13 @@ class UserStateTests(unittest.TestCase):
         self.assertNotIn("manifest.json", manifest["files"])
         self.assertFalse((self.root / "profiles" / "catalog.json").exists())
 
-    def test_migration_preserves_profiles_and_moves_old_project_data_outside_app_state(self):
-        self.root.mkdir()
-        profile_dir = self.root / "profiles"
-        profile_dir.mkdir()
-        project_dir = self.root / "projects"
-        project_dir.mkdir()
-        project = project_dir / "existing.json"
-        project.write_bytes(b"existing project data")
+    def test_bootstrap_indexes_other_app_data_already_in_the_tree(self):
         logs = self.root / "logs"
-        logs.mkdir()
-        (logs / "previous.log").write_bytes(b"old app log")
-        legacy = profile_dir / "catalog.json"
-        old = {
-            "revision": 9,
-            "cameraProfiles": [{"id": "camera-1", "name": "Custom camera", "adapter": "GenICam", "minExposureUs": 10}],
-            "profiles": [],
-            "laserProfiles": [],
-        }
-        write_record(legacy, old)
-        previous = legacy.read_bytes()
+        logs.mkdir(parents=True)
+        (logs / "previous.log").write_bytes(b"archived app log")
         state = UserState(self.root)
-        library = ProfileLibrary(state=state)
-        self.assertEqual(library.read(), old)
-        self.assertEqual(legacy.read_bytes(), previous)
-        self.assertFalse(project_dir.exists())
-        self.assertEqual((self.home / "OpenCapture Projects" / project.name).read_bytes(), b"existing project data")
-        manifest = state.manifest()
-        self.assertEqual(set(manifest["adapters"]), {"genicam", "opensync"})
-        self.assertEqual(self.file_for(manifest, "logs/previous.log").read_bytes(), b"old app log")
-        self.assertNotIn("projects/existing.json", manifest["files"])
-        self.assertEqual(state.verify(), len(manifest["files"]))
-        self.assertEqual(ProfileLibrary(state=UserState(self.root)).read(), old)
+        self.assertEqual(self.file_for(state.manifest(), "logs/previous.log").read_bytes(), b"archived app log")
+        self.assertEqual(state.verify(), 10)
 
     def test_projects_cannot_use_the_app_data_directory(self):
         state = UserState(self.root)
@@ -86,79 +61,20 @@ class UserStateTests(unittest.TestCase):
         self.assertEqual(client.post("/api/projects/open", json={"path": str(self.root / "profiles")}).status_code, 403)
         self.assertEqual(state.verify(), 9)
 
-    def test_relocated_default_root_reopens_registered_projects(self):
-        previous = self.root / "projects"
-        inventory = Mock()
-        inventory.snapshot.return_value = {"devices": [], "cameraDevices": [], "issues": []}
-        prior = ProjectStore(previous, ProfileLibrary(self.home / "old-profiles"), inventory)
-        workspace, _ = prior.create({"name": "Legacy capture"})
-        identifier = workspace["project"]["id"]
-        previous_project = Path(workspace["projectPath"])
-        contents = (previous_project / "project.json").read_bytes()
-        write_record(previous / ".project-locations.json", {identifier: str(previous_project)})
-        outside = self.home / "alternate-captures"
-        outside.mkdir()
-        write_record(outside / ".project-locations.json", {identifier: str(previous_project)})
-        with patch.object(Path, "home", return_value=self.home):
-            create_app(demo=True)
-        self.assertFalse((self.home / "OpenCapture Projects").exists())
-        state = UserState(self.root)
-        relocated = self.home / "OpenCapture Projects" / previous_project.name
-        for root in (self.home / "OpenCapture Projects", outside):
-            app = create_app(root, user_state=state, profile_root=self.root / "profiles", inventory=inventory)
-            reopened = app.test_client().get(f"/api/projects/{identifier}").get_json()
-            self.assertEqual(Path(reopened["projectPath"]), relocated)
-        self.assertEqual((relocated / "project.json").read_bytes(), contents)
-
-    def test_unexpected_project_location_is_detected_before_state_is_sealed(self):
+    def test_project_files_in_app_data_are_rejected_before_the_tree_is_sealed(self):
         project = self.root / ".archived" / "run" / "project.json"
         project.parent.mkdir(parents=True)
-        project.write_bytes(b"legacy project record")
-        with self.assertRaisesRegex(ProjectError, "outside the OpenCapture app-data folder before upgrading"):
+        project.write_bytes(b"project record")
+        with self.assertRaisesRegex(ProjectError, "outside the OpenCapture app-data folder"):
             UserState(self.root)
-        self.assertEqual(project.read_bytes(), b"legacy project record")
+        self.assertEqual(project.read_bytes(), b"project record")
         self.assertFalse((self.root / "manifest.json").exists())
 
-    def test_internal_legacy_profile_override_migrates_into_the_full_state(self):
-        self.root.mkdir()
-        legacy = {"revision": 7, "cameraProfiles": [], "profiles": [], "laserProfiles": []}
-        write_record(self.root / "catalog.json", legacy)
+    def test_a_separate_profile_override_must_be_outside_app_data(self):
         with patch.object(Path, "home", return_value=self.home):
-            app = create_app(self.home / "projects", profile_root=self.root, inventory=Mock())
-        self.assertEqual(app.test_client().get("/api/profiles").get_json(), legacy)
-        manifest = UserState(self.root).manifest()
-        self.file_for(manifest, "catalog.json")
-        self.assertFalse((self.root / "profiles-manifest.json").exists())
-
-    def test_missing_internal_override_cannot_select_the_default_legacy_catalog(self):
-        profiles = self.root / "profiles"
-        profiles.mkdir(parents=True)
-        legacy = {"revision": 7, "cameraProfiles": [], "profiles": [], "laserProfiles": []}
-        write_record(profiles / "catalog.json", legacy)
-        with self.assertRaisesRegex(ProjectError, "separate profile library outside"):
-            UserState(self.root, legacy_profiles=self.root / "another-library")
-        self.assertFalse((self.root / "manifest.json").exists())
-
-    def test_legacy_catalog_can_expand_past_the_project_record_limit(self):
-        self.root.mkdir()
-        legacy = {
-            "revision": 4801,
-            "cameraProfiles": [],
-            "laserProfiles": [],
-            "profiles": [
-                {"id": f"s{index:04}", "name": f"Sync {index:04}", "adapter": "OpenSync",
-                 "outputChannels": 1, "triggerChannels": 0, "gateChannels": 0}
-                for index in range(4800)
-            ],
-        }
-        write_record(self.root / "catalog.json", legacy)
-        # Individual record writes are covered by the migration test above.
-        with (patch("opencapture.user_state.write_bytes") as stage_record,
-              patch("opencapture.user_state.file_digest", return_value="0" * 64)):
-            state = UserState(self.root, profiles_only=True)
-        self.assertEqual(stage_record.call_count, 4800)
-        self.assertGreater((self.root / "profiles-manifest.json").stat().st_size, MAX_RECORD_BYTES)
-        self.assertEqual(len(state.manifest()["profiles"]["synchronizer"]), 4800)
+            with self.assertRaisesRegex(ProjectError, "separate profile library outside"):
+                create_app(self.home / "projects", profile_root=self.root / "another-library", inventory=Mock())
+        self.assertFalse(self.root.exists())
 
     def test_profile_change_and_delete_move_the_manifest_and_hash_together(self):
         state = UserState(self.root)
@@ -309,14 +225,13 @@ class UserStateTests(unittest.TestCase):
         self.assertEqual(state.manifest(), manifest)
         self.assertEqual(installed, self.file_for(manifest, active))
 
-        legacy = {"revision": 7, "cameraProfiles": [], "profiles": [], "laserProfiles": []}
         override = self.home / "profiles"
-        override.mkdir()
-        write_record(override / "catalog.json", legacy)
+        library = ProfileLibrary(override)
+        expected = library.change("laserProfiles", "laser-openlds", {"revision": 1}, delete=True)
         with patch.object(Path, "home", return_value=self.home):
             app = create_app(self.home / "projects", profile_root=override, capture_lock=self.home / "capture.lock")
         client = app.test_client()
-        self.assertEqual(client.get("/api/profiles").get_json(), legacy)
+        self.assertEqual(client.get("/api/profiles").get_json(), expected)
         self.assertEqual(state.manifest(), manifest)
         with patch("opencapture.discovery.scan_genicam", return_value=([], [])):
             inventory = client.get("/api/adapters?refresh=1").get_json()

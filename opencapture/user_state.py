@@ -8,8 +8,8 @@ import stat
 import tempfile
 from pathlib import Path
 
-from .project_folders import default_project_root, storage_lock
-from .profiles import PROFILE_CATEGORIES, check_profile_record
+from .project_folders import storage_lock
+from .profiles import PROFILE_CATEGORIES
 from .store import MAX_RECORD_BYTES, STATE_TEMP_PREFIX, contained_path, decode_record, encode_record, write_bytes, write_record
 from .validation import ProjectError
 
@@ -17,7 +17,7 @@ from .validation import ProjectError
 STARTER = Path(__file__).resolve().parent / "defaults"
 MANIFEST = "manifest.json"
 PROFILES_MANIFEST = "profiles-manifest.json"
-# The expanded index adds a path and a hash for each legacy profile.
+# Allow more space for the directory index than for individual data files.
 MAX_MANIFEST_BYTES = 8 * MAX_RECORD_BYTES
 LOG = logging.getLogger(__name__)
 
@@ -102,15 +102,13 @@ def file_digest(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
-def tree_files(root, manifest_name, *, skip_directory=None):
+def tree_files(root, manifest_name):
     def walk_error(error):
         raise error
 
     result = set()
     for folder, children, files in os.walk(root, onerror=walk_error, followlinks=False):
         directory = Path(folder)
-        if directory == root and skip_directory in children:
-            children.remove(skip_directory)
         for name in children:
             child = contained_path(directory, name)
             metadata = child.lstat()
@@ -128,7 +126,7 @@ def tree_files(root, manifest_name, *, skip_directory=None):
 
 
 class UserState:
-    def __init__(self, root, *, profiles_only=False, legacy_profiles=None, initialize=True):
+    def __init__(self, root, *, profiles_only=False, initialize=True):
         self.root = Path(root).expanduser().resolve()
         self.profile_prefix = "" if profiles_only else "profiles/"
         self.manifest_name = PROFILES_MANIFEST if profiles_only else MANIFEST
@@ -141,7 +139,7 @@ class UserState:
             with self.lock:
                 if not self._manifest_path().exists():
                     self._clear_staged_writes()
-                    self._initialize(profiles_only, legacy_profiles)
+                    self._initialize(profiles_only)
                 else:
                     manifest = self.manifest()
                     self._clear_staged_writes(manifest["files"])
@@ -201,87 +199,30 @@ class UserState:
         relative_file = f"{self.profile_prefix}{kind}-{identifier}.json"
         return relative_file, encode_record({"type": kind, **record}, relative_file)
 
-    def _relocate_projects(self):
-        previous = contained_path(self.root, "projects")
-        other_files = tree_files(self.root, self.manifest_name, skip_directory=previous.name)
-        other = next((self.root / file for file in sorted(other_files) if Path(file).name == "project.json"), None)
-        if other is not None:
-            raise ProjectError(f"Move the project at {other.parent} outside the OpenCapture app-data folder before upgrading.", 409)
-        if not previous.exists():
-            return
-        destination = default_project_root(self.root)
-        if not previous.is_dir() or destination.exists() or destination.is_symlink():
-            raise ProjectError(f"Move the old project folder from {previous} to a separate directory before opening OpenCapture.", 409)
-        # On a normal upgrade, the previous server has stopped. Rename preserves project bytes and is all-or-nothing.
-        try:
-            previous.rename(destination)
-        except OSError as error:
-            raise ProjectError(f"Could not move {previous} to {destination}. Move the project folder before upgrading.", 409) from error
-
-    def _initialize(self, profiles_only, legacy_profiles):
+    def _initialize(self, profiles_only):
         starter = checked_manifest(contained_path(STARTER, MANIFEST), "profiles/")
         profiles = self.root if profiles_only else contained_path(self.root, "profiles")
-        legacy = contained_path(profiles, "catalog.json")
-        profile_source = None
-        if legacy_profiles is not None:
-            candidate = Path(legacy_profiles).expanduser().resolve()
-            if candidate.is_relative_to(self.root):
-                profile_source = candidate.relative_to(self.root).as_posix()
-                previous = contained_path(candidate, "catalog.json")
-                if previous.exists():
-                    legacy = previous
-                elif not (old_projects := self.root / "projects").exists() and candidate.is_relative_to(old_projects):
-                    moved = default_project_root(self.root) / candidate.relative_to(old_projects)
-                    previous = contained_path(moved, "catalog.json")
-                    if previous.exists():
-                        legacy = previous
-                if profile_source != "profiles" and legacy == profiles / "catalog.json":
-                    raise ProjectError("Choose a separate profile library outside the OpenCapture app-data folder.", 409)
-        has_catalog = legacy.exists()
-        catalog = decode_record(read_regular_file(legacy), legacy.name) if has_catalog else None
         if not profiles_only:
-            self._relocate_projects()
+            for file in tree_files(self.root, self.manifest_name):
+                if file.casefold().startswith("projects/") or Path(file).name.casefold() == "project.json":
+                    raise ProjectError("Choose a project directory outside the OpenCapture app-data folder.", 403)
             contained_path(self.root, "adapters").mkdir(exist_ok=True)
         profiles.mkdir(exist_ok=True)
-        manifest = {"schemaVersion": 1, "algorithm": "sha256", "profileRevision": 1,
+
+        manifest = {"schemaVersion": 1, "algorithm": "sha256", "profileRevision": starter["profileRevision"],
                     "profiles": {}, "adapters": {}, "files": {}}
-        if profile_source not in (None, "profiles"):
-            manifest["legacyProfileSource"] = profile_source
-        if has_catalog:
-            self._migrate_profiles(catalog, manifest)
-        else:
-            for kind, entries in starter["profiles"].items():
-                manifest["profiles"][kind] = {
-                    key: self._copy_starter(starter, file, self.profile_prefix) for key, file in entries.items()
-                }
-        if not profiles_only:
-            manifest["adapters"] = {
-                key: self._copy_starter(starter, file, "adapters/") for key, file in starter["adapters"].items()
+        for kind, entries in starter["profiles"].items():
+            manifest["profiles"][kind] = {
+                key: self._copy_starter(starter, file, self.profile_prefix) for key, file in entries.items()
             }
         if profiles_only:
             added = {file for entries in manifest["profiles"].values() for file in entries.values()}
-            if has_catalog:
-                added.add(legacy.name)
         else:
+            manifest["adapters"] = {
+                key: self._copy_starter(starter, file, "adapters/") for key, file in starter["adapters"].items()
+            }
             added = tree_files(self.root, self.manifest_name)
         self.update_manifest(manifest, added=added)
-
-    def _migrate_profiles(self, catalog, manifest):
-        if not isinstance(catalog, dict) or type(catalog.get("revision")) is not int or catalog["revision"] < 1:
-            raise ProjectError("Invalid legacy profile library revision.", 409)
-        manifest["profileRevision"] = catalog["revision"]
-        for kind, category in PROFILE_CATEGORIES.items():
-            entries = manifest["profiles"][kind] = {}
-            records = catalog.get(category)
-            if not isinstance(records, list):
-                raise ProjectError("Invalid legacy profile library.", 409)
-            for record in records:
-                check_profile_record(category, record)
-                identifier = record["id"]
-                if identifier in entries:
-                    raise ProjectError("Duplicate profile ID in the legacy library.", 409)
-                file, contents = self.profile_file(kind, record)
-                entries[identifier] = self._stage(file, contents)
 
     def _copy_starter(self, starter, file, prefix):
         path, contents = verify_bytes(STARTER, file, starter["files"][file])

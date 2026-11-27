@@ -1,7 +1,6 @@
 """Start a local OpenCapture workspace."""
 
 import argparse
-import os
 from importlib import import_module
 from pathlib import Path
 
@@ -37,8 +36,7 @@ def main():
     registry = None
     try:
         if args.calibration_hardware or args.install_adapter or args.verify_state:
-            user_state = UserState(Path.home() / ".opencapture", legacy_profiles=os.environ.get("OPENCAPTURE_PROFILE_ROOT"),
-                                   initialize=not args.verify_state)
+            user_state = UserState(Path.home() / ".opencapture", initialize=not args.verify_state)
             registry = AdapterRegistry(user_state)
         if args.install_adapter:
             file = registry.install(*args.install_adapter)

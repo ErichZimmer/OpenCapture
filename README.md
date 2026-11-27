@@ -26,15 +26,15 @@ In **Projects → Create Project**, **Browse...** opens the capture host’s sys
 
 ## Shared profiles
 
-Open **Profiles** to create, edit or delete camera, synchronizer and laser profiles. Each profile has its own JSON file in `~/.opencapture/profiles/` with a `type` of `camera`, `synchronizer` or `laser`. The library is shared across projects for that user. The optional `OPENCAPTURE_PROFILE_ROOT` points to a separate profile directory outside app-data with its own `profiles-manifest.json`. An existing override inside app-data migrates into the shared library on upgrade. **Laser Profiles** opens blank. Selecting a profile loads its Flashlamp or Diode fields. Deleting requires confirmation.
+Open **Profiles** to create, edit or delete camera, synchronizer and laser profiles. Each profile has its own JSON file in `~/.opencapture/profiles/` with a `type` of `camera`, `synchronizer` or `laser`. The library is shared across projects for that user. The optional `OPENCAPTURE_PROFILE_ROOT` points to a separate profile directory outside app-data with its own `profiles-manifest.json`. **Laser Profiles** opens blank. Selecting a profile loads its Flashlamp or Diode fields. Deleting requires confirmation.
 
 Each project retains the definitions used for its saved assignments. Edits to the library are available throughout setup. If a shared profile is deleted, a project already using it can still resolve its assignment from the saved copy. Changing a synchronizer's channel counts takes effect in the routing editor when its assignment is saved.
 
 ## Capture-host data
 
-The packaged starter tree has the layout of `~/.opencapture/`. OpenCapture copies its indexed files on the first run. You can also copy the [starter tree from a clean repository checkout](opencapture/defaults/) to `~/.opencapture/` before the first run. Existing installations with a `profiles/catalog.json` migrate on startup. Profile IDs and the library revision carry over. The original catalog remains on disk as a migration backup.
+The packaged starter tree has the layout of `~/.opencapture/`. OpenCapture copies its indexed files on the first run. You can also copy the [starter tree from a clean repository checkout](opencapture/defaults/) to `~/.opencapture/` before the first run.
 
-Stop the previous OpenCapture instance before upgrading. On the first launch, OpenCapture moves the former `~/.opencapture/projects/` directory to `~/OpenCapture Projects/` if that destination is available. If both folders already exist, move the older project folders to a separate project location so their contents stay intact. OpenCapture stores project settings, TIFFs and calibration data in the respective project directories.
+OpenCapture stores project settings, TIFFs and calibration data in the respective project directories, outside the app-data folder.
 
 The root `manifest.json` indexes profiles and adapters by ID and records the SHA-256 of every file in `~/.opencapture/` except the manifest itself. Profile and adapter changes update the manifest automatically. Run `opencapture --verify-state` to check for missing, added or modified files. Back up the manifest along with the files it indexes.
 

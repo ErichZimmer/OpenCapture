@@ -17,7 +17,7 @@ from filelock import Timeout
 
 from .profiles import PROFILE_TYPES
 from .project_folders import (
-    browsable_project_path, default_project_root, host_directory, manifest_lock, outside_state,
+    browsable_project_path, host_directory, manifest_lock, outside_state,
     project_directories, project_parent, safe_child, storage_lock,
 )
 from .setup_catalog import DEVICE_TYPES, device_ids, remember_assignment, with_saved_records, workspace_catalog
@@ -166,12 +166,6 @@ class ProjectStore:
             for key, path in locations.items()
         ):
             raise ProjectError("Invalid saved project locations.", 409)
-        if self.state_root is not None:
-            previous_root = self.state_root / "projects"
-            relocated_root = default_project_root(self.state_root)
-            for key, value in locations.items():
-                if (path := Path(value)).is_relative_to(previous_root):
-                    locations[key] = str(relocated_root / path.relative_to(previous_root))
         return locations
 
     @contextmanager
