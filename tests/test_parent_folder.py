@@ -6,6 +6,8 @@ from pathlib import Path
 from threading import Barrier
 from unittest.mock import Mock, patch
 
+from filelock import Timeout
+
 from opencapture.app import create_app
 from opencapture.store import write_record
 
@@ -60,6 +62,10 @@ class ParentFolderTests(unittest.TestCase):
         self.assertFalse((self.root / self.draft["name"]).exists())
         self.assertEqual(restarted.post("/api/projects", json={"name": "Flow A", "parent": str(self.lab)}).status_code, 409)
         self.assertEqual(restarted.post("/api/projects", json={"name": "Nested", "parent": str(folder / "images")}).status_code, 422)
+        with patch("opencapture.project_folders.manifest_lock", side_effect=Timeout("busy project")):
+            busy = restarted.post("/api/projects", json={"name": "Nested", "parent": str(folder / "images")})
+            self.assertEqual(busy.status_code, 503)
+        self.assertFalse((folder / "images" / "Nested").exists())
 
         alternate = self.client_for(self.lab)
         barrier = Barrier(2)

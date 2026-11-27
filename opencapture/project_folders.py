@@ -95,11 +95,14 @@ def project_parent(root, value):
         # The default-root navigator treats any project.json as the end of that branch.
         if ancestor.is_relative_to(root):
             raise ProjectError("Choose a parent folder outside an existing project.")
-        try:
-            with manifest_lock(ancestor), manifest.open("rb") as source:
-                record = json.loads(source.read(1024 * 1024 + 1))
-        except (OSError, UnicodeError, ValueError, RecursionError):
-            continue
+        with manifest_lock(ancestor):
+            try:
+                with manifest.open("rb") as source:
+                    record = json.loads(source.read(1024 * 1024 + 1))
+            except FileNotFoundError:
+                continue
+            except (UnicodeError, ValueError, RecursionError):
+                continue
         if isinstance(record, dict) and record.get("schemaVersion") == 1 and "sampleFrames" in record and "id" in record:
             raise ProjectError("Choose a parent folder outside an existing project.")
     return parent
