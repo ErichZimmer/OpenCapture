@@ -13,7 +13,7 @@ export function hostPath(root, value) {
     return (root.endsWith(separator) ? root : root + separator) + path;
 }
 
-export async function chooseDirectory(purpose, initial, owner) {
+export async function chooseDirectory(purpose, owner) {
     if (owner && !owner.opened) {
         return null;
     }
@@ -36,7 +36,7 @@ export async function chooseDirectory(purpose, initial, owner) {
     owner?.addEventListener('modal-closed', cancelPicker);
     window.addEventListener('pagehide', cancelPicker);
     try {
-        await request('/api/folders/pick', 'POST', {id, purpose, initial}, controller.signal);
+        await request('/api/folders/pick', 'POST', {id, purpose}, controller.signal);
         while (!controller.signal.aborted) {
             const selection = await request(url, 'GET', undefined, controller.signal);
             if (!selection.pending) {

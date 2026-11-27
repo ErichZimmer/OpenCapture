@@ -21,6 +21,8 @@ class ParentFolderTests(unittest.TestCase):
         self.root = self.base / "Default"
         self.lab = self.base / "Lab Ω"
         self.lab.mkdir()
+        self.home = self.base / "Operator home"
+        self.home.mkdir()
         self.inventory = Mock()
         self.inventory.snapshot.return_value = {"devices": [], "cameraDevices": [], "issues": []}
         self.client = self.client_for(self.root)
@@ -151,15 +153,18 @@ class ParentFolderTests(unittest.TestCase):
         self.assertEqual(rejected.status_code, 409)
         self.assertIn("does not appear to be an OpenCapture project", rejected.get_json()["error"])
 
-    def test_picker_uses_load_title_and_allows_the_selected_project_folder(self):
+    def test_load_picker_starts_at_home_and_allows_the_selected_project_folder(self):
         created = self.client.post("/api/projects", json=self.draft).get_json()
         folder = Path(created["projectPath"])
-        with patch("opencapture.folder_picker.launch_picker") as launch:
+        with (
+            patch.object(Path, "home", return_value=self.home),
+            patch("opencapture.folder_picker.launch_picker") as launch,
+        ):
             launch.return_value.poll.return_value = 0
             start = self.client.post("/api/folders/pick", json={"purpose": "load", "initial": str(folder)})
             self.assertEqual(start.status_code, 200, start.get_json())
             initial, output, title = launch.call_args.args
-            self.assertEqual((initial, title), (folder.parent, "Load Project"))
+            self.assertEqual((initial, title), (self.home, "Load Project"))
             output.write(json.dumps(str(folder)).encode("ascii"))
             result = self.client.get("/api/folders/pick/" + start.get_json()["id"])
             self.assertEqual(result.get_json(), {"pending": False, "path": str(folder)})
@@ -167,15 +172,27 @@ class ParentFolderTests(unittest.TestCase):
             self.assertEqual(response.get_json()["project"], created["project"])
         self.assertEqual(self.client.post("/api/folders/pick", json={"purpose": "unexpected"}).status_code, 422)
 
+    def test_picker_does_not_fall_back_to_the_project_root_when_home_is_unavailable(self):
+        with patch("opencapture.folder_picker.launch_picker") as launch:
+            for home in (self.base / "missing home", Path(".")):
+                with self.subTest(home=home), patch.object(Path, "home", return_value=home):
+                    with self.assertLogs("opencapture.app", level="WARNING"):
+                        result = self.client.post("/api/folders/pick", json={"initial": str(self.root)})
+                    self.assertEqual(result.status_code, 503)
+            launch.assert_not_called()
+
     def test_picker_select_cancel_error_and_busy(self):
         route = "/api/folders/pick"
         self.assertEqual(self.client.get(route).status_code, 405)
         self.assertEqual(self.client.post(route, data="pick").status_code, 415)
-        with patch("opencapture.folder_picker.launch_picker") as launch:
+        with (
+            patch.object(Path, "home", return_value=self.home),
+            patch("opencapture.folder_picker.launch_picker") as launch,
+        ):
             process = launch.return_value
             process.poll.return_value = None
             token = self.client.post(route, json={"initial": str(self.lab / "missing")}).get_json()["id"]
-            self.assertEqual(launch.call_args.args[0], self.root)
+            self.assertEqual(launch.call_args.args[0], self.home)
             self.assertEqual(launch.call_args.args[2], "Choose Parent Folder")
             url = route + "/" + token
             self.assertEqual(self.client.get(url).get_json(), {"pending": True})
@@ -191,7 +208,7 @@ class ParentFolderTests(unittest.TestCase):
 
             process.poll.return_value = 0
             previous = self.client.post(route, json={"initial": str(self.lab)}).get_json()["id"]
-            self.assertEqual(launch.call_args.args[0], self.lab)
+            self.assertEqual(launch.call_args.args[0], self.home)
             launch.call_args.args[1].write(json.dumps(str(self.lab)).encode("ascii"))
             current = self.client.post(route, json={}).get_json()["id"]
             launch.call_args.args[1].write(b"null")

@@ -91,6 +91,7 @@ async function stubFolderPicker(page, purpose, selection) {
         async function startNativePicker(route) {
             const ticket = route.request().postDataJSON();
             assert.equal(ticket.purpose, purpose);
+            assert.equal(Object.hasOwn(ticket, 'initial'), false);
             await page.route(
                 '**/api/folders/pick/' + ticket.id,
                 async function finishNativePicker(result) {

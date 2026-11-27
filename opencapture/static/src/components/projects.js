@@ -98,7 +98,7 @@ export async function showProjectEditor(project, root, commit, trigger, openNote
 
                 const release = holdDialog(dialog);
                 try {
-                    const selected = await chooseDirectory('parent', parentPath.value, dialog.host);
+                    const selected = await chooseDirectory('parent', dialog.host);
                     if (selected && dialog.host.opened) {
                         parentPath.value = selected;
                         updatePath();

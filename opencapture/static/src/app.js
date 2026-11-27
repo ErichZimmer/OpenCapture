@@ -72,7 +72,7 @@ async function openDialog(name, trigger, summary) {
             return;
         }
         if (name === 'load') {
-            const path = await chooseDirectory('load', snapshot?.projectPath ?? '');
+            const path = await chooseDirectory('load');
             if (path) {
                 const workspace = await request('/api/projects/open', 'POST', {path});
                 displayProject(workspace, true);

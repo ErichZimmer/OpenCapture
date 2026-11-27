@@ -13,7 +13,7 @@ from .store import MAX_RECORD_BYTES, ProjectStore
 from .profile_library import ProfileLibrary
 from .discovery import DeviceInventory, basler_producers
 from .folder_picker import DesktopPicker
-from .project_folders import browse_directory, child_folders, host_directory, project_parent
+from .project_folders import browse_directory, child_folders, project_parent
 from .calibration import CalibrationService
 from .calibration_api import calibration_routes
 from .capture_rig import FixtureRig
@@ -80,7 +80,8 @@ def create_app(project_root=None, *, profile_root=None, demo=False, inventory=No
     @app.post("/api/folders/pick")
     def open_folder_picker():
         body = project_payload()
-        object_fields(body, ("initial", "id", "purpose"))
+        # Accept the former path field from clients that have not refreshed yet.
+        object_fields(body, ("id", "purpose", "initial"))
         purpose = body.get("purpose", "parent")
         if purpose not in ("parent", "load"):
             raise ProjectError("Unknown folder selection action.")
@@ -91,15 +92,11 @@ def create_app(project_root=None, *, profile_root=None, demo=False, inventory=No
         except ValueError as error:
             raise ProjectError("Invalid desktop picker ID.") from error
         try:
-            initial = host_directory(projects.root, body.get("initial", ""))
-            if purpose == "load" and body.get("initial") and (initial / "project.json").is_file():
-                initial = initial.parent
-        except ProjectError:
-            initial = projects.root
-
-        try:
-            return jsonify(id=picker.start(initial, token, purpose))
-        except OSError as error:
+            home = Path.home()
+            if not home.is_absolute() or not home.is_dir():
+                raise OSError("The capture host user's home directory is unavailable.")
+            return jsonify(id=picker.start(home, token, purpose))
+        except (OSError, RuntimeError) as error:
             app.logger.warning("Cannot open the capture-host folder picker: %s", error)
             raise ProjectError("The desktop folder picker is unavailable on the capture host.", 503) from error
 

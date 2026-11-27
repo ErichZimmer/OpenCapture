@@ -16,9 +16,9 @@ On Linux, use `python3 -m venv .venv` and `.venv/bin/python`. Open [OpenCapture]
 
 ## Projects
 
-In **Projects → Create Project**, **Browse...** opens the capture host’s system folder picker directly. Select the parent directory or paste its path into **Parent folder**. OpenCapture creates a folder with the project name inside it. The default parent is `.opencapture/projects/` in the launch directory, configurable with `--projects DIRECTORY` or `OPENCAPTURE_PROJECT_ROOT`.
+In **Projects → Create Project**, **Browse...** opens the capture host’s system folder picker at the user’s home directory. Select the parent directory or paste its path into **Parent folder**. OpenCapture creates a folder with the project name inside it. The default parent is `.opencapture/projects/` in the launch directory, configurable with `--projects DIRECTORY` or `OPENCAPTURE_PROJECT_ROOT`.
 
-**Projects → Load Project…** opens the system folder picker directly. Select the OpenCapture project directory containing `project.json`. OpenCapture remembers projects opened outside the default directory across restarts. If the directory lacks a valid OpenCapture project, a modal identifies the selected directory and the current project stays open.
+**Projects → Load Project…** also starts in the user’s home directory. Select the OpenCapture project directory containing `project.json`. OpenCapture remembers projects opened outside the default directory across restarts. If the directory lacks a valid OpenCapture project, a modal identifies the selected directory and the current project stays open.
 
 **Project Settings** and the **project.json** tree entry edit the project's properties and notes. **Image layout** is chosen at creation. The sidebar lists real image directories and downloadable TIFFs under **images** and **calibration**. A new project's **devices** folder starts empty. Saving a synchronizer assignment adds a shortcut named for the assigned device. It stays visible while the device is offline and disappears when the assignment is removed. Device and notes shortcuts edit records in `project.json`. Saves check the project revision and replace that file atomically. Cancel discards the open draft. A failed save leaves it available for correction.
 
