@@ -234,6 +234,8 @@ class UserState:
                     previous = contained_path(moved, "catalog.json")
                     if previous.exists():
                         legacy = previous
+                if profile_source != "profiles" and legacy == profiles / "catalog.json":
+                    raise ProjectError("Choose a separate profile library outside the OpenCapture app-data folder.", 409)
         has_catalog = legacy.exists()
         catalog = decode_record(read_regular_file(legacy), legacy.name) if has_catalog else None
         if not profiles_only:

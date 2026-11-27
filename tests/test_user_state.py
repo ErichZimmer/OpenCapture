@@ -128,6 +128,15 @@ class UserStateTests(unittest.TestCase):
         self.file_for(manifest, "catalog.json")
         self.assertFalse((self.root / "profiles-manifest.json").exists())
 
+    def test_missing_internal_override_cannot_select_the_default_legacy_catalog(self):
+        profiles = self.root / "profiles"
+        profiles.mkdir(parents=True)
+        legacy = {"revision": 7, "cameraProfiles": [], "profiles": [], "laserProfiles": []}
+        write_record(profiles / "catalog.json", legacy)
+        with self.assertRaisesRegex(ProjectError, "separate profile library outside"):
+            UserState(self.root, legacy_profiles=self.root / "another-library")
+        self.assertFalse((self.root / "manifest.json").exists())
+
     def test_legacy_catalog_can_expand_past_the_project_record_limit(self):
         self.root.mkdir()
         legacy = {
