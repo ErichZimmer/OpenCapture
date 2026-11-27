@@ -36,17 +36,63 @@ async function verifyInterframeControl(page) {
         assert.equal(await page.locator('#spacing-label').innerText(), 'Interframe time (µs)');
         assert.equal(await interframe.isDisabled(), disabled);
         assert.equal(await interframe.inputValue(), '75');
-        assert.equal(await page.locator('#samples-label').innerText(), label === 'Double Pulse' ? 'Pair count' : 'Samples');
+        const countLabel = label === 'Double Pulse' ? 'Pair count' : 'Samples';
+        assert.equal(await page.locator('#samples-label').innerText(), countLabel);
+
+        await page.getByRole('button', {name: 'Start Capture'}).click();
+        const result = page.locator('html-import.oc-result');
+        assert.equal(await result.locator('dd').first().innerText(), label);
+        assert.equal(await result.locator('dt').nth(1).innerText(), countLabel);
+        assert.equal(await result.locator('dd').nth(1).innerText(), '100');
+        assert.equal(await result.locator('dd').last().innerText(), label === 'Double Pulse' ? '200' : '100');
+        await result.getByRole('button', {name: 'Close'}).last().click();
+        await result.waitFor({state: 'detached'});
     }
 
     await page.getByRole('button', {name: 'Send', exact: true}).click();
     assert.equal(await interframe.inputValue(), '75');
     assert.equal(await page.locator('#workspace-status').innerText(), 'Sample settings applied');
-    await page.getByRole('button', {name: 'Start Capture'}).click();
-    const result = page.locator('html-import.oc-result');
-    assert.equal(await result.locator('dd').last().innerText(), '200');
-    await result.getByRole('button', {name: 'Close'}).last().click();
-    await result.waitFor({state: 'detached'});
+}
+
+async function verifyPreviewCameras(page) {
+    const camera = page.getByRole('combobox', {name: 'Preview camera'});
+    const tree = page.locator('#project-tree');
+    const caption = page.locator('#frame-name');
+    await page.getByRole('button', {name: 'Preferences'}).click();
+    await page.getByRole('menuitemcheckbox', {name: 'Show frame filename'}).click();
+    assert.ok(await caption.isVisible());
+
+    async function checkDisplayedFrame(slot, name, cameraIndex, frameIndex) {
+        assert.equal(await camera.locator('option:checked').innerText(), slot);
+        assert.equal(await caption.innerText(), name);
+        const selected = tree.locator('[data-frame][aria-current="true"]');
+        assert.equal(await selected.count(), 1);
+        assert.equal(await selected.innerText(), name);
+
+        const matches = await page.locator('#preview-frame').evaluate(
+            async function matchesSampleImage(canvas, indices) {
+                const {drawSampleFrame} = await import('/static/src/components/sample-preview.js');
+                const expected = document.createElement('canvas');
+                expected.width = canvas.width;
+                expected.height = canvas.height;
+                drawSampleFrame(expected, indices.frameIndex, indices.cameraIndex);
+                return expected.toDataURL() === canvas.toDataURL();
+            },
+            {
+                cameraIndex,
+                frameIndex
+            }
+        );
+        assert.ok(matches, `Preview pixels must match ${name}`);
+    }
+
+    await checkDisplayedFrame('cam0', 'cam0_img_00000a.tiff', 0, 0);
+    await camera.selectOption({label: 'cam1'});
+    await checkDisplayedFrame('cam1', 'cam1_img_00000a.tiff', 1, 0);
+    await tree.getByRole('button', {name: 'cam0_img_00001b.tiff'}).click();
+    await checkDisplayedFrame('cam0', 'cam0_img_00001b.tiff', 0, 3);
+    await camera.selectOption({label: 'cam1'});
+    await checkDisplayedFrame('cam1', 'cam1_img_00001b.tiff', 1, 3);
 }
 
 async function verifyWorkspace(t) {
@@ -349,6 +395,7 @@ async function verifyWorkspace(t) {
             slot: 'cam1'
         }
     );
+    await verifyPreviewCameras(page);
     assert.deepEqual(errors, []);
     assert.deepEqual(remoteRequests, []);
 }

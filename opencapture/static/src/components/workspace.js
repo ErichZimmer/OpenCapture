@@ -3,12 +3,7 @@ import {element as htmlElement, icon} from './controls.js';
 import { bindWorkspaceMenus } from './menus.js';
 import { drawSampleFrame } from './sample-preview.js';
 
-const sampleFiles = [
-    'cam0_img_00000a.tiff',
-    'cam0_img_00000b.tiff',
-    'cam0_img_00001a.tiff',
-    'cam0_img_00001b.tiff'
-];
+const sampleExposures = ['00000a', '00000b', '00001a', '00001b'];
 
 function treeFolder(list, title, expanded) {
     const folder = document.createElement('details');
@@ -51,6 +46,18 @@ function renderCameraFiles(list, cameras) {
     list.replaceChildren(...files);
 }
 
+function renderSampleFiles(list, cameras) {
+    const files = document.createDocumentFragment();
+    for (const {deviceId, slot} of cameras) {
+        for (const [index, exposure] of sampleExposures.entries()) {
+            const button = treeFile(files, `${slot}_img_${exposure}.tiff`);
+            button.dataset.cameraId = deviceId;
+            button.dataset.frame = String(index);
+        }
+    }
+    list.replaceChildren(files);
+}
+
 function renderTree(container, project) {
     container.replaceChildren();
     const contents = treeFolder(container, project.name, true);
@@ -58,10 +65,7 @@ function renderTree(container, project) {
     if (project.sampleFrames) {
         const run = treeFolder(frames, 'run_date_261123_time_093012', true);
         run.parentElement.title = 'Illustrative sample dataset';
-        for (const [index, name] of sampleFiles.entries()) {
-            const button = treeFile(run, name);
-            button.dataset.frame = String(index);
-        }
+        run.classList.add('ws-sample-images');
     } else {
         const empty = htmlElement('p', 'ws-tree-empty', 'No example dataset');
         frames.append(empty);
@@ -159,6 +163,7 @@ export function mountWorkspace(element, actions) {
     const filename = element.querySelector('#frame-name');
     const form = element.querySelector('#sample-capture');
     const controls = form.elements;
+    const sampleCountLabel = element.querySelector('#samples-label');
     const submit = element.querySelector('#sample-result-button');
     const resultItem = nav.querySelector('[data-command="sample-result"]');
     const panelToggle = element.querySelector('.ws-project-toggle');
@@ -172,11 +177,14 @@ export function mountWorkspace(element, actions) {
         canvas.hidden = !hasCamera;
         empty.hidden = hasCamera;
         filename.hidden = !hasCamera || !showFilename;
-        filename.textContent = snapshot.project.sampleFrames ? sampleFiles[activeFrame] : 'Synthetic preview';
+        filename.textContent = 'Synthetic preview';
 
         for (const button of tree.querySelectorAll('[data-frame]')) {
-            const selected = hasCamera && Number(button.dataset.frame) === activeFrame;
+            const selected = button.dataset.cameraId === camera.value && Number(button.dataset.frame) === activeFrame;
             button.setAttribute('aria-current', String(selected));
+            if (selected) {
+                filename.textContent = button.textContent;
+            }
         }
 
         if (!hasCamera) {
@@ -200,7 +208,7 @@ export function mountWorkspace(element, actions) {
         const mode = controls.namedItem('mode').value;
         const timing = controls.namedItem('spacing');
         timing.disabled = mode === 'single_exposure';
-        element.querySelector('#samples-label').textContent = mode === 'double_exposure_ab' ? 'Pair count' : 'Samples';
+        sampleCountLabel.textContent = mode === 'double_exposure_ab' ? 'Pair count' : 'Samples';
 
         const triggered = controls.namedItem('trigger-mode').value === 'triggered';
         controls.namedItem('frequency').disabled = triggered;
@@ -223,10 +231,11 @@ export function mountWorkspace(element, actions) {
         }
 
         applySampleSettings();
-        const mode = controls.namedItem('mode').value;
+        const mode = controls.namedItem('mode');
         const samples = controls.namedItem('samples').valueAsNumber;
-        const summary = sampleCaptureSummary(mode, samples, snapshot.project.cameras);
-
+        const summary = sampleCaptureSummary(mode.value, samples, snapshot.project.cameras);
+        summary.modeLabel = mode.selectedOptions[0].label;
+        summary.countLabel = sampleCountLabel.textContent;
         actions.open('sample-result', trigger, summary);
     }
 
@@ -268,6 +277,7 @@ export function mountWorkspace(element, actions) {
             if (button.dataset.command) {
                 activate(button.dataset.command, button);
             } else if (button.dataset.frame !== undefined && snapshot) {
+                camera.value = button.dataset.cameraId;
                 activeFrame = Number(button.dataset.frame);
                 updateFrame();
             } else if (button === panelToggle) {
@@ -307,17 +317,23 @@ export function mountWorkspace(element, actions) {
 
         const changed = snapshot?.project.id !== next.project.id;
         const renamed = snapshot?.project.name !== next.project.name;
+        const sampleFramesChanged = snapshot?.project.sampleFrames !== next.project.sampleFrames;
         snapshot = next;
         if (changed) {
             activeFrame = 0;
             drawnFrame = '';
             form.reset();
             applySampleSettings();
+        }
+        if (changed || sampleFramesChanged) {
             renderTree(tree, next.project);
         } else if (renamed) {
             tree.querySelector('summary span').textContent = next.project.name;
         }
         renderCameraFiles(tree.querySelector('.ws-camera-files'), next.project.cameras);
+        if (next.project.sampleFrames) {
+            renderSampleFiles(tree.querySelector('.ws-sample-images'), next.project.cameras);
+        }
 
         const previousCamera = camera.value;
         const options = [];
