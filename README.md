@@ -26,7 +26,7 @@ In **Projects → Create Project**, **Browse...** opens the capture host’s sys
 
 ## Shared profiles
 
-Open **Profiles** to create, edit or delete camera, synchronizer and laser profiles. Each profile has its own JSON file in `~/.opencapture/profiles/` with a `type` of `camera`, `synchronizer` or `laser`. The library is shared across projects for that user. The optional `OPENCAPTURE_PROFILE_ROOT` points to a separate profile directory with its own manifest. **Laser Profiles** opens blank. Selecting a profile loads its Flashlamp or Diode fields. Deleting requires confirmation.
+Open **Profiles** to create, edit or delete camera, synchronizer and laser profiles. Each profile has its own JSON file in `~/.opencapture/profiles/` with a `type` of `camera`, `synchronizer` or `laser`. The library is shared across projects for that user. The optional `OPENCAPTURE_PROFILE_ROOT` points to a profile directory with its own `profiles-manifest.json`. **Laser Profiles** opens blank. Selecting a profile loads its Flashlamp or Diode fields. Deleting requires confirmation.
 
 Each project retains the definitions used for its saved assignments. Edits to the library are available throughout setup. If a shared profile is deleted, a project already using it can still resolve its assignment from the saved copy. Changing a synchronizer's channel counts takes effect in the routing editor when its assignment is saved.
 
@@ -34,7 +34,7 @@ Each project retains the definitions used for its saved assignments. Edits to th
 
 The packaged [starter tree](opencapture/defaults/) has the layout of `~/.opencapture/`. OpenCapture copies its files on the first run. You can also copy the starter directory to `~/.opencapture/` before the first run. Existing installations with a `profiles/catalog.json` migrate on startup. Profile IDs and the library revision carry over. The original catalog remains on disk as a migration backup.
 
-The root `manifest.json` indexes profile and adapter files by ID and records their SHA-256 digests. OpenCapture verifies a file's digest when reading a profile or loading an adapter. Profile saves and deletions update the manifest automatically. Back up the manifest along with the files it indexes.
+The root `manifest.json` indexes profile and adapter files by ID and records their SHA-256 digests. It covers every file in the starter tree except the manifest itself. OpenCapture verifies a file's digest when reading a profile or loading an adapter. Profile saves and deletions update the manifest automatically. Back up the manifest along with the files it indexes.
 
 ## Devices and adapters
 
@@ -57,7 +57,7 @@ Run the server checks, verify the offline Arcane dependencies, and build a wheel
 .\.venv\Scripts\python -m pip wheel --no-deps . --wheel-dir dist
 ```
 
-The build verifies the SHA-256 manifest for the selected Arcane files and their licenses. Python installation may require internet access for the Python dependencies and build tools. An existing wheelhouse can be used with pip's `--no-index --find-links DIRECTORY` options.
+The build verifies the Arcane dependencies, their licenses, and the OpenCapture starter tree against their SHA-256 manifests. Python installation may require internet access for the Python dependencies and build tools. An existing wheelhouse can be used with pip's `--no-index --find-links DIRECTORY` options.
 
 For the optional browser acceptance check, activate the Python environment and run the following commands with Node.js 22 or later.
 

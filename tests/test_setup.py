@@ -116,7 +116,7 @@ class SetupTests(unittest.TestCase):
         self.assertIn("Renamed diode", [p["name"] for p in workspace["opensync"]["laserProfiles"]])
         self.ok(other.delete(url, json={"revision": changed["revision"]}))
         self.assertNotIn("laser-new", [p["id"] for p in self.ok(self.client.get("/api/profiles"))["laserProfiles"]])
-        self.assertTrue((self.base / "profiles/manifest.json").is_file())
+        self.assertTrue((self.base / "profiles/profiles-manifest.json").is_file())
 
     def test_assign_refresh_disconnect_restart_and_unregister(self):
         camera = {"id": "gentl:Basler:ABC", "connected": True, "serial": "ABC", "model": "ace-test",

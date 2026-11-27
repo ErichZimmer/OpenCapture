@@ -54,8 +54,8 @@ def finite_number(text):
     return value
 
 
-def decode_record(contents, name):
-    if len(contents) > MAX_RECORD_BYTES:
+def decode_record(contents, name, *, limit=MAX_RECORD_BYTES):
+    if len(contents) > limit:
         raise ProjectError(f"{name} exceeds the project file size limit.", 409)
     try:
         return json.loads(contents.decode("utf-8-sig"), parse_float=finite_number, parse_constant=finite_number)
@@ -72,19 +72,19 @@ def read_record(path):
     return decode_record(contents, path.name)
 
 
-def encode_record(value, name):
+def encode_record(value, name, *, limit=MAX_RECORD_BYTES):
     text = json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
     try:
         encoded = text.encode("utf-8")
     except UnicodeError as exc:
         raise ProjectError(f"{name} contains text that cannot be stored as UTF-8.") from exc
-    if len(encoded) > MAX_RECORD_BYTES:
-        raise ProjectError(f"Saving these changes would exceed the 1 MiB limit for {name}.")
+    if len(encoded) > limit:
+        raise ProjectError(f"Saving these changes would exceed the {limit / MAX_RECORD_BYTES:g} MiB limit for {name}.")
     return encoded
 
 
-def write_record(path, value):
-    write_bytes(path, encode_record(value, path.name))
+def write_record(path, value, *, limit=MAX_RECORD_BYTES):
+    write_bytes(path, encode_record(value, path.name, limit=limit))
 
 
 def write_bytes(path, encoded):

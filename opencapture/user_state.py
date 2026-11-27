@@ -4,9 +4,9 @@ import hashlib
 import logging
 import re
 import stat
-from contextlib import nullcontext
 from pathlib import Path
 
+from .project_folders import storage_lock
 from .profiles import PROFILE_CATEGORIES, check_profile_record
 from .store import MAX_RECORD_BYTES, contained_path, decode_record, encode_record, project_lock, write_bytes, write_record
 from .validation import ProjectError
@@ -14,11 +14,15 @@ from .validation import ProjectError
 
 STARTER = Path(__file__).resolve().parent / "defaults"
 MANIFEST = "manifest.json"
+PROFILES_MANIFEST = "profiles-manifest.json"
+# Converting a legacy catalog adds a filename and digest for every profile.
+MAX_MANIFEST_BYTES = 8 * MAX_RECORD_BYTES
 LOG = logging.getLogger(__name__)
 
 
-def checked_manifest(root, profile_prefix):
-    value = decode_record(read_regular_file(contained_path(root, MANIFEST)), MANIFEST)
+def checked_manifest(path, profile_prefix):
+    contents = read_regular_file(path, limit=MAX_MANIFEST_BYTES)
+    value = decode_record(contents, path.name, limit=MAX_MANIFEST_BYTES)
     if (not isinstance(value, dict) or type(value.get("schemaVersion")) is not int or value["schemaVersion"] != 1
             or type(value.get("profileRevision")) is not int or value["profileRevision"] < 1
             or not isinstance(value.get("profiles"), dict) or set(value["profiles"]) != set(PROFILE_CATEGORIES)
@@ -34,7 +38,7 @@ def checked_manifest(root, profile_prefix):
         pattern = re.escape(prefix) + r"[a-z0-9][a-z0-9_-]{0,109}" + re.escape(suffix)
         for entry in entries.values():
             if (not isinstance(entry, dict) or not isinstance(entry.get("file"), str)
-                    or not re.fullmatch(pattern, entry["file"]) or entry["file"] in paths
+                    or not re.fullmatch(pattern, entry["file"]) or entry["file"] in paths or entry["file"] == path.name
                     or not isinstance(entry.get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])):
                 raise ProjectError("Invalid or duplicate file entry in the OpenCapture state manifest.", 409)
             paths.add(entry["file"])
@@ -47,17 +51,17 @@ def state_path(root, relative_file):
     return contained_path(parent, name)
 
 
-def read_regular_file(path):
+def read_regular_file(path, *, limit=MAX_RECORD_BYTES):
     try:
         metadata = path.lstat()
         if not stat.S_ISREG(metadata.st_mode) or getattr(metadata, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             raise ProjectError(f"{path.name} must be a regular file.", 409)
         with path.open("rb") as source:
-            contents = source.read(MAX_RECORD_BYTES + 1)
+            contents = source.read(limit + 1)
     except FileNotFoundError as error:
         raise ProjectError(f"OpenCapture is missing {path.name}.", 409) from error
-    if len(contents) > MAX_RECORD_BYTES:
-        raise ProjectError(f"{path.name} exceeds the 1 MiB file size limit.", 409)
+    if len(contents) > limit:
+        raise ProjectError(f"{path.name} exceeds the {limit / MAX_RECORD_BYTES:g} MiB file size limit.", 409)
     return contents
 
 
@@ -74,13 +78,17 @@ class UserState:
         self.root = Path(root).expanduser().resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self.profile_prefix = "" if profiles_only else "profiles/"
-        self.lock = project_lock(self.root)
+        self.manifest_name = PROFILES_MANIFEST if profiles_only else MANIFEST
+        self.lock = storage_lock(self.root / f".{Path(self.manifest_name).stem}.lock")
         with self.lock:
-            if not contained_path(self.root, MANIFEST).exists():
+            if not self._manifest_path().exists():
                 self._initialize(profiles_only)
 
+    def _manifest_path(self):
+        return contained_path(self.root, self.manifest_name)
+
     def manifest(self):
-        return checked_manifest(self.root, self.profile_prefix)
+        return checked_manifest(self._manifest_path(), self.profile_prefix)
 
     def read(self, entry):
         return verified_file(self.root, entry)
@@ -91,14 +99,14 @@ class UserState:
         return relative_file, encode_record({"type": kind, **record}, relative_file)
 
     def _initialize(self, profiles_only):
-        starter = checked_manifest(STARTER, "profiles/")
+        starter = checked_manifest(contained_path(STARTER, MANIFEST), "profiles/")
         profiles = self.root if profiles_only else contained_path(self.root, "profiles")
         profiles.mkdir(exist_ok=True)
         if not profiles_only:
             contained_path(self.root, "adapters").mkdir(exist_ok=True)
 
         # A previous release uses a separate lock for catalog.json.
-        with nullcontext() if profiles_only else project_lock(profiles):
+        with project_lock(profiles):
             legacy = contained_path(profiles, "catalog.json")
             manifest = {"schemaVersion": 1, "profileRevision": 1, "profiles": {}, "adapters": {}}
             if legacy.exists():
@@ -112,7 +120,7 @@ class UserState:
                 manifest["adapters"] = {
                     key: self._copy_starter(entry, "adapters/") for key, entry in starter["adapters"].items()
                 }
-            write_record(contained_path(self.root, MANIFEST), manifest)
+            write_record(self._manifest_path(), manifest, limit=MAX_MANIFEST_BYTES)
 
     def _migrate_profiles(self, catalog, manifest):
         if not isinstance(catalog, dict) or type(catalog.get("revision")) is not int or catalog["revision"] < 1:
@@ -174,7 +182,7 @@ class UserState:
         # The manifest is the commit point. Old readers can still read the prior file
         # until the new index is published. Readers and writers take the same lock.
         try:
-            write_record(contained_path(self.root, MANIFEST), manifest)
+            write_record(self._manifest_path(), manifest, limit=MAX_MANIFEST_BYTES)
         except Exception:
             if created and updated != previous:
                 self._remove(updated)

@@ -311,7 +311,7 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await confirm.getByRole('button', {name: 'Delete', exact: true}).click();
     await profiles.waitFor({state: 'detached'});
     const profileRoot = path.join(root, '.profiles');
-    const shared = JSON.parse(await readFile(path.join(profileRoot, 'manifest.json')));
+    const shared = JSON.parse(await readFile(path.join(profileRoot, 'profiles-manifest.json')));
     const remaining = await Promise.all(Object.values(shared.profiles.laser).map(async function readProfile(entry) {
         return JSON.parse(await readFile(path.join(profileRoot, entry.file))).name;
     }));

@@ -2,12 +2,13 @@ import hashlib
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from opencapture.adapter_registry import AdapterRegistry
 from opencapture.app import create_app
+from opencapture.discovery import DeviceInventory
 from opencapture.profile_library import ProfileLibrary
-from opencapture.store import read_record, write_record
+from opencapture.store import MAX_RECORD_BYTES, read_record, write_record
 from opencapture.user_state import STARTER, UserState
 from opencapture.validation import ProjectError
 
@@ -60,6 +61,37 @@ class UserStateTests(unittest.TestCase):
         self.assertEqual(project.read_bytes(), b"existing project data")
         self.assertEqual(set(state.manifest()["adapters"]), {"genicam", "opensync"})
         self.assertEqual(ProfileLibrary(state=UserState(self.root)).read(), old)
+
+    def test_project_root_can_be_the_state_directory(self):
+        state = UserState(self.root)
+        inventory = Mock()
+        inventory.snapshot.return_value = {"devices": [], "cameraDevices": [], "issues": []}
+        app = create_app(self.root, profile_root=self.root / "profiles", user_state=state, inventory=inventory)
+        client = app.test_client()
+        created = client.post("/api/projects", json={"name": "Shared capture root"})
+        self.assertEqual(created.status_code, 201, created.json)
+        reopened = client.get("/api/projects/" + created.json["project"]["id"])
+        self.assertEqual(reopened.json["project"], created.json["project"])
+
+    def test_legacy_catalog_can_expand_past_the_project_record_limit(self):
+        self.root.mkdir()
+        legacy = {
+            "revision": 4801,
+            "cameraProfiles": [],
+            "laserProfiles": [],
+            "profiles": [
+                {"id": f"s{index:04}", "name": f"Sync {index:04}", "adapter": "OpenSync",
+                 "outputChannels": 1, "triggerChannels": 0, "gateChannels": 0}
+                for index in range(4800)
+            ],
+        }
+        write_record(self.root / "catalog.json", legacy)
+        # Individual record writes are covered by the migration test above.
+        with patch("opencapture.user_state.write_bytes") as stage_record:
+            state = UserState(self.root, profiles_only=True)
+        self.assertEqual(stage_record.call_count, 4800)
+        self.assertGreater((self.root / "profiles-manifest.json").stat().st_size, MAX_RECORD_BYTES)
+        self.assertEqual(len(state.manifest()["profiles"]["synchronizer"]), 4800)
 
     def test_profile_change_and_delete_move_the_manifest_and_hash_together(self):
         state = UserState(self.root)
@@ -122,9 +154,19 @@ class UserStateTests(unittest.TestCase):
         source.write_text("def", encoding="utf-8")
         with self.assertRaisesRegex(ProjectError, "Cannot compile"):
             registry.install("opensync", source)
+        source.write_text("# Python file without adapter exports\n", encoding="utf-8")
+        with self.assertRaisesRegex(ProjectError, "missing callable scan"):
+            registry.install("opensync", source)
         self.assertEqual(state.manifest(), manifest)
+        self.assertEqual(installed, self.file_for(active))
 
-        client = create_app(self.root / "projects", user_state=state, capture_lock=self.home / "capture.lock").test_client()
+        legacy = {"revision": 7, "cameraProfiles": [], "profiles": [], "laserProfiles": []}
+        write_record(self.root / "catalog.json", legacy)
+        with patch.object(Path, "home", return_value=self.home):
+            app = create_app(self.root / "projects", profile_root=self.root, capture_lock=self.home / "capture.lock")
+        client = app.test_client()
+        self.assertEqual(client.get("/api/profiles").get_json(), legacy)
+        self.assertEqual(state.manifest(), manifest)
         with patch("opencapture.discovery.scan_genicam", return_value=([], [])):
             inventory = client.get("/api/adapters?refresh=1").get_json()
             self.assertEqual([item["id"] for item in inventory["devices"]], ["opensync:bench"])
@@ -134,3 +176,16 @@ class UserStateTests(unittest.TestCase):
             self.assertEqual(inventory["devices"], [])
             self.assertTrue(any("SHA-256 mismatch" in issue for issue in inventory["issues"]))
             self.assertFalse(any("unexpected adapter execution" in issue for issue in inventory["issues"]))
+
+    def test_producers_are_reported_if_genicam_enumeration_fails(self):
+        state = UserState(self.root)
+        inventory = DeviceInventory(self.home / "capture.lock", AdapterRegistry(state))
+        producer = self.home / "ProducerU3V.cti"
+        with (
+            patch("opencapture.discovery.scan_opensync", return_value=([], [])),
+            patch("opencapture.discovery.scan_genicam", side_effect=RuntimeError("GenTL unavailable")),
+            patch("opencapture.discovery.basler_producers", return_value=[producer]),
+        ):
+            result = inventory.snapshot()
+        self.assertEqual(result["producers"], [str(producer)])
+        self.assertEqual(result["issues"], ["GenICam: GenTL unavailable"])

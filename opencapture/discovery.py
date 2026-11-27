@@ -131,12 +131,15 @@ class DeviceInventory:
                                                          ("cameraDevices", "GenICam", "genicam", scan_genicam)):
                         try:
                             adapter = self.adapters.load(identifier) if self.adapters is not None else None
+                            if identifier == "genicam":
+                                producers = adapter.producer_paths if adapter else basler_producers
+                                try:
+                                    result["producers"] = [str(path) for path in producers()]
+                                except Exception as error:
+                                    result["issues"].append(f"{label} producer paths: {error}")
                             records, issues = (adapter.scan if adapter else scan)()
                             result[key] = records
                             result["issues"].extend(f"{label}: {issue}" for issue in issues)
-                            if identifier == "genicam":
-                                producers = adapter.producer_paths if adapter else basler_producers
-                                result["producers"] = [str(path) for path in producers()]
                         except Exception as error:
                             result["issues"].append(f"{label}: {error}")
             except Timeout:

@@ -56,16 +56,15 @@ def create_app(project_root=None, *, profile_root=None, demo=False, inventory=No
         MAX_CONTENT_LENGTH=MAX_RECORD_BYTES,
         TRUSTED_HOSTS=["localhost", "127.0.0.1", "[::1]"],
     )
-    home_state = Path.home() / ".opencapture"
+    home_state = user_state.root if user_state is not None else Path.home() / ".opencapture"
     root = project_root or os.environ.get("OPENCAPTURE_PROJECT_ROOT") or home_state / "projects"
     profile_root = profile_root or os.environ.get("OPENCAPTURE_PROFILE_ROOT")
     if demo and not profile_root:
         profile_root = Path(root) / ".profiles"
-    if profile_root and Path(profile_root).expanduser().resolve() != (home_state / "profiles").resolve():
-        profiles = ProfileLibrary(profile_root)
-    else:
-        user_state = user_state if user_state is not None else UserState(home_state)
-        profiles = ProfileLibrary(state=user_state)
+    home_profiles = not profile_root or Path(profile_root).expanduser().resolve() == (home_state / "profiles").resolve()
+    if user_state is None and (home_profiles or (not demo and inventory is None)):
+        user_state = UserState(home_state)
+    profiles = ProfileLibrary(state=user_state) if home_profiles else ProfileLibrary(profile_root)
     capture_lock = capture_lock or os.environ.get("OPENCAPTURE_HOST_LOCK") or Path(tempfile.gettempdir()) / "opencapture-acquisition.lock"
     if inventory is None:
         inventory = DeviceInventory(capture_lock, AdapterRegistry(user_state) if user_state is not None else None)
