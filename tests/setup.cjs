@@ -312,8 +312,8 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await profiles.waitFor({state: 'detached'});
     const profileRoot = path.join(root, '.profiles');
     const shared = JSON.parse(await readFile(path.join(profileRoot, 'profiles-manifest.json')));
-    const remaining = await Promise.all(Object.values(shared.profiles.laser).map(async function readProfile(entry) {
-        return JSON.parse(await readFile(path.join(profileRoot, entry.file))).name;
+    const remaining = await Promise.all(Object.values(shared.profiles.laser).map(async function readProfile(file) {
+        return JSON.parse(await readFile(path.join(profileRoot, file))).name;
     }));
     assert.ok(!remaining.includes('Renamed diode'));
     assert.deepEqual(errors, []);

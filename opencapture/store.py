@@ -15,7 +15,10 @@ from pathlib import Path
 from filelock import Timeout
 
 from .profiles import PROFILE_TYPES
-from .project_folders import browsable_project_path, host_directory, manifest_lock, project_directories, project_parent, safe_child, storage_lock
+from .project_folders import (
+    browsable_project_path, default_project_root, host_directory, manifest_lock, outside_state,
+    project_directories, project_parent, safe_child, storage_lock,
+)
 from .setup_catalog import DEVICE_TYPES, device_ids, remember_assignment, with_saved_records, workspace_catalog
 from .validation import (
     ACQUISITION_DEFAULTS, SETTINGS, ProjectError, acquisition_settings, catalog_index, object_fields, settings_changes,
@@ -105,8 +108,10 @@ def write_bytes(path, encoded):
 
 
 class ProjectStore:
-    def __init__(self, root, library, inventory=None, *, demo=False):
-        self.root = Path(root).expanduser().resolve()
+    def __init__(self, root, library, inventory=None, *, demo=False, state_root=None):
+        self.state_root = state_root
+        self.root = outside_state(root, state_root)
+        self.previous_root = state_root / "projects" if state_root is not None and self.root == default_project_root(state_root) else None
         self.root.mkdir(parents=True, exist_ok=True)
         self.lock = project_lock(self.root)
         self.library = library
@@ -148,6 +153,10 @@ class ProjectStore:
             for key, path in locations.items()
         ):
             raise ProjectError("Invalid saved project locations.", 409)
+        if self.previous_root is not None:
+            for key, value in locations.items():
+                if (path := Path(value)).is_relative_to(self.previous_root):
+                    locations[key] = str(self.root / path.relative_to(self.previous_root))
         return locations
 
     @contextmanager
@@ -162,9 +171,10 @@ class ProjectStore:
                   if identifier is None or key == identifier)
         seen = set()
         for expected, folder in chain(local, linked):
-            if folder in seen:
-                continue
             try:
+                folder = outside_state(folder, self.state_root)
+                if folder in seen:
+                    continue
                 with manifest_lock(folder):
                     record = read_record(contained_path(folder, "project.json"))
                 if (isinstance(record, dict) and isinstance(record.get("id"), str) and valid_folder_id(record["id"])
@@ -253,10 +263,13 @@ class ProjectStore:
             workspace, _ = self._records(identifier, folder)
         return workspace
 
+    def parent(self, value):
+        return outside_state(project_parent(self.root, value), self.state_root)
+
     def open_directory(self, value):
         if not isinstance(value, str) or not Path(value).is_absolute():
             raise ProjectError("Select an OpenCapture project directory.")
-        folder = host_directory(self.root, value)
+        folder = outside_state(host_directory(self.root, value), self.state_root)
         with self.lock:
             with manifest_lock(folder):
                 workspace, _ = self._records(None, folder)
@@ -362,7 +375,7 @@ class ProjectStore:
             raise ProjectError("The project creation ID must be a canonical UUID.")
 
         identifier = "p-" + token.replace("-", "")
-        parent = project_parent(self.root, body.get("parent", ""))
+        parent = self.parent(body.get("parent", ""))
         parent_key = parent.relative_to(self.root).as_posix() if parent.is_relative_to(self.root) else os.path.normcase(str(parent))
         intent = changes if parent == self.root else {**changes, "parent": parent_key}
         encoded = json.dumps(intent, sort_keys=True, separators=(",", ":")).encode("utf-8")

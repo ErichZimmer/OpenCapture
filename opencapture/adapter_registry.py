@@ -50,10 +50,11 @@ class AdapterRegistry:
 
     def load(self, identifier):
         with self.state.lock:
-            entry = self.state.manifest()["adapters"].get(identifier)
-            if entry is None or identifier not in ADAPTER_EXPORTS:
+            manifest = self.state.manifest()
+            file = manifest["adapters"].get(identifier)
+            if file is None or identifier not in ADAPTER_EXPORTS:
                 raise ProjectError(f"No OpenCapture adapter is indexed for {identifier}.", 409)
-            path, source = self.state.read(entry)
+            path, source = self.state.read(manifest, file)
 
         return adapter_module(identifier, path, source)
 

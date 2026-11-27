@@ -1,50 +1,35 @@
 {
   "schemaVersion": 1,
+  "algorithm": "sha256",
   "profileRevision": 1,
   "profiles": {
     "camera": {
-      "camera-ace2": {
-        "file": "profiles/camera-ace2.json",
-        "sha256": "eb1206d52ca4e824d4fdf12ff2f28edac8d6f2e694191fcfe559758117de7b62"
-      },
-      "camera-ace": {
-        "file": "profiles/camera-ace.json",
-        "sha256": "00f76c05b0f6c17248d7a7bf7ef66645401c9b47bfd7c3e35f3f756f2689d031"
-      },
-      "camera-ace2000": {
-        "file": "profiles/camera-ace2000.json",
-        "sha256": "9f561cb41b5fe7df743bc0c8e2ef296526dcbe7f980c89167afd5e1a800b3578"
-      }
+      "camera-ace2": "profiles/camera-ace2.json",
+      "camera-ace": "profiles/camera-ace.json",
+      "camera-ace2000": "profiles/camera-ace2000.json"
     },
     "synchronizer": {
-      "sync-standard": {
-        "file": "profiles/sync-standard.json",
-        "sha256": "87a14d4fc568cf7e5a51e2ecc23bf6491ed62fc0e1726247f74952e3819cebb2"
-      },
-      "sync-lab": {
-        "file": "profiles/sync-lab.json",
-        "sha256": "f5a48c850fbf89fda0a010fc12b78465950c6617d51b8af1a2130522268f9ab8"
-      }
+      "sync-standard": "profiles/sync-standard.json",
+      "sync-lab": "profiles/sync-lab.json"
     },
     "laser": {
-      "laser-evergreen": {
-        "file": "profiles/laser-evergreen.json",
-        "sha256": "4d89b40d51e0a0957b8dc0a79535ddae85bcb376cd42ff46c000be9507d3f668"
-      },
-      "laser-openlds": {
-        "file": "profiles/laser-openlds.json",
-        "sha256": "bc628e646b7c3df1bd01922c04c281368cb15198700f0b75c9dbc67372be87e9"
-      }
+      "laser-evergreen": "profiles/laser-evergreen.json",
+      "laser-openlds": "profiles/laser-openlds.json"
     }
   },
   "adapters": {
-    "genicam": {
-      "file": "adapters/genicam.py",
-      "sha256": "00ba8bce617f73f6245f5a31eda8dba1bd2391e56ba6b6d06d4d36427c090ec6"
-    },
-    "opensync": {
-      "file": "adapters/opensync.py",
-      "sha256": "62bbde9999f092839b7485290bf33778e5c70805f6ac62ecd783593a3f75b2c7"
-    }
+    "genicam": "adapters/genicam.py",
+    "opensync": "adapters/opensync.py"
+  },
+  "files": {
+    "adapters/genicam.py": "00ba8bce617f73f6245f5a31eda8dba1bd2391e56ba6b6d06d4d36427c090ec6",
+    "adapters/opensync.py": "62bbde9999f092839b7485290bf33778e5c70805f6ac62ecd783593a3f75b2c7",
+    "profiles/camera-ace.json": "00f76c05b0f6c17248d7a7bf7ef66645401c9b47bfd7c3e35f3f756f2689d031",
+    "profiles/camera-ace2.json": "eb1206d52ca4e824d4fdf12ff2f28edac8d6f2e694191fcfe559758117de7b62",
+    "profiles/camera-ace2000.json": "9f561cb41b5fe7df743bc0c8e2ef296526dcbe7f980c89167afd5e1a800b3578",
+    "profiles/laser-evergreen.json": "4d89b40d51e0a0957b8dc0a79535ddae85bcb376cd42ff46c000be9507d3f668",
+    "profiles/laser-openlds.json": "bc628e646b7c3df1bd01922c04c281368cb15198700f0b75c9dbc67372be87e9",
+    "profiles/sync-lab.json": "f5a48c850fbf89fda0a010fc12b78465950c6617d51b8af1a2130522268f9ab8",
+    "profiles/sync-standard.json": "87a14d4fc568cf7e5a51e2ecc23bf6491ed62fc0e1726247f74952e3819cebb2"
   }
 }

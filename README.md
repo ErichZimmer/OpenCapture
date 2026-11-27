@@ -16,7 +16,7 @@ On Linux, use `python3 -m venv .venv` and `.venv/bin/python`. Open [OpenCapture]
 
 ## Projects
 
-In **Projects → Create Project**, **Browse...** opens the capture host’s system folder picker at the user’s home directory. Select the parent directory or paste its path into **Parent folder**. OpenCapture creates a folder with the project name inside it. The default parent is `~/.opencapture/projects/`. Use `--projects DIRECTORY` or `OPENCAPTURE_PROJECT_ROOT` to use an existing project root, including projects stored in a previous launch directory.
+In **Projects → Create Project**, **Browse...** opens the capture host’s system folder picker at the user’s home directory. Select the parent directory or paste its path into **Parent folder**. OpenCapture creates a folder with the project name inside it. The default parent is `~/OpenCapture Projects/`. Use `--projects DIRECTORY` or `OPENCAPTURE_PROJECT_ROOT` to use an existing project root outside the app-data directory.
 
 **Projects → Load Project…** also starts in the user’s home directory. Select the OpenCapture project directory containing `project.json`. OpenCapture remembers projects opened outside the default directory across restarts. If the directory lacks a valid OpenCapture project, a modal identifies the selected directory and the current project stays open.
 
@@ -34,7 +34,9 @@ Each project retains the definitions used for its saved assignments. Edits to th
 
 The packaged [starter tree](opencapture/defaults/) has the layout of `~/.opencapture/`. OpenCapture copies its files on the first run. You can also copy the starter directory to `~/.opencapture/` before the first run. Existing installations with a `profiles/catalog.json` migrate on startup. Profile IDs and the library revision carry over. The original catalog remains on disk as a migration backup.
 
-The root `manifest.json` indexes profile and adapter files by ID and records their SHA-256 digests. It covers every file in the starter tree except the manifest itself. OpenCapture verifies a file's digest when reading a profile or loading an adapter. Profile saves and deletions update the manifest automatically. Back up the manifest along with the files it indexes.
+Stop the previous OpenCapture instance before upgrading. On the first launch, OpenCapture moves the former `~/.opencapture/projects/` directory to `~/OpenCapture Projects/` if that destination is available. If both folders already exist, move the older project folders to a separate project location so their contents stay intact. OpenCapture stores project settings, TIFFs and calibration data in the respective project directories.
+
+The root `manifest.json` indexes profiles and adapters by ID and records the SHA-256 of every file in `~/.opencapture/` except the manifest itself. Profile and adapter changes update the manifest automatically. Run `opencapture --verify-state` to check for missing, added or modified files. Back up the manifest along with the files it indexes.
 
 ## Devices and adapters
 

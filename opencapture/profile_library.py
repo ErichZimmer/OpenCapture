@@ -17,8 +17,8 @@ class ProfileLibrary:
         value = {"revision": manifest["profileRevision"]}
         for kind, category in PROFILE_CATEGORIES.items():
             records = value[category] = []
-            for identifier, entry in manifest["profiles"][kind].items():
-                path, contents = self.state.read(entry)
+            for identifier, file in manifest["profiles"][kind].items():
+                path, contents = self.state.read(manifest, file)
                 record = decode_record(contents, path.name)
                 if not isinstance(record, dict) or record.get("type") != kind or record.get("id") != identifier:
                     raise ProjectError(f"Profile {path.name} does not match its manifest entry.", 409)

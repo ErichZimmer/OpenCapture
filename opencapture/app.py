@@ -15,7 +15,7 @@ from .user_state import UserState
 from .profile_library import ProfileLibrary
 from .discovery import DeviceInventory, basler_producers
 from .folder_picker import DesktopPicker
-from .project_folders import browse_directory, child_folders, project_parent
+from .project_folders import browse_directory, child_folders, default_project_root, outside_state
 from .calibration import CalibrationService
 from .calibration_api import calibration_routes
 from .capture_rig import FixtureRig
@@ -56,19 +56,24 @@ def create_app(project_root=None, *, profile_root=None, demo=False, inventory=No
         MAX_CONTENT_LENGTH=MAX_RECORD_BYTES,
         TRUSTED_HOSTS=["localhost", "127.0.0.1", "[::1]"],
     )
-    home_state = user_state.root if user_state is not None else Path.home() / ".opencapture"
-    root = project_root or os.environ.get("OPENCAPTURE_PROJECT_ROOT") or home_state / "projects"
+    home_state = user_state.root if user_state is not None else (Path.home() / ".opencapture").resolve()
+    root = outside_state(project_root or os.environ.get("OPENCAPTURE_PROJECT_ROOT") or default_project_root(home_state),
+                         home_state)
     profile_root = profile_root or os.environ.get("OPENCAPTURE_PROFILE_ROOT")
     if demo and not profile_root:
         profile_root = Path(root) / ".profiles"
-    home_profiles = not profile_root or Path(profile_root).expanduser().resolve() == (home_state / "profiles").resolve()
+    if profile_root:
+        profile_root = Path(profile_root).expanduser().resolve()
+    home_profiles = not profile_root or profile_root.is_relative_to(home_state)
     if user_state is None and (home_profiles or (not demo and inventory is None)):
-        user_state = UserState(home_state)
+        user_state = UserState(home_state, legacy_profiles=profile_root)
+    if user_state is not None and not demo:
+        user_state.verify()
     profiles = ProfileLibrary(state=user_state) if home_profiles else ProfileLibrary(profile_root)
     capture_lock = capture_lock or os.environ.get("OPENCAPTURE_HOST_LOCK") or Path(tempfile.gettempdir()) / "opencapture-acquisition.lock"
     if inventory is None:
         inventory = DeviceInventory(capture_lock, AdapterRegistry(user_state) if user_state is not None else None)
-    projects = ProjectStore(root, profiles, inventory, demo=demo)
+    projects = ProjectStore(root, profiles, inventory, demo=demo, state_root=home_state)
     picker = DesktopPicker()
     calibration = CalibrationService(projects, capture_rig, capture_lock)
     app.register_blueprint(calibration_routes(calibration, project_payload))
@@ -121,7 +126,7 @@ def create_app(project_root=None, *, profile_root=None, demo=False, inventory=No
             raise ProjectError("The desktop folder picker is unavailable on the capture host.", 503) from error
         purpose = result.pop("purpose", None)
         if purpose == "parent" and result.get("path"):
-            result["path"] = str(project_parent(projects.root, result["path"]))
+            result["path"] = str(projects.parent(result["path"]))
         return jsonify(result)
 
     @app.post("/api/folders/browse")

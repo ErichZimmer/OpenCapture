@@ -1,6 +1,7 @@
 """Start a local OpenCapture workspace."""
 
 import argparse
+import os
 from importlib import import_module
 from pathlib import Path
 
@@ -26,6 +27,7 @@ def main():
                         help="use a host factory returning existing Basler and OpenSync adapters")
     source.add_argument("--install-adapter", nargs=2, metavar=("ID", "FILE.py"),
                         help="install a local GenICam or OpenSync adapter and update its SHA-256")
+    source.add_argument("--verify-state", action="store_true", help="verify the complete local app-data manifest")
     args = parser.parse_args()
 
     if args.install_adapter and args.install_adapter[0] not in ADAPTER_EXPORTS:
@@ -34,12 +36,16 @@ def main():
     user_state = None
     registry = None
     try:
-        if not args.demo or args.calibration_hardware or args.install_adapter:
-            user_state = UserState(Path.home() / ".opencapture")
+        if not args.demo or args.calibration_hardware or args.install_adapter or args.verify_state:
+            user_state = UserState(Path.home() / ".opencapture", legacy_profiles=os.environ.get("OPENCAPTURE_PROFILE_ROOT"),
+                                   initialize=not args.verify_state)
             registry = AdapterRegistry(user_state)
         if args.install_adapter:
-            entry = registry.install(*args.install_adapter)
-            print(f"Installed {entry['file']} in {user_state.root}")
+            file = registry.install(*args.install_adapter)
+            print(f"Installed {file} in {user_state.root}")
+            return
+        if args.verify_state:
+            print(f"Verified {user_state.verify()} files in {user_state.root}")
             return
     except (OSError, ProjectError, Timeout) as error:
         parser.error(str(error))
@@ -63,7 +69,10 @@ def main():
             basler, opensync = adapters(workspace)
             return BaslerOpenSyncRig(workspace, basler, opensync)
 
-    app = create_app(args.projects, capture_rig=rig_factory, demo=args.demo, user_state=user_state)
+    try:
+        app = create_app(args.projects, capture_rig=rig_factory, demo=args.demo, user_state=user_state)
+    except (OSError, ProjectError, Timeout) as error:
+        parser.error(str(error))
     app.run(host="127.0.0.1", port=args.port, debug=False, use_reloader=False)
 
 

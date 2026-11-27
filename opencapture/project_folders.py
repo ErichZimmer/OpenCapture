@@ -13,6 +13,17 @@ from filelock import FileLock
 from .validation import ProjectError
 
 
+def default_project_root(state_root):
+    return state_root.parent / "OpenCapture Projects"
+
+
+def outside_state(path, state_root):
+    folder = Path(path).expanduser().resolve()
+    if state_root is not None and folder.is_relative_to(state_root):
+        raise ProjectError("Choose a project directory outside the OpenCapture app-data folder.", 403)
+    return folder
+
+
 def folder_part(name):
     if (not isinstance(name, str) or not name.strip() or name.startswith(".") or name.endswith((" ", "."))
             or re.search(r'[<>:"/\\|?*\x00-\x1f]', name) or PureWindowsPath(name).is_reserved()

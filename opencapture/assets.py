@@ -25,15 +25,7 @@ def verify_vendor(directory):
 def verify_starter(directory):
     manifest = directory / "manifest.json"
     data = json.loads(manifest.read_bytes())
-    groups = [*data["profiles"].values(), data["adapters"]]
-    records = {}
-    for entries in groups:
-        for entry in entries.values():
-            name = entry["file"]
-            if name in records:
-                raise ValueError(f"Duplicate starter file: {name}")
-            records[name] = entry["sha256"]
-    return verify_hashes(directory, manifest, records, "starter", (".pyc", ".pyo", ".pyd"))
+    return verify_hashes(directory, manifest, data["files"], "starter", (".pyc", ".pyo", ".pyd"))
 
 
 def verify_hashes(directory, manifest, records, label, excluded_suffixes=()):
