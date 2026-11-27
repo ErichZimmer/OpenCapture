@@ -8,6 +8,7 @@ import re
 import stat
 import tempfile
 import uuid
+from copy import deepcopy
 from pathlib import Path
 
 from filelock import FileLock
@@ -195,7 +196,7 @@ class ProjectStore:
         legacy = contained_path(folder, "opensync.json")
         if project.get("setupVersion") != 2 or legacy.exists():
             return read_record(legacy)
-        return self.default_definitions
+        return deepcopy(self.default_definitions)
 
     def _records(self, identifier):
         folder = self._folder(identifier)

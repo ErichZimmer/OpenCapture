@@ -105,8 +105,12 @@ async function openDialog(name, trigger, summary) {
 
         const devicePath = '/api/projects/' + encodeURIComponent(snapshot.project.id) + '/devices';
         const assigning = name === 'cameras' || name === 'synchronizer';
+        const folderSummary = trigger?.closest('#project-tree details')?.querySelector('summary');
         const current = assigning ? await request(devicePath) : await readProject(snapshot.project.id);
         displayProject(current);
+        if (!trigger?.isConnected && folderSummary?.isConnected) {
+            trigger = folderSummary;
+        }
 
         async function refreshDevices() {
             const latest = await request('/api/projects/' + encodeURIComponent(current.project.id) + '/devices');

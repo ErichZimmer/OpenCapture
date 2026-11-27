@@ -8,6 +8,8 @@ from unittest.mock import Mock, patch
 
 from opencapture.app import create_app
 from opencapture.discovery import DeviceInventory, scan_genicam, scan_opensync
+from opencapture.profile_library import ProfileLibrary
+from opencapture.store import ProjectStore
 
 
 class SetupTests(unittest.TestCase):
@@ -115,6 +117,13 @@ class SetupTests(unittest.TestCase):
         final = self.ok(self.client.put(url + "/synchronizer", json={"revision": 4, "synchronizer": {"deviceId": None, "registrations": []}}))
         self.assertEqual((final["opensync"]["devices"], final["opensync"]["cameraDevices"]), ([], []))
         self.assertFalse((Path(workspace["projectPath"]) / "opensync.json").exists())
+
+    def test_editing_a_returned_workspace_cannot_change_another_projects_routing_choices(self):
+        store = ProjectStore(self.base / "projects", ProfileLibrary(self.base / "profiles"), self.inventory)
+        first, _ = store.create({"name": "First"})
+        second, _ = store.create({"name": "Second"})
+        first["opensync"]["outputFunctions"].clear()
+        self.assertTrue(store.load(second["project"]["id"])["opensync"]["outputFunctions"])
 
     def test_existing_v2_project_retains_its_legacy_routing_catalog(self):
         workspace = self.create()

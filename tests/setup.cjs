@@ -118,6 +118,36 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     assert.deepEqual(await syncEntry.allTextContents(), ['opensync.json']);
     await page.reload();
     await page.getByText('Connected', {exact: true}).waitFor();
+
+    // A second client removes the device while the first still has its tree shortcut.
+    const assignedProject = JSON.parse(await readFile(file));
+    const assignmentUrl = host.url + '/api/projects/' + assignedProject.id + '/synchronizer';
+    const removal = await page.request.put(assignmentUrl, {
+        data: {
+            revision: assignedProject.revision,
+            synchronizer: {
+                deviceId: null,
+                registrations: []
+            }
+        }
+    });
+    assert.equal(removal.status(), 200);
+    await syncEntry.click();
+    await sync.getByText('No registered devices.', {exact: true}).waitFor();
+    await save(sync, 'Cancel');
+    assert.equal(await syncEntry.count(), 0);
+    assert.equal(await page.locator(':focus').textContent(), 'devices');
+
+    const removedProject = (await removal.json()).project;
+    const restore = await page.request.put(assignmentUrl, {
+        data: {
+            revision: removedProject.revision,
+            synchronizer: assignedProject.synchronizer
+        }
+    });
+    assert.equal(restore.status(), 200);
+    await page.reload();
+    await syncEntry.waitFor();
     await writeFile(inventory, JSON.stringify(empty));
     await syncEntry.click();
     await sync.getByText('0 devices detected').waitFor();
