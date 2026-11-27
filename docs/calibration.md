@@ -29,9 +29,11 @@ The default launch uses fixture cameras. For a real bench, install the hardware 
   "syncIdentity": "manufacturer,OpenSync,device-serial,firmware",
   "pulseWidthUs": 10,
   "outputLevel": "LVTTL",
+  "maxFrameSkewUs": 1000,
+  "clockDriftPpm": 100,
   "cameras": {
-    "40192001": {"input": "Line1", "output": 5},
-    "40192002": {"input": "Line1", "output": 6}
+    "40192001": {"input": "Line1", "output": 5, "timestampHz": 1000000000, "triggerDelayUs": 0, "triggerJitterUs": 5},
+    "40192002": {"input": "Line1", "output": 6, "timestampHz": 1000000000, "triggerDelayUs": 0, "triggerJitterUs": 5}
   },
   "softwareTriggerBuilds": []
 }
@@ -42,6 +44,8 @@ The active project supplies camera serials and aliases, the registered synchroni
 The Basler adapter targets a pypylon camera with unpacked monochrome pixels, timed exposure, an active **Counter1** counting rising edges on the configured input, and readable per-frame **CounterValue** chunks. Configure the counter start source on the bench for the camera model. At arming, the host takes a counter baseline while OpenSync is quiet. The verified edge number must agree across all cameras. A missed edge, incomplete group or overtrigger discards that group, stops and drains the cameras, then establishes fresh baselines before accepting another group. [Basler counter reference](https://docs.baslerweb.com/counter) · [Basler data chunks](https://docs.baslerweb.com/data-chunks)
 
 An existing capture service can supply its shared adapters through `--calibration-adapters module:factory`. The factory accepts the loaded workspace and returns a Basler adapter and an OpenSync adapter implementing the same operations as the built-in adapters. Point other acquisition processes at the same `OPENCAPTURE_HOST_LOCK` path to share ownership. The default lock is `opencapture-acquisition.lock` in the host user's temporary directory.
+
+The built-in adapter also checks the camera exposure-start timestamp against a common host clock. Set each camera’s timestamp frequency, measured trigger-to-exposure delay and its uncertainty, and qualify the clock drift and maximum frame skew for the bench. Host timestamp latches bracket transport delay. OpenSync separates camera edges by at least twice the qualified skew. Frames from different physical pulses can therefore be rejected even if their camera-local counters happen to match. A Z edit that overlaps the trigger-time uncertainty is reported and the group is discarded. [Basler timestamp latch](https://docs.baslerweb.com/timestamp)
 
 ## Verification
 

@@ -85,6 +85,7 @@ class CalibrationDataset:
                             raise OSError(f"TIFF verification failed for {filename}.")
 
                     group["frames"].append({**camera, "exposureUs": frame["exposureUs"],
+                                            "bitDepth": image.info.get("sensorBits", 8 if image.mode == "L" else 16),
                                             "path": path.relative_to(self.folder.parent).as_posix()})
                 with db:
                     db.execute("UPDATE captures SET state='saved', metadata=? WHERE number=?",
@@ -122,8 +123,11 @@ class CalibrationDataset:
             raise ProjectError("Unknown calibration camera.", 404)
         with closing(self.connect()) as db:
             row = db.execute("SELECT metadata FROM captures WHERE number=? AND state='saved'", (number,)).fetchone()
-        if not row or not any(frame["slot"] == slot for frame in json.loads(row[0])["frames"]):
+        entry = next((frame for frame in json.loads(row[0])["frames"] if frame["slot"] == slot), None) if row else None
+        if entry is None:
             raise ProjectError("This frame is unavailable.", 404)
         path = contained_path(self._directory(number), f"{slot}_cal_{number:05d}.tiff")
         with path.open("rb") as source_file, Image.open(source_file) as image:
-            return image.copy()
+            original = image.copy()
+        original.info["sensorBits"] = entry.get("bitDepth", 8 if original.mode == "L" else 16)
+        return original

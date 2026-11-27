@@ -1,4 +1,5 @@
 import tempfile
+import time
 import unittest
 from contextlib import nullcontext
 from pathlib import Path
@@ -45,9 +46,33 @@ class SerialFixture:
 
 
 class AdapterTests(unittest.TestCase):
+    def test_camera_open_preserves_preexisting_trigger_mode(self):
+        camera = Mock()
+        camera.TriggerMode.Value = "On"
+        camera.TriggerMode.SetValue.side_effect = lambda mode: setattr(camera.TriggerMode, "Value", mode)
+        camera.PixelFormat.Value = "Mono8"
+        camera.Open.side_effect = lambda: None if camera.RegisterConfiguration.called else camera.TriggerMode.SetValue("Off")
+        info = Mock()
+        info.GetSerialNumber.return_value = "111"
+        pylon = Mock()
+        pylon.TlFactory.GetInstance.return_value.EnumerateDevices.return_value = [info]
+        pylon.InstantCamera.return_value = camera
+        settings = []
+        pylon.FeaturePersistence.Save.side_effect = lambda *_: settings.append(camera.TriggerMode.Value)
+        pylon.FeaturePersistence.Load.side_effect = lambda *_: camera.TriggerMode.SetValue(settings[0])
+        basler = BaslerAdapter({"cameras": {"111": {}}}, pylon)
+        try:
+            basler.open([{"deviceId": "left", "serial": "111"}])
+            self.assertEqual(settings, ["On"])
+            self.assertEqual(camera.TriggerMode.Value, "Off")
+        finally:
+            basler.close()
+        self.assertEqual(camera.TriggerMode.Value, "On")
+
     def test_opensync_common_camera_sequence_and_verified_firmware(self):
         transport = SerialFixture()
         wiring = {"syncIdentity": "Test,OpenSync,S123,F1", "outputLevel": "LVTTL", "pulseWidthUs": 8,
+                  "maxFrameSkewUs": 1500,
                   "cameras": {"111": {"input": "Line1", "output": 5}, "222": {"input": "Line3", "output": 5}}}
         catalog = {"devices": [{"id": "sync", "port": "COM5"}]}
         adapter = OpenSyncAdapter(wiring, catalog, lambda *args, **kwargs: transport)
@@ -89,17 +114,26 @@ class AdapterTests(unittest.TestCase):
             grab.Array = GrayBuffer([pixel] * 36)
             grab.ChunkCounterSelector.Value = "Counter1"
             grab.ChunkCounterValue.Value = counter
+            grab.GetTimeStamp.return_value = 100
             device = Mock()
             device.CounterValue.Value = counter
             device.ExposureTime.Value = 25
+            device.PixelFormat.Value = "Mono8"
             device.GetGrabResultWaitObject.return_value.Wait.return_value = True
             device.RetrieveResult.return_value = nullcontext(grab)
             return device, grab
-        basler = BaslerAdapter({}, SimpleNamespace(TimeoutHandling_ThrowException=1))
+        timing = {"timestampHz": 1000000, "triggerDelayUs": 0, "triggerJitterUs": 1}
+        basler = BaslerAdapter({"clockDriftPpm": 50, "maxFrameSkewUs": 1000,
+                                "cameras": {"111": timing, "222": timing}},
+                               SimpleNamespace(TimeoutHandling_ThrowException=1))
         left, first = camera(31, 8)
         right, second = camera(91, 15)
         basler.devices = {"left": left, "right": right}
         basler.baselines = {"left": 30, "right": 90}
+        basler.serials = {"left": "111", "right": "222"}
+        now = time.perf_counter_ns()
+        basler.armed_ns = now - 1000000
+        basler.anchors = dict.fromkeys(basler.devices, (now - 1000, now, 100))
         basler.expected, basler.epoch, basler.tolerance = 1, 2, .2
         basler.next_counter_check = 0
         identity, frames = basler.poll_trigger_group()
@@ -112,6 +146,13 @@ class AdapterTests(unittest.TestCase):
         right.GetGrabResultWaitObject.return_value.Wait.return_value = False
         basler.deadline = 0
         with self.assertRaisesRegex(SynchronizationLost, "every camera"):
+            basler.poll_trigger_group()
+        # Both local counters say "second edge", but the right camera physically
+        # missed one pulse and caught a later pose.
+        right.GetGrabResultWaitObject.return_value.Wait.return_value = True
+        second.ChunkCounterValue.Value = 92
+        second.GetTimeStamp.return_value = 20100
+        with self.assertRaisesRegex(SynchronizationLost, "timestamps"):
             basler.poll_trigger_group()
 
     def test_wiring_rejects_an_unknown_logic_level(self):

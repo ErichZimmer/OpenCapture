@@ -19,6 +19,10 @@ def load_wiring(path):
         raise ValueError("Set pulseWidthUs to a supported camera trigger width from 0.05 to 100000 µs.")
     if config.get("outputLevel") not in ("LVTTL", "TTL"):
         raise ValueError("Set outputLevel to the logic level supported by the wired camera inputs.")
+    for key in ("maxFrameSkewUs", "clockDriftPpm"):
+        value = config.get(key)
+        if type(value) not in (float, int) or not 0 < value <= 100000:
+            raise ValueError(f"Set {key} to the qualified timing bound for this capture host.")
     cameras = config.get("cameras")
     if not isinstance(cameras, dict) or not cameras:
         raise ValueError("Declare camera wiring by Basler serial number.")
@@ -27,6 +31,10 @@ def load_wiring(path):
                 or not 1 <= wires["output"] <= 8 or not isinstance(wires.get("input"), str)
                 or not re.fullmatch(r"Line\d+", wires["input"])):
             raise ValueError(f"Set an input line and OpenSync output 1 through 8 for camera {serial}.")
+        for key in ("timestampHz", "triggerDelayUs", "triggerJitterUs"):
+            value = wires.get(key)
+            if type(value) not in (int, float) or not 0 <= value <= 1e12 or (key == "timestampHz" and value == 0):
+                raise ValueError(f"Set the measured {key} for camera {serial}.")
     builds = config.get("softwareTriggerBuilds", [])
     if not isinstance(builds, list) or any(not isinstance(pair, list) or len(pair) != 2
                                            or not all(isinstance(item, str) and item for item in pair)

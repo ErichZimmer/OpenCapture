@@ -19,6 +19,7 @@ class BaslerAdapter:
         self.snapshots = None
         self.pending = {}
         self.baselines = {}
+        self.anchors = {}
         self.epoch = 0
         self.deadline = None
 
@@ -33,6 +34,10 @@ class BaslerAdapter:
             camera = self.pylon.InstantCamera(factory.CreateDevice(detected[serial]))
             self.devices[device] = camera
             self.serials[device] = serial
+            # The SDK's default OnOpened handler programs continuous free run.
+            # Suppress it so the snapshot below reflects the incoming experiment.
+            camera.RegisterConfiguration(self.pylon.ConfigurationEventHandler(), self.pylon.RegistrationMode_ReplaceAll,
+                                         self.pylon.Cleanup_Delete)
             camera.Open()
             path = Path(self.snapshots.name) / f"camera-{index}.pfs"
             self.pylon.FeaturePersistence.Save(str(path), camera.GetNodeMap())
@@ -72,13 +77,49 @@ class BaslerAdapter:
         camera.TriggerMode.SetValue("Off")
         timeout = 1000 + int(camera.ExposureTime.Value / 1000)
         with camera.GrabOne(timeout) as result:
-            return self.image(result)
+            frame = self.image(result)
+            frame.info["sensorBits"] = int(camera.PixelFormat.Value.removeprefix("Mono"))
+            return frame
+
+    def _latch(self, device):
+        camera = self.devices[device]
+        # The exposure timestamp and this latch use the same camera clock. Bracket
+        # the completed latch on the host, including transport/driver uncertainty.
+        candidates = []
+        for _ in range(3):
+            before = time.perf_counter_ns()
+            camera.TimestampLatch.Execute()
+            while not camera.TimestampLatch.IsDone():
+                if time.perf_counter_ns() - before > 100000000:
+                    raise RuntimeError("The Basler timestamp latch did not complete.")
+                time.sleep(.0002)
+            ticks = int(camera.TimestampLatchValue.Value)
+            after = time.perf_counter_ns()
+            candidates.append((after - before, before, after, ticks))
+        span, before, after, ticks = min(candidates)
+        if span > self.wiring["maxFrameSkewUs"] * 1000:
+            raise RuntimeError("Camera timestamp latch uncertainty exceeds the qualified frame skew.")
+        self.anchors[device] = before, after, ticks
+
+    def _trigger_window(self, device, ticks):
+        if ticks <= 0:
+            raise RuntimeError("This camera supplied no exposure-start timestamp.")
+        before, after, anchor = self.anchors[device]
+        if time.perf_counter_ns() - after > 1000000000:
+            self._latch(device)
+            before, after, anchor = self.anchors[device]
+        timing = self.wiring["cameras"][self.serials[device]]
+        elapsed = (ticks - anchor) * 1000000000 / timing["timestampHz"]
+        offset = elapsed - timing["triggerDelayUs"] * 1000
+        uncertainty = abs(elapsed) * self.wiring["clockDriftPpm"] / 1000000 + timing["triggerJitterUs"] * 1000
+        return int(before + offset - uncertainty), int(after + offset + uncertainty) + 1
 
     def arm(self, cameras):
         self.pending.clear()
         self.deadline = None
         self.epoch += 1
         self.expected = 1
+        self.armed_ns = time.perf_counter_ns()
         self.tolerance = 1 + max(self.exposures().values()) / 1000000
         for record in cameras:
             device = record["deviceId"]
@@ -100,6 +141,7 @@ class BaslerAdapter:
             if camera.CounterStatus.Value != "CounterActive":
                 raise RuntimeError(f"Counter1 on {record['serial']} must be active and count the wired trigger input.")
             self.baselines[device] = int(camera.CounterValue.Value)
+            self._latch(device)
         self.next_counter_check = time.monotonic()
 
     def poll_trigger_group(self):
@@ -108,16 +150,24 @@ class BaslerAdapter:
                 continue
             with camera.RetrieveResult(50, self.pylon.TimeoutHandling_ThrowException) as result:
                 frame = self.image(result)
+                frame.info["sensorBits"] = int(camera.PixelFormat.Value.removeprefix("Mono"))
                 if result.ChunkCounterSelector.Value != "Counter1":
                     result.ChunkCounterSelector.SetValue("Counter1")
                 edge = int(result.ChunkCounterValue.Value) - self.baselines[device]
                 if edge != self.expected or result.GetNumberOfSkippedImages():
                     raise SynchronizationLost("A camera skipped or repeated a trigger edge.")
-                self.pending[device] = {"triggerId": f"{self.epoch}/{edge}", "exposureUs": camera.ExposureTime.Value,
-                                        "image": frame}
+                window = self._trigger_window(device, result.GetTimeStamp())
+                self.pending[device] = {"triggerId": f"{self.epoch}/{edge}", "triggerWindowNs": window,
+                                        "exposureUs": camera.ExposureTime.Value, "image": frame}
 
         if self.pending and len(self.pending) == len(self.devices):
             frames = self.pending
+            windows = [frame["triggerWindowNs"] for frame in frames.values()]
+            first = min(window[0] for window in windows)
+            last = max(window[1] for window in windows)
+            if (last < self.armed_ns or first > time.perf_counter_ns()
+                    or last - first > self.wiring["maxFrameSkewUs"] * 1000):
+                raise SynchronizationLost("Camera exposure timestamps do not verify a single common trigger.")
             identity = f"{self.epoch}/{self.expected}"
             self.expected += 1
             self.pending = {}
@@ -140,6 +190,17 @@ class BaslerAdapter:
                 camera.StopGrabbing()
         self.pending.clear()
         self.deadline = None
+
+    def drain_trigger_groups(self):
+        # OpenSync is already quiet. A latched physical edge may still be exposing
+        # or transferring, even when no grab result is ready yet.
+        while self.pending or any(int(cam.CounterValue.Value) - self.baselines[key] >= self.expected
+                                  for key, cam in self.devices.items()):
+            packet = self.poll_trigger_group()
+            if packet is None:
+                time.sleep(.002)
+            else:
+                yield packet
 
     def close(self):
         self.disarm_and_drain()

@@ -35,7 +35,7 @@ def calibration_routes(service, payload):
         display = image
         if image.mode != "L":
             # Scale only the browser rendition. Disk retains the complete sensor samples.
-            high = max(1, image.getextrema()[1])
+            high = 2 ** image.info.get("sensorBits", 16) - 1
             display = image.convert("I").point(lambda value: value * (255 / high)).convert("L")
         out = BytesIO()
         display.save(out, format="PNG")

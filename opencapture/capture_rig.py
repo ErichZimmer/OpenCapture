@@ -58,32 +58,43 @@ class FixtureRig:
     def start(self, mode, rate):
         self.pending.clear()
         self.mode = mode
-        self.period = 1 / rate
-        self.due = time.monotonic() + self.period
+        self.period = round(1000000000 / rate)
+        self.due = time.perf_counter_ns() + self.period
 
     def external_trigger(self):
         if self.mode == "triggered":
             self.trigger_count += 1
-            self.pending.append(self.trigger_count)
+            self.pending.append((self.trigger_count, time.perf_counter_ns()))
 
     def software_trigger(self):
         self.external_trigger()
 
     def next_group(self):
-        if self.mode == "timed" and time.monotonic() >= self.due:
+        if self.mode == "timed" and time.perf_counter_ns() >= self.due:
             self.trigger_count += 1
-            self.pending.append(self.trigger_count)
-            self.due = max(self.due + self.period, time.monotonic())
+            self.pending.append((self.trigger_count, self.due))
+            self.due += self.period
         if not self.pending:
             return None
-        trigger = self.pending.popleft()
-        frames = {device: {"triggerId": trigger, "exposureUs": exposure, "image": self._image(device, trigger)}
+        trigger, timestamp = self.pending.popleft()
+        frames = {device: {"triggerId": trigger, "triggerWindowNs": (timestamp, timestamp),
+                           "exposureUs": exposure, "image": self._image(device, trigger)}
                   for device, exposure in self.exposures.items()}
         return trigger, frames
 
     def stop(self):
         self.mode = None
         self.pending.clear()
+
+    def finish_groups(self):
+        stopped = time.perf_counter_ns()
+        while self.mode == "timed" and self.due <= stopped:
+            self.trigger_count += 1
+            self.pending.append((self.trigger_count, self.due))
+            self.due += self.period
+        self.mode = None
+        while self.pending:
+            yield self.next_group()
 
     def close(self):
         self.stop()
@@ -100,7 +111,8 @@ class BaslerOpenSyncRig:
     """Connect shared camera and synchronizer adapters acquired from the capture host.
 
     The synchronizer adapter supplies firmware capabilities and a camera-only common trigger
-    sequence. The camera adapter returns full resolution frames with verified trigger identities.
+    sequence. The camera adapter returns full-resolution frames with verified trigger identities
+    and a triggerWindowNs pair in the host perf_counter_ns clock for each frame.
     """
 
     source = "Basler / OpenSync"
@@ -157,6 +169,10 @@ class BaslerOpenSyncRig:
             self.opensync.stop_and_verify()
         if self.cameras_open:
             self.basler.disarm_and_drain()
+
+    def finish_groups(self):
+        self.opensync.stop_and_verify()
+        yield from self.basler.drain_trigger_groups()
 
     def close(self):
         self.stop()

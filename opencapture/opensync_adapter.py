@@ -55,7 +55,8 @@ class OpenSyncAdapter:
         return {"*TRG"} if [self.firmware, self.command_version] in builds else set()
 
     def rate_limits(self):
-        return .001, min(100.0, 500000.0 / self.wiring["pulseWidthUs"])
+        spacing = max(self.wiring["pulseWidthUs"], self.wiring["maxFrameSkewUs"])
+        return .001, min(100.0, 500000.0 / spacing)
 
     def prepare_camera_triggers(self, cameras, mode, rate):
         if self.command(":DEV:STAT?") not in self.quiescent:
@@ -76,7 +77,10 @@ class OpenSyncAdapter:
         for channel in [0, *sorted(active)]:
             self.command(f":PULS{channel}:RES")
         width = self.wiring["pulseWidthUs"]
-        period_us = 1000000 / rate if mode == "timed" else max(100.0, width + 10.0)
+        # Each accepted external event occupies a T0 period. Separate consecutive
+        # output edges by more than the camera timestamp verification envelope.
+        minimum_period = max(100.0, width + 10.0, 2 * self.wiring["maxFrameSkewUs"] + 1)
+        period_us = 1000000 / rate if mode == "timed" else minimum_period
         if width >= period_us:
             raise ProjectError("The camera trigger width must fit inside a timed period.")
         self.command(":PULS0:DIV 250")

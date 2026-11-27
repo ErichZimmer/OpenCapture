@@ -6,6 +6,7 @@ import os
 import tempfile
 import threading
 import time
+from bisect import bisect_right
 from pathlib import Path
 from uuid import UUID
 
@@ -113,8 +114,10 @@ class CalibrationService:
         LOG.warning("Calibration acquisition: %s", self.error)
 
     def _run(self, owner):
+        wait = .005
         while True:
-            time.sleep(.02)
+            time.sleep(wait)
+            wait = .005
             with self.guard:
                 if self.owner is not owner:
                     return
@@ -127,21 +130,14 @@ class CalibrationService:
                         self._report(error)
                         self.heartbeat = time.monotonic()
                 if self.state not in ("timed", "triggered"):
+                    wait = .05
                     continue
                 try:
                     packet = self.rig.next_group()
                     if packet is None:
                         continue
-                    identity, frames = packet
-                    expected = {item["deviceId"] for item in self.rig.cameras}
-                    if (identity is None or identity == self.last_trigger or set(frames) != expected
-                            or any(frame["triggerId"] != identity for frame in frames.values())):
-                        raise SynchronizationLost("A frame was missing or out of sequence.")
-                    group = self.dataset.save(self.rig.cameras, frames, identity, self.z, self.units,
-                                              self.rig.source, self.state)
-                    self.groups = [group, *self.groups]
-                    self.last_frames = frames
-                    self.last_trigger = identity
+                    self._accept(packet)
+                    wait = 0  # Yield the lock, then drain queued hardware frames immediately.
                 except SynchronizationLost as error:
                     try:
                         self.rig.stop()
@@ -153,6 +149,30 @@ class CalibrationService:
                         self._fault(recovery_error)
                 except Exception as error:
                     self._fault(error)
+
+    def _accept(self, packet):
+        identity, frames = packet
+        expected = {item["deviceId"] for item in self.rig.cameras}
+        if (identity is None or identity == self.last_trigger or set(frames) != expected
+                or any(frame["triggerId"] != identity for frame in frames.values())):
+            raise SynchronizationLost("A frame was missing or out of sequence.")
+        position, units = self._trigger_position(frames)
+        group = self.dataset.save(self.rig.cameras, frames, identity, position, units, self.rig.source, self.state)
+        self.groups = [group, *self.groups]
+        self.last_frames = frames
+        self.last_trigger = identity
+
+    def _trigger_position(self, frames):
+        windows = [frame["triggerWindowNs"] for frame in frames.values()]
+        first = min(interval[0] for interval in windows)
+        last = max(interval[1] for interval in windows)
+        position_index = bisect_right(self.positions, first, key=lambda entry: entry[0]) - 1
+        if position_index < 0 or (position_index + 1 < len(self.positions)
+                                  and self.positions[position_index + 1][0] <= last):
+            raise SynchronizationLost("Z changed within the uncertainty of the trigger time.")
+        _, position, units = self.positions[position_index]
+        self.positions = self.positions[position_index:]
+        return position, units
 
     def _fault(self, error):
         self.state = "fault"
@@ -168,8 +188,20 @@ class CalibrationService:
         self.host.release()
 
     def _close(self):
+        if self.ready and self.state in ("timed", "triggered"):
+            self._finish()
         self.rig.close()
         self._release()
+
+    def _finish(self):
+        try:
+            if self.state in ("timed", "triggered"):
+                for packet in self.rig.finish_groups():
+                    self._accept(packet)
+        finally:
+            self.rig.stop()
+        self.state = "idle"
+        self.last_frames = {}
 
     def action(self, project_id, token, action, data):
         with self.guard:
@@ -184,12 +216,10 @@ class CalibrationService:
                     if action == "close":
                         self._close()
                         return {"state": "closed"}
-                    self.rig.stop()
+                    self._finish()
                 except Exception:
                     self.state = "fault"
                     raise
-                self.state = "idle"
-                self.last_frames = {}
             elif action == "settings":
                 object_fields(data, ("exposures", "z", "units"), ("exposures", "z", "units"))
                 exposures = data["exposures"]
@@ -207,7 +237,10 @@ class CalibrationService:
                         raise ProjectError("Stop acquisition to change a camera exposure.", 409)
                     self.rig.set_exposures(exposures)
                 self.requested_exposures = exposures.copy()
-                self.z, self.units = z, data["units"]
+                if (z, data["units"]) != (self.z, self.units):
+                    self.z, self.units = z, data["units"]
+                    if self.state in ("timed", "triggered"):
+                        self.positions.append((time.perf_counter_ns(), self.z, self.units))
             elif action == "start":
                 object_fields(data, ("mode", "rate"), ("mode", "rate"))
                 mode = data["mode"]
@@ -216,6 +249,7 @@ class CalibrationService:
                 if not self.rig.cameras or not self.sync_assigned:
                     raise ProjectError("Assign cameras and a synchronizer before acquisition.", 409)
                 self.rate = number(data["rate"], "Rate (Hz)", self.rig.min_rate, self.rig.max_rate)
+                self.positions = [(0, self.z, self.units)]
                 try:
                     self.rig.start(mode, self.rate)
                 except Exception as error:

@@ -141,6 +141,30 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(other.post(other_url, json={}).status_code, 200)
         self.assertEqual(other.post(other_url + "/close", json={}).status_code, 200)
 
+    def test_queued_triggers_keep_their_pose_even_on_immediate_stop(self):
+        exposures = self.good("")["exposures"]
+        self.good("settings", {"exposures": exposures, "z": 1, "units": "mm"})
+        self.good("start", {"mode": "triggered", "rate": 1})
+        with patch.object(self.rig, "next_group", return_value=None):
+            self.good("trigger")
+            self.good("settings", {"exposures": exposures, "z": 2, "units": "cm"})
+            self.good("trigger")
+        state = self.good("stop")
+        self.assertEqual([(g["z"], g["units"]) for g in reversed(state["groups"])], [(1, "mm"), (2, "cm")])
+
+    def test_high_bit_depth_display_preserves_exposure_differences(self):
+        self.good("")
+        pixels = []
+        for value in (1000, 2000):
+            image = Image.new("I;16", (2, 2), value)
+            image.info["sensorBits"] = 12
+            with patch.object(self.rig, "preview", return_value=image):
+                response = self.client.get(self.url + "/frame/cam0")
+                self.assertEqual(response.status_code, 200)
+                with Image.open(io.BytesIO(response.data)) as view:
+                    pixels.append(view.getpixel((0, 0)))
+        self.assertEqual(pixels, [62, 124])
+
     def test_partial_tiffs_never_publish_and_mono16_outputs_round_trip(self):
         self.good("")
         dataset = CalibrationDataset(self.folder / "calibration")
