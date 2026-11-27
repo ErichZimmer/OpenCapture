@@ -65,22 +65,24 @@ function addDeviceSelection(parent, draft, catalog, showProfile) {
         return profile.id === draft.profileId;
     }) ? draft.profileId : shared[0]?.id;
     const newProfile = select(shared, registrationProfile, 'Registration profile');
-    const activeProfile = select(catalog.profiles, draft.profileId, 'Assigned device profile');
-    const unassigned = new Option('Unassigned', '');
-    unassigned.disabled = true;
-    unassigned.hidden = true;
-    activeProfile.prepend(unassigned);
     let availableId;
 
     function chooseDevice(deviceId, profileId) {
         draft.deviceId = deviceId;
-        activeProfile.disabled = deviceId === null;
-        activeProfile.value = deviceId === null ? '' : profileId;
         showProfile(profileId);
     }
 
     function unregisterDevice(device) {
-        newProfile.value = registeredProfile(draft, device.id).profileId;
+        const profileId = registeredProfile(draft, device.id).profileId;
+        const canReuseProfile = shared.some(
+            function matches(profile) {
+                return profile.id === profileId;
+            }
+        );
+        if (canReuseProfile) {
+            newProfile.value = profileId;
+        }
+
         draft.registrations = draft.registrations.filter(
             function keepRegistration(registration) {
                 return registration.deviceId !== device.id;
@@ -166,18 +168,11 @@ function addDeviceSelection(parent, draft, catalog, showProfile) {
             registeredList.querySelector('input:checked')?.focus();
         }
     );
-    activeProfile.addEventListener(
-        'change',
-        function assignProfile() {
-            registeredProfile(draft, draft.deviceId).profileId = activeProfile.value;
-            chooseDevice(draft.deviceId, activeProfile.value);
-        }
-    );
 
     const registration = element('div', 'oc-registration');
     registration.append(field('Device profile', newProfile), register);
     availablePanel.append(availableList, registration);
-    registeredPanel.append(registeredList, field('Assigned profile', activeProfile));
+    registeredPanel.append(registeredList);
     columns.append(availablePanel, registeredPanel);
     parent.append(columns);
     drawDevices();

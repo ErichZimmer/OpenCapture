@@ -20,6 +20,14 @@ async function configureSmallCatalog(folder) {
     smallProfile.triggerChannels = 0;
     smallProfile.gateChannels = 2;
 
+    const archivedProfile = {
+        ...smallProfile,
+        id: 'sync-archived',
+        name: 'Retired OpenSync',
+        archived: true
+    };
+    catalog.profiles.push(archivedProfile);
+
     // A newly exposed channel must pick the inactive function by ID, independent of catalog order.
     catalog.outputFunctions.reverse();
     catalog.triggerFunctions.reverse();
@@ -41,10 +49,10 @@ async function configureSmallCatalog(folder) {
     assignment.registrations = [
         {
             deviceId: assignment.deviceId,
-            profileId: smallProfile.id
+            profileId: archivedProfile.id
         }
     ];
-    assignment.profileId = smallProfile.id;
+    assignment.profileId = archivedProfile.id;
     assignment.outputs = assignment.outputs.slice(0, smallProfile.outputChannels);
     assignment.trigger = 'falling';
     assignment.gate = 'active-high';
@@ -63,7 +71,6 @@ async function verifyUnregistration(page, projectFile, original) {
     const spare = dialog.getByRole('radio', {name: 'OpenSync spare COM9', exact: true});
     const removeMain = dialog.getByRole('button', {name: 'Unregister OpenSync (COM7)', exact: true});
     const removeSpare = dialog.getByRole('button', {name: 'Unregister OpenSync spare (COM9)', exact: true});
-    const profile = dialog.getByLabel('Assigned device profile');
 
     await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
     await removeSpare.click();
@@ -80,7 +87,6 @@ async function verifyUnregistration(page, projectFile, original) {
     await firstChannel.selectOption('unassigned');
     await firstChannel.selectOption(original.outputs[0]);
     await removeSpare.click();
-    assert.ok(await profile.isDisabled());
     assert.equal(await dialog.locator('[name="selected-device"]:checked').count(), 0);
     assert.equal(await dialog.getByLabel('Channel 8 function').inputValue(), original.outputs[7]);
     await saveAndClose(dialog, 'Save Assignment');
@@ -108,7 +114,6 @@ async function verifyUnregistration(page, projectFile, original) {
     const treeEntry = page.locator('#project-tree [data-command="synchronizer"]');
     assert.equal(await treeEntry.count(), 0);
     await syncCard.click();
-    assert.ok(await profile.isDisabled());
     assert.equal(await main.isChecked(), false);
     await dialog.getByLabel('Laser profile', {exact: true}).selectOption('laser-openlds');
     await removeMain.click();
@@ -130,7 +135,7 @@ async function verifyUnregistration(page, projectFile, original) {
     await dialog.getByLabel('Registration profile').selectOption('sync-lab');
     await dialog.getByRole('button', {name: 'Register', exact: true}).click();
     assert.ok(await spare.isChecked());
-    assert.equal(await profile.inputValue(), 'sync-lab');
+    assert.equal(await dialog.locator('.oc-outputs tbody tr').count(), 4);
     await saveAndClose(dialog, 'Save Assignment');
     const restored = (await readRecord(projectFile)).synchronizer;
     assert.equal(restored.deviceId, 'sync-spare');
@@ -203,13 +208,19 @@ async function verifyAssignmentCatalog(t) {
 
     await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
     const assignment = page.locator('html-import.oc-sync');
-    const profile = assignment.getByLabel('Assigned device profile');
+    const deviceProfile = assignment.getByLabel('Registration profile', {exact: true});
+    const register = assignment.getByRole('button', {name: 'Register', exact: true});
     const registered = assignment.locator('input[name="selected-device"]');
+    const mainDevice = assignment.locator('[name="selected-device"][value="sync-main"]');
+    const spare = assignment.locator('[name="selected-device"][value="sync-spare"]');
     const rows = assignment.locator('.oc-outputs tbody tr');
     const trigger = assignment.getByLabel('Trigger channel 1');
     const gate1 = assignment.getByLabel('Gate channel 1');
     const gate2 = assignment.getByLabel('Gate channel 2');
-    await profile.waitFor();
+
+    await deviceProfile.waitFor();
+    assert.equal(await assignment.getByText('Assigned profile', {exact: true}).count(), 0);
+    assert.equal(await deviceProfile.locator('option[value="sync-archived"]').count(), 0);
     assert.equal(await rows.count(), 4);
     assert.equal(await trigger.count(), 0);
     assert.equal(await gate1.inputValue(), 'active-high');
@@ -222,7 +233,11 @@ async function verifyAssignmentCatalog(t) {
     assert.deepEqual(normalized.gate, ['active-high', 'disabled']);
 
     await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
-    await profile.selectOption('sync-standard');
+    await assignment.getByRole('button', {name: 'Unregister OpenSync (COM7)', exact: true}).click();
+    assert.ok(await register.isEnabled());
+    await deviceProfile.selectOption('sync-standard');
+    await register.click();
+    assert.ok(await mainDevice.isChecked());
     assert.equal(await rows.count(), 8);
     assert.equal(await trigger.inputValue(), 'disabled');
     assert.equal(await gate2.count(), 0);
@@ -235,29 +250,23 @@ async function verifyAssignmentCatalog(t) {
     await second.selectOption('diode-1');
     await eighth.selectOption('camera-8');
     await trigger.selectOption('rising');
-    await profile.selectOption('sync-lab');
-    assert.equal(await rows.count(), 4);
-    assert.equal(await second.inputValue(), 'diode-1');
-    await gate2.selectOption('active-low');
-    await profile.selectOption('sync-standard');
-    assert.equal(await eighth.inputValue(), 'camera-8');
-    assert.equal(await trigger.inputValue(), 'rising');
 
-    await assignment.getByLabel('Registration profile').selectOption('sync-lab');
-    await assignment.getByRole('button', {name: 'Register', exact: true}).click();
+    await deviceProfile.selectOption('sync-lab');
+    await register.click();
     assert.equal(await registered.count(), 2);
+    assert.ok(await spare.isChecked());
     assert.equal(await rows.count(), 4);
     assert.equal(await trigger.count(), 0);
-    assert.equal(await gate2.inputValue(), 'active-low');
+    assert.equal(await second.inputValue(), 'diode-1');
+    await gate2.selectOption('active-low');
 
-    const mainDevice = assignment.locator('[name="selected-device"][value="sync-main"]');
-    const spare = assignment.locator('[name="selected-device"][value="sync-spare"]');
-    assert.ok(await spare.isChecked());
     await mainDevice.check();
-    assert.equal(await profile.inputValue(), 'sync-standard');
+    assert.equal(await rows.count(), 8);
     assert.equal(await eighth.inputValue(), 'camera-8');
+    assert.equal(await trigger.inputValue(), 'rising');
     await spare.check();
     assert.equal(await rows.count(), 4);
+    assert.equal(await gate2.inputValue(), 'active-low');
     await saveAndClose(assignment, 'Save Assignment');
 
     const compact = (await readRecord(projectFile)).synchronizer;
