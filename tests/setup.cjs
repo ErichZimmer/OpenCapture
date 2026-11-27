@@ -26,6 +26,8 @@ async function verifyAcquisition(page, projectFile) {
     await page.getByRole('spinbutton', {name: 'Pair count'}).fill('27');
     await page.getByRole('checkbox', {name: 'Save TIFFs'}).uncheck();
     await page.getByRole('checkbox', {name: 'Send live'}).check();
+    await exposure.press('Enter');
+    await start.press('Enter');
     assert.equal(await readFile(projectFile, 'utf8'), original);
 
     await send.click();

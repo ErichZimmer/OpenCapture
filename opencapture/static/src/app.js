@@ -34,14 +34,13 @@ async function selectProject(id) {
 
 async function saveAcquisition(project, acquisition) {
     if (opening) {
-        return false;
+        throw new Error('Finish opening the current project window, then save the acquisition settings.');
     }
 
     opening = true;
     try {
         const saved = await saveProjectSection(project, 'acquisition', acquisition);
         displayProject(saved, true);
-        return true;
     } finally {
         opening = false;
     }

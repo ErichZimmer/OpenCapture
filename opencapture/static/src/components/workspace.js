@@ -346,9 +346,7 @@ export function mountWorkspace(element, actions) {
         form.inert = true;
         status.textContent = 'Saving acquisition settings…';
         try {
-            if (!await actions.saveAcquisition(acquisitionProject, draft)) {
-                return;
-            }
+            await actions.saveAcquisition(acquisitionProject, draft);
             status.textContent = 'Acquisition settings saved';
         } catch (error) {
             status.textContent = previousStatus;
@@ -434,9 +432,14 @@ export function mountWorkspace(element, actions) {
         status.textContent = 'Unsaved acquisition settings';
         syncCaptureControls();
     });
-    form.addEventListener('submit', function startCapture(event) {
+    form.addEventListener('submit', function preventImplicitCapture(event) {
         event.preventDefault();
-        return saveAcquisition(submit);
+    });
+    submit.addEventListener('click', function startCapture(event) {
+        // Keyboard activation synthesizes a click with no pointer click count.
+        if (event.detail > 0) {
+            return saveAcquisition(submit);
+        }
     });
 
     syncCaptureControls();

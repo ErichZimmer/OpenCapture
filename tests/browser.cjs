@@ -91,6 +91,17 @@ async function verifyInterframeControl(page) {
     );
     assert.equal(await interframe.inputValue(), '60');
     await interframe.fill('75');
+    const start = page.getByRole('button', {name: 'Start Capture', exact: true});
+    const result = page.locator('html-import.oc-result');
+    const projectId = new URL(page.url()).searchParams.get('project');
+    const projectUrl = new URL('/api/projects/' + projectId, page.url());
+    const initial = await (await page.request.get(projectUrl.href)).json();
+    await interframe.press('Enter');
+    await start.press('Enter');
+    await start.press('Space');
+    assert.equal(await result.count(), 0);
+    const afterKeyboard = await (await page.request.get(projectUrl.href)).json();
+    assert.equal(afterKeyboard.project.revision, initial.project.revision);
 
     for (const [label, disabled] of [
         ['Single exposure', true],
@@ -104,12 +115,7 @@ async function verifyInterframeControl(page) {
         const countLabel = label === 'Double Exposure' ? 'Pair count' : 'Samples';
         assert.equal(await page.locator('#samples-label').innerText(), countLabel);
 
-        if (label === 'Single exposure') {
-            await page.getByRole('spinbutton', {name: 'Exposure (µs)', exact: true}).press('Enter');
-        } else {
-            await page.getByRole('button', {name: 'Start Capture'}).click();
-        }
-        const result = page.locator('html-import.oc-result');
+        await start.click();
         assert.equal(await result.locator('dd').first().innerText(), label);
         assert.equal(await result.locator('dt').nth(1).innerText(), countLabel);
         assert.equal(await result.locator('dd').nth(1).innerText(), '100');

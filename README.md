@@ -22,7 +22,7 @@ In **Projects → Create Project**, **Browse...** opens the capture host’s sys
 
 **Project Settings** and the **project.json** tree entry edit the project's properties and notes. **Image layout** is chosen at creation. The sidebar lists real image directories and downloadable TIFFs under **images** and **calibration**. A new project's **devices** folder starts empty. Saving a synchronizer assignment adds a shortcut named for the assigned device. It stays visible while the device is offline and disappears when the assignment is removed. Device and notes shortcuts edit records in `project.json`. Saves check the project revision and replace that file atomically. Cancel discards the open draft. A failed save leaves it available for correction.
 
-**Send** and **Start Capture** save the main acquisition fields and output preferences to the open project. Reopening the project restores these settings. In the demo, **Start Capture** also previews the sample result when a sample camera is assigned.
+**Send** and **Start Capture** save the main acquisition fields and output preferences to the open project. Reopening the project restores these settings. In the demo, clicking **Start Capture** also previews the sample result when a sample camera is assigned. Start Capture requires a click or tap.
 
 ## Shared profiles
 
