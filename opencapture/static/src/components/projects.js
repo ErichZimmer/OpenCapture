@@ -148,7 +148,18 @@ export async function showProjectEditor(project, root, commit, trigger, openNote
     zone.setAttribute('list', 'capture-time-zones');
     const zones = element('datalist');
     zones.id = 'capture-time-zones';
-    for (const value of ['UTC', 'America/Chicago', 'America/New_York', 'America/Los_Angeles', 'Europe/London', 'Asia/Tokyo']) {
+    const browserZones = Intl.supportedValuesOf?.('timeZone') ?? [];
+    const timeZones = new Set([
+        'UTC',
+        'America/Chicago',
+        'America/New_York',
+        'America/Los_Angeles',
+        'Europe/London',
+        'Asia/Tokyo',
+        ...browserZones,
+        zone.value
+    ]);
+    for (const value of timeZones) {
         const option = element('option');
         option.value = value;
         zones.append(option);

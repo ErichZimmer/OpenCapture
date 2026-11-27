@@ -176,6 +176,12 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await openMenuCommand(page, 'Projects', 'Create Project…');
     const editor = page.locator('html-import.oc-project');
     await editor.getByLabel('Project name').fill('Planar test');
+    const timeZone = editor.getByLabel('Time zone', {exact: true});
+    assert.equal(await timeZone.inputValue(), 'America/Chicago');
+    for (const value of ['UTC', 'Africa/Nairobi', 'Asia/Singapore', 'Australia/Adelaide', 'Pacific/Auckland']) {
+        assert.equal(await editor.locator('#capture-time-zones option[value="' + value + '"]').count(), 1);
+    }
+    await timeZone.fill('Pacific/Auckland');
     await stubFolderPicker(page, 'parent', lab);
     await editor.getByRole('button', {name: 'Browse...'}).click();
     await editor.getByText(path.join(lab, 'Planar test'), {exact: true}).waitFor();
@@ -183,7 +189,9 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await editor.getByLabel('Project notes').fill('Setup only');
     await save(editor, 'Create Project');
     const file = path.join(lab, 'Planar test', 'project.json');
-    assert.equal(JSON.parse(await readFile(file)).notes, 'Setup only');
+    const created = JSON.parse(await readFile(file, 'utf8'));
+    assert.equal(created.notes, 'Setup only');
+    assert.equal(created.timeZone, 'Pacific/Auckland');
     await verifyAcquisition(page, file);
 
     const tree = page.locator('#project-tree');
@@ -278,6 +286,12 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     assert.equal((await opened).status(), 200);
     await page.getByRole('button', {name: 'project.json', exact: true}).click();
     assert.ok(await editor.getByLabel('Image layout').isDisabled());
+    assert.equal(await timeZone.inputValue(), 'Pacific/Auckland');
+    await timeZone.fill('US/Eastern');
+    await save(editor);
+    await page.getByRole('button', {name: 'project.json', exact: true}).click();
+    assert.equal(await timeZone.inputValue(), 'US/Eastern');
+    assert.equal(await editor.locator('#capture-time-zones option[value="US/Eastern"]').count(), 1);
     await editor.getByRole('button', {name: 'Cancel'}).click();
     await editProfiles('Laser');
     await profiles.getByRole('button', {name: 'Bench diode', exact: true}).click();
