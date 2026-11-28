@@ -11,6 +11,10 @@ from copy import deepcopy
 from itertools import chain
 from pathlib import Path
 
+if os.name == 'nt':
+    import _winapi
+    import msvcrt
+
 from filelock import Timeout
 
 from .profiles import PROFILE_TYPES
@@ -144,23 +148,150 @@ def write_bytes(path, encoded, *, staging_dir=None):
 
 
 def _write_bytes(path, encoded, staging_dir, prefix):
-    staged = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            'wb',
-            dir=staging_dir,
-            prefix=prefix,
-            delete=False,
-        ) as target:
-            staged = Path(target.name)
-            target.write(encoded)
-            target.flush()
-            os.fsync(target.fileno())
+    with atomic_output(path, staging_dir=staging_dir, prefix=prefix) as target:
+        target.write(encoded)
 
-        os.replace(staged, path)
+
+class OutputCollision(FileExistsError):
+    """
+    Identify the complete staged file retained after exclusive publication.
+    """
+
+    def __init__(self, path, staged, directory_identity):
+        super().__init__(f'A file already occupies {path}.')
+        self.staged = staged
+        self._directory_identity = directory_identity
+
+    def discard_staged(self):
+        with _output_directory(self.staged.parent, self._directory_identity) as directory:
+            name = self.staged if directory is None else self.staged.name
+            os.unlink(name, dir_fd=directory)
+
+
+@contextmanager
+def _output_directory(path, identity):
+    if identity is None:
+        yield None
+        return
+
+    if os.name == 'nt':
+        # Open the directory for attributes, sharing reads and writes only.
+        # The handle prevents directory replacement during the Windows rename.
+        handle = _winapi.CreateFile(
+            str(path),
+            0x80,  # FILE_READ_ATTRIBUTES
+            3,  # FILE_SHARE_READ | FILE_SHARE_WRITE
+            0,
+            _winapi.OPEN_EXISTING,
+            0x02000000,  # FILE_FLAG_BACKUP_SEMANTICS permits a directory
+            0,
+        )
+        try:
+            descriptor = msvcrt.open_osfhandle(handle, os.O_RDONLY)
+        except OSError:
+            _winapi.CloseHandle(handle)
+            raise
+    else:
+        descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+
+    try:
+        if not identity.st_ino or not os.path.samestat(identity, os.fstat(descriptor)):
+            raise OSError('The run directory changed before publication.')
+
+        # Windows pins the pathname. POSIX operations use the open directory.
+        yield None if os.name == 'nt' else descriptor
     finally:
-        if staged is not None:
-            staged.unlink(missing_ok=True)
+        os.close(descriptor)
+
+
+@contextmanager
+def atomic_output(
+    path,
+    *,
+    replace=True,
+    staging_dir=None,
+    prefix='.write-',
+    directory_identity=None,
+    retain_on_error=False,
+):
+    """
+    Yield a binary file and publish its flushed contents on normal exit.
+
+    By default the temporary file is a sibling of the destination.
+    With replace=False, publication raises FileExistsError on collision.
+    After the producer completes an exclusive write, a flush, close or
+    publication error retains its temporary sibling. A supplied directory
+    identity binds staging, publication and cleanup to that parent.
+    Set retain_on_error to keep a completed replacement for recovery too.
+    POSIX filesystems must support hard links for exclusive publication.
+    """
+    if directory_identity is not None and staging_dir not in (None, path.parent):
+        raise ValueError('Directory-bound publication requires a temporary sibling.')
+
+    with _output_directory(path.parent, directory_identity) as directory:
+        if directory is None:
+            target = tempfile.NamedTemporaryFile(
+                'wb',
+                dir=path.parent if staging_dir is None else staging_dir,
+                prefix=prefix,
+                delete=False,
+            )
+            staged = Path(target.name)
+            destination = path
+        else:
+            staged = Path(f'{prefix}{uuid.uuid4().hex}')
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+            descriptor = os.open(staged, flags, 0o600, dir_fd=directory)
+            target = os.fdopen(descriptor, 'wb')
+            destination = Path(path.name)
+
+        cleanup = True
+        try:
+            with target:
+                identity = os.fstat(target.fileno())
+                yield target
+
+                # Keep a completed exclusive write if flushing, syncing or
+                # closing the handle fails. Only publication makes it saved.
+                cleanup = replace and not retain_on_error
+                target.flush()
+                os.fsync(target.fileno())
+
+            if replace:
+                if directory is None:
+                    if directory_identity is not None:
+                        contained_path(path.parent, path.name)
+                    os.replace(staged, destination)
+                else:
+                    os.replace(
+                        staged,
+                        destination,
+                        src_dir_fd=directory,
+                        dst_dir_fd=directory,
+                    )
+                return
+
+            try:
+                if os.name == 'nt':
+                    os.rename(staged, destination)
+                else:
+                    os.link(staged, destination, src_dir_fd=directory, dst_dir_fd=directory)
+            except FileExistsError as error:
+                occupant = os.stat(destination, dir_fd=directory, follow_symlinks=False)
+                if not identity.st_ino or not occupant.st_ino:
+                    message = 'Storage could not identify the occupied output.'
+                    raise OSError(message) from error
+                if not os.path.samestat(identity, occupant):
+                    sibling = path.parent / staged.name if directory is not None else staged
+                    raise OutputCollision(path, sibling, directory_identity) from error
+
+            cleanup = True
+        finally:
+            if cleanup:
+                try:
+                    os.unlink(staged, dir_fd=directory)
+                except FileNotFoundError:
+                    pass
 
 
 class ProjectStore:
