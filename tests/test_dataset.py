@@ -1,5 +1,6 @@
 import copy
 import csv
+import os
 import tempfile
 import unittest
 from contextlib import closing
@@ -261,6 +262,31 @@ class DatasetTests(unittest.TestCase):
 
         self.assertEqual(list(replacement.iterdir()), [])
         self.assertEqual(list(self.destination.iterdir()), [])
+
+    @unittest.skipUnless(os.name == 'posix', 'requires POSIX directory modes')
+    def test_allocation_rejects_a_substituted_run_before_writing(self):
+        plan = self.plan()
+        substitute = self.root / 'substitute'
+        substitute.mkdir()
+        owner = substitute.stat().st_uid
+        original_open = os.open
+
+        def open_directory(path, flags, mode=0o777, *, dir_fd=None):
+            if dir_fd is not None and str(path).startswith('run_'):
+                return original_open(substitute, flags)
+            return original_open(path, flags, mode, dir_fd=dir_fd)
+
+        for mode, capture_uid in ((0o750, owner), (0o700, owner + 1)):
+            with self.subTest(mode=mode, capture_uid=capture_uid):
+                substitute.chmod(mode)
+                with (
+                    patch.object(os, 'open', open_directory),
+                    patch.object(os, 'geteuid', return_value=capture_uid),
+                    self.assertRaisesRegex(ProjectError, 'private and owned'),
+                ):
+                    RunDataset(plan, self.roots)
+
+                self.assertEqual(list(substitute.iterdir()), [])
 
     def test_directory_allocation_uses_the_open_parent(self):
         previous = self.root / 'previous'

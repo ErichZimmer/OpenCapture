@@ -213,6 +213,22 @@ class _Directory:
                 dir_fd=self.fileno(),
             )
 
+            if private:
+                # The name can change between mkdir and open in a shared
+                # destination. Check the descriptor used for later writes.
+                try:
+                    opened = os.fstat(descriptor)
+                    owned = opened.st_uid == os.geteuid()
+                    if not owned or opened.st_mode & 0o077:
+                        message = (
+                            'The run directory must be private and owned '
+                            'by the capture account.'
+                        )
+                        raise ProjectError(message)
+                except BaseException:
+                    os.close(descriptor)
+                    raise
+
         return _Directory(descriptor)
 
     def open_output(self, path, mode, **options):
