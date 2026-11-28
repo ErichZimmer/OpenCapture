@@ -6,18 +6,19 @@ from .validation import CAMERA_OUTPUT_FUNCTIONS, CAMERA_SLOTS, ProjectError
 SEQUENCE_PROFILE = 'piv-v1'
 
 
-def _check_range(label, value, minimum, maximum):
-    if minimum is not None and value < minimum:
-        raise ProjectError(f'{label} is below the equipment profile minimum.')
-    if maximum is not None and value > maximum:
-        raise ProjectError(f'{label} exceeds the equipment profile maximum.')
-
-
-def _exact_us(value):
-    # Keep decimal profile times exact until the JSON event offsets are built.
+def _exact_number(value):
+    # Compare decimal profile values and derived trigger intervals exactly.
     if isinstance(value, float):
         return Fraction(str(value))
     return value or 0
+
+
+def _check_range(label, value, minimum, maximum):
+    value = _exact_number(value)
+    if minimum is not None and value < _exact_number(minimum):
+        raise ProjectError(f'{label} is below the equipment profile minimum.')
+    if maximum is not None and value > _exact_number(maximum):
+        raise ProjectError(f'{label} exceeds the equipment profile maximum.')
 
 
 def _exposure_window(camera, capture, period):
@@ -30,9 +31,9 @@ def _exposure_window(camera, capture, period):
         profile['maxExposureUs'],
     )
 
-    delay = _exact_us(profile['triggerDelayUs'])
-    trigger_jitter = _exact_us(profile['triggerJitterUs'])
-    exposure_jitter = _exact_us(profile['exposureJitterUs'])
+    delay = _exact_number(profile['triggerDelayUs'])
+    trigger_jitter = _exact_number(profile['triggerJitterUs'])
+    exposure_jitter = _exact_number(profile['exposureJitterUs'])
     latest_open = delay + trigger_jitter
     earliest_close = max(0, delay - trigger_jitter) + exposure - exposure_jitter
     latest_close = latest_open + exposure + exposure_jitter
@@ -41,8 +42,6 @@ def _exposure_window(camera, capture, period):
     last_trigger = capture['interframe_us'] if paired else 0
     intervals = [last_trigger] if paired else []
     if period is not None:
-        frame_rate = capture['repetition_frequency_hz'] * (2 if paired else 1)
-        _check_range('Camera frame rate', frame_rate, None, profile['maxFrameRateHz'])
         if last_trigger + latest_close > period:
             raise ProjectError('The exposures exceed the sample period.')
         if capture['samples'] > 1:
@@ -50,7 +49,7 @@ def _exposure_window(camera, capture, period):
 
     if intervals:
         shortest = min(intervals)
-        ready = latest_close + _exact_us(profile['blindTimeUs'])
+        ready = latest_close + _exact_number(profile['blindTimeUs'])
         if shortest < ready:
             message = 'The camera must finish recovery before its next trigger.'
             raise ProjectError(message)
@@ -59,7 +58,7 @@ def _exposure_window(camera, capture, period):
         _check_range('Camera trigger spacing', shortest, minimum, None)
         _check_range(
             'Camera frame rate',
-            1_000_000 / shortest,
+            Fraction(1_000_000) / shortest,
             None,
             profile['maxFrameRateHz'],
         )
@@ -132,13 +131,14 @@ def _validate_light_timing(capture, laser, outputs, durations, period):
         if outputs[0] == outputs[1] and durations[0] >= spacing:
             raise ProjectError('The light output must go low between pulses.')
 
+    repeated = period is not None and capture['samples'] > 1
     for oscillator in laser.get('oscillators', [])[: len(outputs)]:
         width = oscillator['flashlampWidthUs']
         if width is None:
             width = 1
         if width <= 0:
             raise ProjectError('Set a positive flashlamp pulse width.')
-        if period is not None and capture['samples'] > 1 and width >= period:
+        if repeated and _exact_number(width) >= period:
             message = 'The flashlamp output must go low before its next pulse.'
             raise ProjectError(message)
 
@@ -149,11 +149,11 @@ def _validate_light_timing(capture, laser, outputs, durations, period):
     maximum = laser.get('maxFrequencyHz', laser.get('fundamentalFrequencyHz'))
     _check_range('Sample frequency', frequency, laser['minFrequencyHz'], maximum)
 
-    if capture['samples'] > 1:
+    if repeated:
         gap = period - spacing if len(outputs) == 2 else period
         _check_range('Between-sample pulse spacing', gap, minimum, None)
         reuse_gap = gap if outputs[-1] == outputs[0] else period
-        if max(durations) >= reuse_gap:
+        if _exact_number(max(durations)) >= reuse_gap:
             raise ProjectError('A light output is still active at its next pulse.')
 
 
@@ -184,7 +184,7 @@ def _sample_events(capture, cameras, light_outputs, durations, window):
     for index, output in enumerate(light_outputs):
         offset = spacing if index else 0
         within_exposure = 0 if paired else offset
-        if within_exposure + _exact_us(durations[index]) > exposure_span:
+        if within_exposure + _exact_number(durations[index]) > exposure_span:
             message = 'The light pulses must fit in every camera exposure.'
             raise ProjectError(message)
 
@@ -222,10 +222,13 @@ def plan_sequence(capture, cameras, opensync):
     pulses = 1 if mode == 'single_exposure' else 2
     light_outputs = _output_routes(cameras, opensync, pulses)
 
+    frequency = capture['repetition_frequency_hz']
+    period = None
+    if frequency is not None:
+        period = Fraction(1_000_000) / _exact_number(frequency)
+
     laser = opensync['laser_profile']
     durations = _pulse_durations(laser, pulses)
-    frequency = capture['repetition_frequency_hz']
-    period = None if frequency is None else 1_000_000 / frequency
     _validate_light_timing(capture, laser, light_outputs, durations, period)
 
     windows = [_exposure_window(camera, capture, period) for camera in cameras]

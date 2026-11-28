@@ -1,5 +1,6 @@
 import copy
 import json
+import math
 import os
 import tempfile
 import unittest
@@ -150,6 +151,47 @@ class ExperimentTests(unittest.TestCase):
         self.document['capture']['interframe_us'] = 325
         plan = self.resolve().as_dict()
         self.assertEqual(plan['cameras'][0]['expected_frames'], 6)
+
+    def test_repeated_exposures_accept_the_camera_frame_rate_limit(self):
+        capture = self.document['capture']
+        capture.update(mode='single_exposure', samples=2)
+        profile = self.document['cameras'][0]['profile']
+
+        for limit in (29, 55, 29.97):
+            with self.subTest(limit=limit):
+                profile['maxFrameRateHz'] = limit
+                capture['repetition_frequency_hz'] = limit
+                plan = self.resolve().as_dict()
+                self.assertEqual(plan['cameras'][0]['expected_frames'], 2)
+
+                capture['repetition_frequency_hz'] = math.nextafter(
+                    limit,
+                    math.inf,
+                )
+                with self.assertRaisesRegex(ProjectError, 'Camera frame rate'):
+                    self.resolve()
+
+    def test_one_pair_only_requires_the_a_to_b_frame_rate(self):
+        capture = self.document['capture']
+        capture.update(
+            samples=1,
+            repetition_frequency_hz=1000,
+            interframe_us=800,
+        )
+        camera = self.document['cameras'][0]
+        camera['exposure_us'] = 100
+        camera['profile']['maxFrameRateHz'] = 1500
+
+        plan = self.resolve().as_dict()
+        self.assertEqual(plan['cameras'][0]['expected_frames'], 2)
+
+        capture['samples'] = 2
+        with self.assertRaisesRegex(ProjectError, 'Camera frame rate'):
+            self.resolve()
+
+        camera['profile']['maxFrameRateHz'] = 5000
+        plan = self.resolve().as_dict()
+        self.assertEqual(plan['cameras'][0]['expected_frames'], 4)
 
     def test_camera_and_light_limits_apply_across_repeated_samples(self):
         capture = self.document['capture']
@@ -420,6 +462,24 @@ class ExperimentTests(unittest.TestCase):
         )
         manifest = self.root / 'project.json'
         manifest.write_text(json.dumps(project), encoding='utf-8')
+
+    def test_saved_project_requires_well_formed_unicode_in_profile_names(self):
+        local = self.root / 'opensync.json'
+        local.write_bytes((SAMPLES / 'opensync.json').read_bytes())
+        profile = read_record(local)['cameraProfiles'][0]
+        destination = self.document['destination']
+
+        profile['name'] = 'Camera \U0001f4f7'
+        self.write_v2_project({'cameraProfiles': [profile]})
+        plan = load_project_plan(self.root, self.roots, destination).as_dict()
+        self.assertEqual(plan['cameras'][0]['profile']['name'], profile['name'])
+
+        for name in ('Camera \ud800', 'Camera \udfff'):
+            with self.subTest(name=name):
+                profile['name'] = name
+                self.write_v2_project({'cameraProfiles': [profile]})
+                with self.assertRaises(ProjectError):
+                    load_project_plan(self.root, self.roots, destination)
 
     def test_catalog_merge_rejects_ambiguous_equipment_in_either_source(self):
         catalog = read_record(SAMPLES / 'opensync.json')

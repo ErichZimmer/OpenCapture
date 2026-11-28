@@ -30,6 +30,7 @@ from .validation import (
     validate_synchronizer,
 )
 
+_SURROGATE = re.compile(r'[\ud800-\udfff]')
 MAX_YAML_BYTES = 256 * 1024
 CAPTURE_SETTINGS = {
     'mode': 'mode',
@@ -60,7 +61,7 @@ class _ExperimentLoader(yaml.SafeLoader):
         if isinstance(event, yaml.ScalarEvent):
             if len(event.value) > 4096:
                 raise ProjectError('The YAML scalar is too long.')
-            if re.search(r'[\ud800-\udfff]', event.value):
+            if _SURROGATE.search(event.value):
                 # JSON exports can escape one character as a UTF-16 pair.
                 units = event.value.encode('utf-16-le', errors='surrogatepass')
                 event.value = units.decode('utf-16-le')
@@ -229,7 +230,11 @@ def _profile(source, kind, directory, cache):
         raise ProjectError(f'Expected a {kind} profile.')
     identifier = _text(record.pop('id', None), 'profile ID')
 
-    return validate_profile(PROFILE_CATEGORIES[kind], record, identifier)
+    profile = validate_profile(PROFILE_CATEGORIES[kind], record, identifier)
+    if _SURROGATE.search(profile['name']):
+        raise ProjectError('The profile name contains an unpaired surrogate.')
+
+    return profile
 
 
 def _capture(value):

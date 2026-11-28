@@ -99,8 +99,10 @@ offsets must preserve the programmed spacing between light pulses.
   or omitted frequency resolves to 1 Hz. The minimum is 0.001 Hz. The
   exposure must fit in the sample period, including the offset of B.
   Each trigger must allow the preceding exposure and camera recovery to
-  finish. In a repeated sequence the planner also checks camera and
-  illumination spacing from the last event to the next sample.
+  finish. The camera frame-rate limit applies to the shortest interval
+  between triggers. For one pair, this is the A–B spacing. For repeated
+  pairs, the planner also checks the interval from B to the next A.
+  Illumination spacing is checked across repeated samples as well.
 - `timing: hardware` requires one active OpenSync trigger input
   (`rising` or `falling`). Omit the repetition frequency. Optional
   `trigger_delay_us` and `trigger_skips` specify a nonnegative delay and
