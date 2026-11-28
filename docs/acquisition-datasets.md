@@ -72,7 +72,9 @@ The writer encodes a temporary sibling, publishes the complete TIFF at
 its final name, then appends the row. An encoding or publication failure
 leaves earlier images and index rows intact. A filename collision raises
 `FileExistsError`. An index I/O failure propagates to the controller and
-leaves the published TIFF available.
+leaves the published TIFF available. After a partial append, the writer
+truncates the index to the last committed row. If that repair fails, the
+next append must restore the boundary before it can publish a row.
 
 ## Run metadata and partial samples
 
@@ -97,6 +99,11 @@ Unresolved frames retain their per-camera acquisition order with empty
 sample and role fields. Completed TIFFs remain available after a stop or
 failure.
 
+Frames delivered before an ordered overtrigger or overflow can still
+complete a sample when their peers arrive. A separate fault notification
+has no position in the frame stream, so only samples already matched
+across all cameras retain their identities.
+
 An operator or observed physical stop records an abort. An overtrigger
 marks the run failed under both policies. The `stop` policy requests a
 device stop and `continue` keeps collecting. An explicit conflicting
@@ -118,9 +125,9 @@ and the controller continues reading recoverable frames as unpaired.
 If draining exceeds five seconds, the run fails and the controller allows
 another five seconds for unpaired frames. If the device stop could not be
 confirmed, the controller keeps polling the synchronizer during recovery.
-A late terminal status signals the camera streams to release buffered
-frames. Those frames are saved as unpaired and the deadline fault stays
-in the report.
+A late terminal status gives the cameras a fresh five seconds to release
+buffered frames. Those frames are saved as unpaired and the original
+stop deadline fault stays in the report.
 
 One writer process publishes TIFFs and index rows in order. When at least
 64 writes are outstanding, the controller pauses frame reads. Each stream
@@ -132,8 +139,12 @@ Five seconds without a completed write records a failure and requests a
 device stop. The controller terminates a stalled writer before publishing
 the final report or releasing the host. It counts the complete rows in
 `frames.csv`, including a write that reached the index before its
-acknowledgement. A TIFF published before an interrupted index append
-stays in the dataset.
+acknowledgement. Index reconciliation and final report publication each
+have a five-second I/O deadline. If reconciliation fails, the saved
+counts reflect acknowledged writes and the report records the fault.
+If final report publication fails, the CLI and run snapshot expose the
+failure and the host is released. A TIFF published before an interrupted
+index append stays in the dataset.
 
 Each new run checks for a fresh quiescent device before programming.
 Only observed execution, a confirmed idle finish and exact valid frame
@@ -143,5 +154,6 @@ Host applications can keep one `AcquisitionController(roots, device_factory)`
 and submit a validated plan with `start(run_id, plan)`. The returned snapshot
 is immutable. Use `snapshot(run_id)` to read progress, `stop(run_id)` to
 request an operator stop and `wait(run_id)` to read the final outcome after
-cleanup. Repeating an intent for the same ID cannot launch a second worker
-or stop another run.
+cleanup. The controller accepts stops through device and frame draining.
+Once it freezes the outcome for final report publication, repeated intents
+return the current snapshot.

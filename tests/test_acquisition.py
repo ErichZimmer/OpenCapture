@@ -4,6 +4,7 @@ import multiprocessing
 import tempfile
 import threading
 import unittest
+from contextlib import contextmanager
 from dataclasses import FrozenInstanceError, replace
 from functools import partial
 from pathlib import Path
@@ -35,6 +36,55 @@ class InstrumentedDataset(RunDataset):
         if self.after:
             self.after(identity)
         return path
+
+
+class PartialIndexDataset(RunDataset):
+    def save_frame(self, pixels, **identity):
+        if identity['camera_slot'] != 'cam7' or identity['acquisition_order'] != 3:
+            return super().save_frame(pixels, **identity)
+
+        open_output = self._run.open_output
+
+        @contextmanager
+        def interrupt_append(path, mode, **options):
+            with open_output(path, mode, **options) as output:
+                if path != 'frames.csv':
+                    yield output
+                    return
+
+                def write_prefix(record):
+                    output.write(record[:8])
+                    raise OSError('partial index append')
+
+                interrupted = Mock(wraps=output)
+                interrupted.write.side_effect = write_prefix
+                interrupted.truncate.side_effect = OSError('volume unavailable')
+                yield interrupted
+
+        with patch.object(self._run, 'open_output', interrupt_append):
+            return super().save_frame(pixels, **identity)
+
+
+class StalledMetadataDataset(InstrumentedDataset):
+    def __init__(self, *args, operation, entered, release, **actions):
+        super().__init__(*args, **actions)
+        self.operation = operation
+        self.entered = entered
+        self.release = release
+
+    def counts_after_writer_stop(self):
+        if self.operation == 'index':
+            self.entered.set()
+            self.release.acquire()
+
+        return super().counts_after_writer_stop()
+
+    def write_yaml(self, name, document):
+        if self.operation == 'report' and document.get('state') == 'Finalized':
+            self.entered.set()
+            self.release.acquire()
+
+        super().write_yaml(name, document)
 
 
 def gated_write(entered, release, identity):
@@ -798,7 +848,13 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(report['outcome'], 'failure')
         self.assertEqual(report['cameras']['cam0']['overtriggers'], 1)
         self.assertEqual(len(rows), self.sync.edges * 2)
-        self.assertTrue(all(row['sample'] == '' for row in rows))
+        self.assertEqual(report['completed_samples'], 1)
+
+        for slot in self.streams:
+            stream = [row for row in rows if row['camera_slot'] == slot]
+            labels = [(row['sample'], row['exposure_role']) for row in stream]
+            self.assertEqual(labels[:2], [('1', 'A'), ('1', 'B')])
+            self.assertTrue(all(label == ('', '') for label in labels[2:]))
 
     def test_alignment_buffer_overflow_preserves_early_frames(self):
         def delayed(camera, read):
@@ -1110,6 +1166,109 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(len(rows), 7)
         self.assertIn('cam7 write failed at frame 3: disk full', report['faults'])
 
+    def test_failed_index_append_preserves_subsequent_rows(self):
+        with patch('opencapture.acquisition.RunDataset', PartialIndexDataset):
+            report, rows = self.capture()
+
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertIn('partial index append', ' '.join(report['faults']))
+        self.assertEqual(report['completed_samples'], 1)
+        self.assertEqual(len(rows), 7)
+        for slot, counts in report['cameras'].items():
+            orders = [
+                int(row['acquisition_order'])
+                for row in rows
+                if row['camera_slot'] == slot
+            ]
+            self.assertEqual(orders, [1, 2, 4] if slot == 'cam7' else [1, 2, 3, 4])
+            self.assertEqual(counts['saved'], len(orders))
+
+        folder = Path(self.controller.snapshot(self.run_id).output_directory)
+        self.assertEqual(len(list(folder.rglob('*.tif'))), 8)
+
+    def check_stalled_metadata(self, operation):
+        writing = self.processes.Event()
+        release_write = self.processes.Semaphore(0)
+        metadata = self.processes.Event()
+        release_metadata = self.processes.Semaphore(0)
+        self.controller.write_timeout = 1
+        factory = partial(
+            StalledMetadataDataset,
+            after=partial(stall_after_first_sample, writing, release_write),
+            operation=operation,
+            entered=metadata,
+            release=release_metadata,
+        )
+
+        snapshots = []
+        responsive = threading.Event()
+
+        def observe():
+            snapshots.append(self.controller.snapshot(self.run_id))
+            self.controller.stop(self.run_id)
+            responsive.set()
+            snapshots.append(self.controller.wait(self.run_id))
+
+        with patch('opencapture.acquisition.RunDataset', factory):
+            self.controller.start(self.run_id, self.plan())
+            observer = threading.Thread(target=observe)
+            try:
+                self.assertTrue(writing.wait(8))
+                self.assertTrue(metadata.wait(8))
+                observer.start()
+                self.assertTrue(responsive.wait(0.8))
+                observer.join(8)
+                self.assertFalse(observer.is_alive())
+            finally:
+                release_metadata.release()
+                release_write.release()
+                if observer.ident is not None:
+                    observer.join(10)
+
+        pending, final = snapshots
+        self.assertEqual(pending.state, 'Draining')
+        self.assertEqual(final.state, 'Finalized')
+        self.assertEqual(final.outcome, 'failure')
+        self.assertIn('Dataset I/O deadline expired', ' '.join(final.faults))
+        self.assertFalse(self.processes.active_children())
+        calibration = CalibrationService(Mock(), lock_path=self.lock)
+        with calibration.host:
+            self.assertTrue(calibration.host.is_locked)
+
+        folder = Path(final.output_directory)
+        self.assertEqual(len(list(folder.rglob('*.tif'))), 4)
+        return yaml.safe_load((folder / 'run.yaml').read_bytes())
+
+    def test_stalled_index_recovery_finalizes_with_acknowledged_counts(self):
+        report = self.check_stalled_metadata('index')
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertIn('Could not reconcile frames.csv', ' '.join(report['faults']))
+        self.assertEqual(sum(camera['saved'] for camera in report['cameras'].values()), 3)
+
+    def test_stalled_final_report_releases_host_with_failed_snapshot(self):
+        report = self.check_stalled_metadata('report')
+        self.assertEqual(report['state'], 'Preparing')
+
+    def test_last_drain_confirmation_just_before_deadline(self):
+        finish_time = None
+
+        def near_deadline(camera, read):
+            nonlocal finish_time
+            if camera.finishing and finish_time is None:
+                finish_time = self.elapsed
+
+            packet = read()
+            if packet is StreamEvent.DRAINED:
+                self.elapsed = finish_time + self.controller.drain_timeout - 0.001
+            return packet
+
+        self.reads['cam7'] = near_deadline
+        report, rows = self.capture()
+
+        self.assertEqual(report['outcome'], 'success')
+        self.assertEqual(report['completed_samples'], 2)
+        self.assertEqual(len(rows), 8)
+
     def test_drain_deadline_preserves_completed_tiffs(self):
         def never_drained(camera, read):
             packet = read()
@@ -1232,6 +1391,7 @@ class AcquisitionTests(unittest.TestCase):
     def test_late_terminal_observation_releases_buffered_frames(self):
         self.document['capture']['start'] = 'physical'
         stopped_at = None
+        empty_reads = set()
 
         def stop():
             nonlocal stopped_at
@@ -1245,12 +1405,18 @@ class AcquisitionTests(unittest.TestCase):
                 self.sync.edges = 2
                 self.controller.stop(self.run_id)
                 return 'RUNNING'
-            if self.elapsed < stopped_at + self.controller.drain_timeout + 0.02:
+            if self.elapsed < stopped_at + 2 * self.controller.drain_timeout - 0.005:
                 return 'ABORTING'
             return 'ABORTED'
 
         def buffered(camera, read):
-            return read() if camera.finishing else None
+            if not camera.finishing:
+                return None
+            if camera.slot not in empty_reads:
+                empty_reads.add(camera.slot)
+                self.elapsed += 0.01
+                return None
+            return read()
 
         self.reads = {'cam0': buffered, 'cam7': buffered}
         self.devices.status.side_effect = status

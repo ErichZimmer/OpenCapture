@@ -9,6 +9,7 @@ import csv
 import os
 import stat
 from contextlib import closing, contextmanager
+from io import StringIO
 from multiprocessing import reduction
 from pathlib import Path
 from uuid import uuid4
@@ -425,14 +426,41 @@ def _publish_tiff(directory, relative, pixels):
         )
 
 
-def _write_index_row(directory, row, mode='a'):
-    with directory.open_output(
-        'frames.csv',
-        mode,
-        encoding='utf-8',
-        newline='',
-    ) as index:
-        csv.writer(index).writerow(row)
+def _index_append_offset(index):
+    end = index.seek(0, os.SEEK_END)
+    boundary = end
+    while boundary:
+        index.seek(boundary - 1)
+        if index.read(1) == b'\n':
+            if boundary < end:
+                index.truncate(boundary)
+            return boundary
+        boundary -= 1
+
+    raise OSError('The frame index has no complete header.')
+
+
+def _write_index_row(directory, row, *, header=False):
+    text = StringIO(newline='')
+    csv.writer(text).writerow(row)
+    record = text.getvalue().encode('utf-8')
+
+    mode = 'xb' if header else 'r+b'
+    with directory.open_output('frames.csv', mode, buffering=0) as index:
+        # A failed append may also have lost its rollback. Use the on-disk
+        # boundary so a replacement writer preserves committed rows.
+        start = 0 if header else _index_append_offset(index)
+
+        try:
+            if index.write(record) != len(record):
+                raise OSError('Incomplete frame index write.')
+        except OSError as error:
+            try:
+                index.truncate(start)
+            except OSError as rollback:
+                message = f'{error}. Could not roll back the index: {rollback}'
+                raise OSError(message) from error
+            raise
 
 
 def _frame_name(roles, acquisition_order, sample, exposure_role):
@@ -483,7 +511,7 @@ class RunDataset:
                     for slot in self._formats:
                         images.create_directory(slot).close()
 
-            _write_index_row(self._run, _INDEX_FIELDS, mode='x')
+            _write_index_row(self._run, _INDEX_FIELDS, header=True)
             self._run.verify_path(self.folder)
         except BaseException:
             self.close()

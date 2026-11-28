@@ -1,14 +1,18 @@
 import copy
 import csv
+import ctypes
 import io
 import json
+import multiprocessing
 import os
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -18,8 +22,46 @@ import yaml
 from opencapture.__main__ import main
 from opencapture.adapter_registry import AdapterRegistry
 from opencapture.dataset import read_frame
+from opencapture.simulated_acquisition import SimulatedDevices
 from opencapture.user_state import UserState
+from tests.test_acquisition import InstrumentedDataset
 from tests.test_experiment import experiment_document, redirected_app_data
+
+
+def interrupt_first_write(cli_pid, stopped, identity):
+    if identity['acquisition_order'] != 1:
+        return
+
+    if os.name == 'nt':
+        members = (ctypes.c_ulong * 8)()
+        count = ctypes.windll.kernel32.GetConsoleProcessList(members, len(members))
+        if set(members[:count]) != {cli_pid, os.getpid()}:
+            raise RuntimeError('The CLI and writer need an isolated test console.')
+        os.kill(0, signal.CTRL_C_EVENT)
+    else:
+        if os.getpgrp() != cli_pid:
+            raise RuntimeError('The CLI needs its own test process group.')
+        os.killpg(cli_pid, signal.SIGINT)
+
+    if not stopped.wait(3):
+        raise RuntimeError('The CLI did not stop the device during the write.')
+
+
+def run_interrupt_fixture():
+    stopped = multiprocessing.get_context('spawn').Event()
+    interrupt = partial(interrupt_first_write, os.getpid(), stopped)
+    dataset = partial(InstrumentedDataset, before=interrupt)
+
+    class ObservableDevices(SimulatedDevices):
+        def stop(self):
+            super().stop()
+            stopped.set()
+
+    with (
+        patch('opencapture.acquisition.RunDataset', dataset),
+        patch('opencapture.__main__.SimulatedDevices', ObservableDevices),
+    ):
+        return main(sys.argv[1:])
 
 
 class CommandTests(unittest.TestCase):
@@ -113,6 +155,58 @@ class CommandTests(unittest.TestCase):
         self.assertIn('PROGRAM FAILURE', errors.getvalue())
         devices.return_value.start.assert_not_called()
 
+    def test_terminal_interrupt_during_write_drains_the_operator_abort(self):
+        document = experiment_document()
+        document['capture']['repetition_frequency_hz'] = 0.25
+        self.path.write_text(yaml.safe_dump(document), encoding='utf-8')
+
+        if os.name == 'nt':
+            startup = subprocess.STARTUPINFO()
+            startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startup.wShowWindow = subprocess.SW_HIDE
+            console = {
+                'creationflags': subprocess.CREATE_NEW_CONSOLE,
+                'startupinfo': startup,
+            }
+        else:
+            console = {'start_new_session': True}
+
+        fixture = (
+            'from tests.test_cli import run_interrupt_fixture\n'
+            'raise SystemExit(run_interrupt_fixture())'
+        )
+        run = subprocess.run(
+            [
+                sys.executable,
+                '-B',
+                '-c',
+                fixture,
+                'run',
+                str(self.path),
+                '--simulate',
+                '--projects',
+                str(self.root),
+            ],
+            env={**os.environ, 'OPENCAPTURE_HOST_LOCK': str(self.root / 'host.lock')},
+            capture_output=True,
+            text=True,
+            timeout=30,
+            **console,
+        )
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertIn('Finalized abort', run.stdout, run.stderr)
+
+        (folder,) = self.destination.iterdir()
+        report = yaml.safe_load((folder / 'run.yaml').read_bytes())
+        self.assertEqual(report['abort_source'], 'operator')
+        self.assertEqual(report['faults'], [])
+        self.assertEqual(report['completed_samples'], 1)
+        with (folder / 'frames.csv').open(encoding='utf-8', newline='') as index:
+            rows = list(csv.DictReader(index))
+        self.assertEqual([row['exposure_role'] for row in rows], ['A', 'B'])
+        for row in rows:
+            self.assertEqual(read_frame(folder / row['path'])[0, 1], 1)
+
     def test_interrupt_during_launch_reports_finalized_abort(self):
         self.path.write_text(yaml.safe_dump(experiment_document()), encoding='utf-8')
         args = ['run', str(self.path), '--simulate', '--projects', str(self.root)]
@@ -120,7 +214,8 @@ class CommandTests(unittest.TestCase):
 
         def interrupt(worker):
             launch(worker)
-            raise KeyboardInterrupt
+            if threading.current_thread() is threading.main_thread():
+                raise KeyboardInterrupt
 
         with (
             patch.object(threading.Thread, 'start', interrupt),

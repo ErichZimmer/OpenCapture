@@ -9,6 +9,7 @@ snapshots.
 """
 
 import multiprocessing
+import signal
 import threading
 import time
 from collections import deque
@@ -146,14 +147,24 @@ def _timestamp():
 
 
 def _bind_writer(dataset, ready):
-    # The spawned process owns all frame publication until shutdown.
     global _writer_dataset
+
+    # The CLI translates Ctrl+C into a stop. Its writer drains accepted work.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
     _writer_dataset = dataset
     ready.set()
 
 
 def _write_frame(pixels, **identity):
     _writer_dataset.save_frame(pixels, **identity)
+
+
+def _recover_index():
+    return _writer_dataset.counts_after_writer_stop()
+
+
+def _write_report(report):
+    _writer_dataset.write_yaml('run.yaml', report)
 
 
 class _Run:
@@ -337,7 +348,7 @@ class _Run:
             self.fault(message)
             self.match_through = min(self.match_through, offset)
 
-    def camera_fault(self, camera, event):
+    def camera_fault(self, camera, event, *, ordered):
         if event is StreamEvent.OVERTRIGGER:
             camera.overtriggers += 1
             stop = self.capture['on_overtrigger'] == 'stop'
@@ -347,7 +358,9 @@ class _Run:
         else:
             raise ValueError('Unknown camera stream event.')
 
-        self.match_through = self.matched
+        # Only an in-stream event establishes which frames preceded it.
+        prefix = camera.received // len(self.roles) if ordered else self.matched
+        self.match_through = min(self.match_through, prefix)
 
     @property
     def writer_full(self):
@@ -365,7 +378,7 @@ class _Run:
             try:
                 event = camera.stream.read_event()
                 if event is not None:
-                    self.camera_fault(camera, event)
+                    self.camera_fault(camera, event, ordered=False)
                 if self.writer_full or at_limit:
                     continue
 
@@ -382,7 +395,7 @@ class _Run:
                     if len(camera.pending) > MAX_PENDING_FRAMES_PER_CAMERA:
                         self.fault(f'{camera.slot} sample alignment buffer overflow.')
                 elif packet is not None:
-                    self.camera_fault(camera, packet)
+                    self.camera_fault(camera, packet, ordered=True)
             except Exception as error:
                 self.fault(f'{camera.slot} stream failed: {error}')
                 camera.drained = True
@@ -471,12 +484,18 @@ class _Run:
             if not self.terminal:
                 self.observe_execution(False)
                 if self.terminal:
+                    deadline = clock() + self.controller.drain_timeout
                     self.finish_streams()
 
             self.collect_writes()
             paused_at = clock() if self.writer_full else None
             received = self.poll_cameras()
             self.started |= received
+
+            if self.terminal and all(camera.drained for camera in self.cameras):
+                if clock() > deadline:
+                    self.fault('Camera drain confirmed after the deadline.')
+                break
 
             capacity_wait = self.finish_poll(received)
             if self.terminal:
@@ -597,14 +616,7 @@ class _Run:
                 if not self.stop_requested.is_set():
                     self.devices.start()
 
-    def acquire(self, image_layout):
-        self.dataset = RunDataset(self.plan, self.controller.roots, image_layout)
-        self.dataset.write_yaml('experiment.yaml', self.document)
-        if self.stop_requested.is_set():
-            return
-
-        self.dataset.write_yaml('run.yaml', self.report())
-
+    def open_writer(self):
         context = multiprocessing.get_context('spawn')
         ready = context.Event()
         self.writer = context.Pool(
@@ -613,9 +625,40 @@ class _Run:
             initargs=(self.dataset, ready),
         )
         if not ready.wait(10):
-            self.writer_expired = True
+            self.close_writer(terminate=True)
             raise RuntimeError('Frame writer did not become ready.')
 
+    def close_writer(self, *, terminate):
+        if self.writer is None:
+            return
+
+        if terminate:
+            self.writer.terminate()
+        else:
+            self.writer.close()
+        self.writer.join()
+        self.writer = None
+
+    def run_metadata_io(self, operation, *args):
+        if self.writer is None:
+            self.open_writer()
+
+        result = self.writer.apply_async(operation, args)
+        try:
+            return result.get(timeout=self.controller.write_timeout)
+        except multiprocessing.TimeoutError as error:
+            self.close_writer(terminate=True)
+            raise RuntimeError('Dataset I/O deadline expired.') from error
+
+    def acquire(self, image_layout):
+        self.dataset = RunDataset(self.plan, self.controller.roots, image_layout)
+        self.dataset.write_yaml('experiment.yaml', self.document)
+        if self.stop_requested.is_set():
+            return
+
+        self.dataset.write_yaml('run.yaml', self.report())
+
+        self.open_writer()
         if self.stop_requested.is_set():
             return
 
@@ -662,17 +705,18 @@ class _Run:
                 self.controller._publish(self.snapshot())
         finally:
             if self.writes or self.writer_expired:
-                self.writer.terminate()
-            else:
-                self.writer.close()
-            self.writer.join()
+                self.close_writer(terminate=True)
 
         if self.writer_expired:
             # The last index append may have committed before its reply.
-            saved, self.completed = self.dataset.counts_after_writer_stop()
-            for camera in self.cameras:
-                camera.saved = saved[camera.slot]
             self.writes.clear()
+            try:
+                saved, self.completed = self.run_metadata_io(_recover_index)
+            except Exception as error:
+                self.fault(f'Could not reconcile frames.csv: {error}')
+            else:
+                for camera in self.cameras:
+                    camera.saved = saved[camera.slot]
 
     def finalize(self):
         if self.stop_requested.is_set():
@@ -697,11 +741,16 @@ class _Run:
 
         self.state = 'Finalized'
         self.timestamps[self.state] = _timestamp()
-        if self.dataset is not None:
-            try:
-                self.dataset.write_yaml('run.yaml', self.report())
-            finally:
-                self.dataset.close()
+
+    def persist_report(self):
+        if self.dataset is None:
+            return
+
+        try:
+            self.run_metadata_io(_write_report, self.report())
+        finally:
+            self.close_writer(terminate=False)
+            self.dataset.close()
 
 
 class AcquisitionController:
@@ -808,12 +857,15 @@ class AcquisitionController:
                 run.fault(f'Could not drain writer: {error}')
 
             with self.condition:
-                try:
-                    run.finalize()
-                except Exception as error:
-                    run.fault(f'Could not finalize dataset: {error}')
-                    run.outcome = 'failure'
-                finally:
+                run.finalize()
+
+            try:
+                run.persist_report()
+            except Exception as error:
+                run.fault(f'Could not finalize dataset: {error}')
+                run.outcome = 'failure'
+            finally:
+                with self.condition:
                     self.host.release()
                     self._active = None
                     self._publish(run.snapshot())
@@ -827,8 +879,9 @@ class AcquisitionController:
     def stop(self, run_id):
         with self.condition:
             snapshot = self.snapshot(run_id)
-            if self._active is not None and self._active.run_id == run_id:
-                self._active.stop_requested.set()
+            run = self._active
+            if run is not None and run.run_id == run_id and run.state != 'Finalized':
+                run.stop_requested.set()
                 self._publish(snapshot)
             return self._snapshots[run_id]
 
@@ -837,8 +890,11 @@ class AcquisitionController:
             self.condition.wait_for(lambda: self.snapshot(run_id).state == 'Finalized')
             return self.snapshot(run_id)
 
-    def wait_for_change(self, snapshot):
+    def wait_for_change(self, snapshot, timeout=None):
         with self.condition:
             if snapshot.state != 'Finalized':
-                self.condition.wait_for(lambda: self.snapshot(snapshot.run_id) != snapshot)
+                self.condition.wait_for(
+                    lambda: self.snapshot(snapshot.run_id) != snapshot,
+                    timeout=timeout,
+                )
             return self.snapshot(snapshot.run_id)

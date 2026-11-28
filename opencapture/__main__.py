@@ -89,7 +89,8 @@ def _run_capture(plan, roots):
                 print(f'{snapshot.state} {count}', flush=True)
                 previous = progress
 
-            snapshot = controller.wait_for_change(snapshot)
+            # Periodically return to Python to dispatch console interrupts.
+            snapshot = controller.wait_for_change(snapshot, timeout=0.1)
     except KeyboardInterrupt:
         try:
             controller.stop(run_id)
