@@ -231,6 +231,9 @@ def atomic_output(
             delete=False,
         ) as target:
             staged = Path(target.name)
+            if not replace:
+                identity = os.fstat(target.fileno())
+
             yield target
             target.flush()
             os.fsync(target.fileno())
@@ -248,7 +251,12 @@ def atomic_output(
                 else:
                     os.link(complete, path)
             except FileExistsError as error:
-                raise OutputCollision(path, complete) from error
+                # A retried share operation can find its own published file.
+                occupant = path.lstat()
+                if not identity.st_ino or not occupant.st_ino:
+                    raise OSError('Storage could not identify the occupied output.') from error
+                if not os.path.samestat(identity, occupant):
+                    raise OutputCollision(path, complete) from error
 
             staged = complete
     finally:

@@ -46,8 +46,10 @@ The report's `path_collisions` mapping gives the occupied path for each
 frame saved under an alternate name. For example, a mapping from
 `images/cam0/unpaired_000003.tif` to `images/cam0/pair_000001_a.tif`
 marks sample 1 of cam0 as disputed. The `disputed_claims` mapping records
-the camera, sample and role by occupied path. The writer checkpoints a new
-dispute in the in-progress report before attempting the alternate TIFF.
+the camera, sample and role by claimed path. The writer tracks verified
+roles at receipt. Before encoding an image with a repeated claim, it
+checkpoints the dispute in the in-progress report. The dispute survives
+an encoder failure even when the duplicate has no TIFF or CSV row.
 Exclude every disputed sample from pair processing, even when both A and B
 filenames exist.
 
@@ -88,8 +90,10 @@ buffer. The writer and recovery both enforce Pillow's configured
 The queue holds up to eight waiting images by default and accepts a
 positive `queue_size`. One background thread encodes the images. It flushes
 each temporary sibling to disk, publishes the TIFF exclusively, then appends
-and flushes its CSV row. Windows uses a non-replacing rename. POSIX requires
-hard-link support on the destination filesystem. If publication fails
+and flushes its CSV row. Index creation checks the run directory identity.
+Each append verifies that the opened file is the index created for this run.
+Windows uses a non-replacing rename. POSIX requires hard-link support on
+the destination filesystem. If publication fails
 after flushing the TIFF, its temporary sibling retains the encoded pixels.
 The report lists it under `temporary_files`. Only published TIFFs count
 toward the saved total.
@@ -97,9 +101,12 @@ toward the saved total.
 The acquisition service polls `writer.check()` between frames. A full queue
 or a write failure raises `DatasetWriteError` with the underlying exception.
 Stop acquisition on failure and call `finish` to drain accepted frames.
+A frame rejected by a full queue leaves a gap in acquisition order. When
+capacity returns, the writer can accept subsequent frames from stopping
+cameras. The overflow remains visible through `check` and `finish`.
 A filename collision is also observable through `check`. Subsequent
 submissions remain available for draining while storage is healthy. The
-report records the first collision and the first storage or queue failure.
+report records the first occurrence of each type of writer failure.
 A failure to publish the report propagates to the caller.
 
 `finish` allows 30 seconds for the image queue to drain by default. Pass
@@ -108,7 +115,9 @@ raises `TimeoutError` and leaves the report in progress with the run lock
 held. The first call that begins draining freezes the controller's outcome,
 start time, device states, cause and camera events. Retry `finish` with the
 same outcome when storage can proceed. Accepted frames can still be saved,
-and the report records the timeout.
+and the report records the timeout. If the write later fails, the report
+retains both causes and the retry raises the underlying write failure
+through `DatasetWriteError`.
 
 ```python
 report = writer.finish(
@@ -160,7 +169,9 @@ the following steps.
 Running recovery again returns the published report. A crash during index
 reconstruction or before report replacement can be recovered by the same
 operation. If allocation stopped before the first `run.yaml` was published,
-the directory has no initialized writer or accepted frames.
+recovery recognizes a frozen experiment, header-only index and empty image
+layout. It preserves those files and lists any staged report sibling.
+The interrupted report records zero frames and an unknown creation time.
 
 Recovery also reads version 1 and 2 reports and TIFFs. Older datasets can lack
 the original claim for a duplicate role. When a version 1 report records a
