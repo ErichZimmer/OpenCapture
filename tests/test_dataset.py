@@ -298,6 +298,48 @@ class DatasetTests(unittest.TestCase):
         self.assertEqual(report['cameras']['cam7']['received'], len(invalid))
         self.assertEqual(_rows(writer.folder), [])
 
+    def test_unknown_camera_rejection_still_allows_planned_camera_to_drain(self):
+        writer = self.writer()
+        pixels = np.array([[47]], dtype=np.uint8)
+
+        with self.assertRaisesRegex(DatasetWriteError, 'cam0') as rejection:
+            writer.submit('cam0', pixels)
+        with self.assertRaises(DatasetWriteError) as observed:
+            writer.check()
+        self.assertIs(observed.exception.__cause__, rejection.exception.__cause__)
+
+        writer.submit('cam7', pixels)
+        with self.assertRaisesRegex(DatasetWriteError, 'cam0'):
+            _finish(writer)
+
+        report = recover_run(writer.folder)
+        self.assertEqual(report['outcome'], 'failed')
+        camera = report['cameras']['cam7']
+        self.assertEqual((camera['received'], camera['saved']), (1, 1))
+        (row,) = _rows(writer.folder)
+        restored = iio.imread(writer.folder / row['path'], plugin='pillow')
+        np.testing.assert_array_equal(restored, pixels)
+
+    def test_pairing_evidence_at_the_csv_field_limit(self):
+        limit = csv.field_size_limit()
+        evidence = 'é' * limit
+        pixels = np.array([[13]], dtype=np.uint8)
+        writer = self.writer()
+        writer.submit('cam7', pixels, pairing_evidence=evidence)
+
+        report = _finish(writer)
+        self.assertEqual(report['outcome'], 'success')
+        self.assertEqual(recover_run(writer.folder), report)
+        (row,) = _rows(writer.folder)
+        self.assertEqual(row['pairing_evidence'], evidence)
+
+        writer = self.writer()
+        with self.assertRaisesRegex(DatasetWriteError, 'CSV field size'):
+            writer.submit('cam7', pixels, pairing_evidence=evidence + 'é')
+        with self.assertRaises(DatasetWriteError):
+            _finish(writer)
+        self.assertEqual(recover_run(writer.folder)['outcome'], 'failed')
+
     def test_completed_report_requires_its_snapshot_and_indexed_tiffs(self):
         writer = self.writer()
         writer.submit('cam7', np.array([[9]], dtype=np.uint8))
@@ -328,6 +370,24 @@ class DatasetTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'destination changed'):
             DatasetWriter(self.plan(), {'projects': other})
         self.assertEqual(list((other / 'runs').iterdir()), [])
+
+    def test_allocation_rejects_a_parent_replaced_after_validation(self):
+        plan = self.plan()
+        parked = self.root / 'original-destination'
+        validate = dataset.capture_destination
+
+        def validate_then_replace(*args):
+            selected = validate(*args)
+            selected.rename(parked)
+            selected.mkdir()
+            return selected
+
+        with patch.object(dataset, 'capture_destination', validate_then_replace):
+            with self.assertRaisesRegex(OSError, 'directory changed'):
+                DatasetWriter(plan, self.roots)
+
+        self.assertEqual(list(self.runs.iterdir()), [])
+        self.assertEqual(list(parked.iterdir()), [])
 
     def test_pair_identity_and_two_camera_layouts(self):
         self.document['capture']['mode'] = 'double_exposure_ab'
@@ -502,6 +562,41 @@ class DatasetTests(unittest.TestCase):
         self.assertEqual(recover_run(writer.folder), report)
         self.assertEqual(len(_rows(writer.folder)), 3)
 
+    def test_file_identity_error_after_encoding_retains_complete_staged_pixels(self):
+        writer = self.writer()
+        pixels = np.array([[0, 71, 255]], dtype=np.uint8)
+        encode = iio.imwrite
+        fstat = os.fstat
+        encoded_descriptor = None
+
+        def encode_frame(output, image, **options):
+            nonlocal encoded_descriptor
+            encode(output, image, **options)
+            encoded_descriptor = output.fileno()
+
+        def fail_identity_once(descriptor):
+            nonlocal encoded_descriptor
+            if descriptor == encoded_descriptor:
+                encoded_descriptor = None
+                raise OSError('Cannot identify the encoded TIFF')
+            return fstat(descriptor)
+
+        with (
+            patch.object(iio, 'imwrite', encode_frame),
+            patch.object(os, 'fstat', fail_identity_once),
+        ):
+            writer.submit('cam7', pixels)
+            with self.assertRaisesRegex(DatasetWriteError, 'identify the encoded TIFF'):
+                _finish(writer)
+
+        report = recover_run(writer.folder)
+        self.assertEqual(report['outcome'], 'failed')
+        self.assertEqual(report['cameras']['cam7']['saved'], 0)
+        self.assertEqual(_rows(writer.folder), [])
+        (sibling,) = report['staged_frames']
+        restored = iio.imread(writer.folder / sibling, plugin='pillow')
+        np.testing.assert_array_equal(restored, pixels)
+
     def test_sync_failure_retains_the_encoded_tiff(self):
         writer = self.writer()
         sync = os.fsync
@@ -563,10 +658,10 @@ class DatasetTests(unittest.TestCase):
 
         write_yaml = dataset._write_yaml
 
-        def fail_final_report(path, document, identity):
+        def fail_final_report(path, document, identity, **options):
             if document['outcome'] != 'in_progress':
                 raise OSError('Report full')
-            write_yaml(path, document, identity)
+            return write_yaml(path, document, identity, **options)
 
         with (
             patch.object(iio, 'imwrite', fail_alternate),
@@ -778,8 +873,8 @@ class DatasetTests(unittest.TestCase):
         previous = path.read_bytes()
         write_yaml = dataset._write_yaml
 
-        def redirect_report(original, document, identity):
-            write_yaml(path, document, identity)
+        def redirect_report(original, document, identity, **options):
+            return write_yaml(path, document, identity, **options)
 
         with patch.object(dataset, '_write_yaml', redirect_report):
             with self.assertRaisesRegex(OSError, 'directory changed'):
@@ -801,18 +896,18 @@ class DatasetTests(unittest.TestCase):
             }
 
         original = contents(existing.folder)
-        allocate = tempfile.mkdtemp
+        allocate = dataset.allocate_run_directory
         moved = []
 
-        def allocate_then_swap(**options):
-            folder = Path(allocate(**options))
+        def allocate_then_swap(parent, identity):
+            folder = allocate(parent, identity)
             folder.rmdir()
             existing.folder.rename(folder)
             moved.append(folder)
-            return str(folder)
+            return folder
 
         plan = self.plan()
-        with patch.object(tempfile, 'mkdtemp', allocate_then_swap):
+        with patch.object(dataset, 'allocate_run_directory', allocate_then_swap):
             with self.assertRaises(FileExistsError):
                 DatasetWriter(plan, self.roots)
 
@@ -841,9 +936,10 @@ class DatasetTests(unittest.TestCase):
                 write_yaml = dataset._write_yaml
 
                 def write_then_move(path, document, identity, **options):
-                    write_yaml(path, document, identity, **options)
+                    version = write_yaml(path, document, identity, **options)
                     if boundary == 'create' and path.name == 'experiment.yaml':
                         replace_directory(path.parent)
+                    return version
 
                 atomic_output = dataset.atomic_output
 
@@ -1398,6 +1494,11 @@ class DatasetTests(unittest.TestCase):
     def test_recovery_of_older_report_versions(self):
         for version in (1, 2, 3):
             writer = self.writer()
+            writer.submit('cam7', np.full((1, 1), 39, dtype=np.uint8))
+            with patch.object(os, 'replace', side_effect=OSError('Report full')):
+                with self.assertRaisesRegex(OSError, 'Report full'):
+                    _finish(writer)
+
             path = writer.folder / 'run.yaml'
             legacy = yaml.safe_load(path.read_text('utf-8'))
             legacy['schema_version'] = version
@@ -1406,11 +1507,6 @@ class DatasetTests(unittest.TestCase):
             if version == 1:
                 del legacy['path_collisions']
             path.write_text(yaml.safe_dump(legacy), encoding='utf-8')
-
-            writer.submit('cam7', np.full((1, 1), 39, dtype=np.uint8))
-            with patch.object(os, 'replace', side_effect=OSError('Report full')):
-                with self.assertRaisesRegex(OSError, 'Report full'):
-                    _finish(writer)
 
             report = recover_run(writer.folder)
             self.assertEqual(report['schema_version'], version)
@@ -1541,12 +1637,12 @@ class DatasetTests(unittest.TestCase):
         release = threading.Event()
         write_yaml = dataset._write_yaml
 
-        def block_checkpoint(path, document, identity):
+        def block_checkpoint(path, document, identity, **options):
             if document['outcome'] == 'in_progress':
                 entered.set()
                 if not release.wait(10):
                     raise TimeoutError('The test did not release the checkpoint.')
-            return write_yaml(path, document, identity)
+            return write_yaml(path, document, identity, **options)
 
         def duplicate():
             writer.submit('cam7', pixels, sample=1, exposure='A', verified=True)
@@ -1603,6 +1699,89 @@ class DatasetTests(unittest.TestCase):
         self.assertEqual(second['index_issues'], [])
         self.assertEqual(_rows(writer.folder), original_rows)
         self.assertEqual(recover_run(writer.folder), second)
+
+    def test_recovery_reindexes_a_restored_tiff_once(self):
+        self.add_second_camera()
+        writer = self.writer()
+        for alias, value in (('cam7', 7), ('cam0', 13)):
+            writer.submit(alias, np.array([[value]], dtype=np.uint8))
+
+        with patch.object(dataset, '_write_yaml', side_effect=OSError('Report full')):
+            with self.assertRaises(OSError):
+                _finish(writer)
+
+        first, second = sorted(_rows(writer.folder), key=lambda row: row['camera'])
+        image = writer.folder / first['path']
+        parked = image.rename(writer.folder / 'parked.tif')
+        for _ in range(2):
+            report = recover_run(writer.folder)
+            self.assertEqual(report['outcome'], 'interrupted')
+            self.assertEqual(report['cameras']['cam0']['saved'], 0)
+            self.assertEqual(_rows(writer.folder), [second])
+
+        parked.rename(image)
+        report = recover_run(writer.folder)
+        self.assertEqual(report['outcome'], 'interrupted')
+        self.assertEqual(report['cameras']['cam0']['saved'], 1)
+        self.assertEqual(report['cameras']['cam7']['saved'], 1)
+        self.assertEqual(_rows(writer.folder), [first, second])
+        self.assertEqual(iio.imread(image, plugin='pillow')[0, 0], 13)
+
+        with patch.object(os, 'replace', side_effect=OSError('Read-only archive')):
+            self.assertEqual(recover_run(writer.folder), report)
+        self.assertEqual(_rows(writer.folder), [first, second])
+
+    def test_same_length_tiff_header_damage_disqualifies_success(self):
+        writer = self.writer()
+        append = writer._append_index
+
+        def append_then_damage(row):
+            append(row)
+            path = writer.folder / row['path']
+            with path.open('r+b') as image:
+                image.write(b'BAD!')
+
+        with patch.object(writer, '_append_index', append_then_damage):
+            writer.submit('cam7', np.array([[29]], dtype=np.uint8))
+            with self.assertRaises(DatasetWriteError):
+                _finish(writer)
+
+        report = recover_run(writer.folder)
+        self.assertEqual(report['outcome'], 'failed')
+        self.assertEqual(report['cameras']['cam7']['saved'], 0)
+        self.assertEqual(_rows(writer.folder), [])
+        self.assertTrue(any('frame_000001.tif' in issue for issue in report['index_issues']))
+
+    def test_foreign_report_survives_final_publication(self):
+        self.document['capture']['mode'] = 'double_exposure_ab'
+        other = self.writer()
+        other.finish('aborted', cause='Unrelated run')
+        foreign = (other.folder / 'run.yaml').read_bytes()
+
+        for replace_file in (True, False):
+            with self.subTest(replace_file=replace_file):
+                writer = self.writer()
+                pixels = np.array([[57]], dtype=np.uint8)
+                roles = ('A', 'B') if replace_file else ('A', 'B', 'A')
+                for role in roles:
+                    writer.submit('cam7', pixels, sample=1, exposure=role, verified=True)
+
+                path = writer.folder / 'run.yaml'
+                checkpoint = path.read_bytes()
+                disputes = yaml.safe_load(checkpoint)['disputed_claims']
+                self.assertEqual(bool(disputes), len(roles) == 3)
+                if replace_file:
+                    path.rename(writer.folder / 'parked-report')
+                path.write_bytes(foreign)
+
+                with self.assertRaisesRegex(OSError, 'active run.yaml changed'):
+                    _finish(writer)
+                self.assertEqual(path.read_bytes(), foreign)
+
+                path.write_bytes(checkpoint)
+                report = recover_run(writer.folder)
+                self.assertEqual(report['outcome'], 'interrupted')
+                self.assertEqual(report['cameras']['cam7']['saved'], len(roles))
 
     def test_displaced_snapshot_or_indexed_tiff_disqualifies_success(self):
         for name in ('experiment.yaml', 'images/cam7/frame_000001.tif'):

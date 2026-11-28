@@ -14,9 +14,9 @@ import os
 import socket
 import stat
 import sys
-import tempfile
 import threading
 import time
+from copy import deepcopy
 from datetime import UTC
 from datetime import datetime
 from pathlib import Path
@@ -31,6 +31,7 @@ from PIL import Image
 from .project_folders import capture_destination
 from .sequence import plan_sequence
 from .store import OutputCollision
+from .store import allocate_run_directory
 from .store import atomic_output
 from .store import contained_path
 from .validation import CAMERA_SLOTS
@@ -51,6 +52,17 @@ FRAME_FIELDS = (
     'host_timestamp_ns',
 )
 
+_FRAME_READ_ERRORS = (
+    OSError,
+    ValueError,
+    KeyError,
+    RuntimeError,
+    TypeError,
+    SyntaxError,
+    Image.DecompressionBombError,
+    Image.DecompressionBombWarning,
+)
+
 
 class DatasetWriteError(OSError):
     """
@@ -68,11 +80,12 @@ def _csv_line(values):
     return line.getvalue().encode('utf-8')
 
 
-def _write_yaml(path, document, directory_identity, *, replace=True):
+def _write_yaml(path, document, directory_identity, *, replace=True, previous=None):
     text = yaml.safe_dump(document, sort_keys=False, allow_unicode=True)
     encoded = text.encode('utf-8')
-    prefix = '.write-'
     digest = hashlib.sha256(encoded).hexdigest()
+
+    prefix = '.write-'
     checkpoint = document.get('outcome') == 'in_progress' and bool(document.get('disputed_claims'))
     if path.name == 'experiment.yaml':
         prefix = f'.write-experiment-{digest}-'
@@ -85,10 +98,12 @@ def _write_yaml(path, document, directory_identity, *, replace=True):
         prefix=prefix,
         directory_identity=directory_identity,
         retain_on_error=checkpoint,
+        previous=previous,
     ) as output:
+        identity = os.fstat(output.fileno())
         output.write(encoded)
 
-    return digest
+    return digest, identity
 
 
 def _check_snapshot(folder, report):
@@ -291,12 +306,14 @@ class DatasetWriter:
             raise ValueError('TIFF saving is disabled in this plan.')
 
         destination = snapshot['destination']
+        planned = Path(destination.pop('path'))
+        parent_identity = planned.lstat()
         selected = capture_destination(
             roots,
             destination['root'],
             destination['folder'],
         )
-        if selected.parts != Path(destination.pop('path')).parts:
+        if selected.parts != planned.parts:
             raise ValueError('The validated capture destination changed.')
 
         # The project supplies the layout separately from the resolved plan.
@@ -316,7 +333,7 @@ class DatasetWriter:
         self._published = {}
         self._index_digest = hashlib.sha256(_csv_line(FRAME_FIELDS))
 
-        self.folder = Path(tempfile.mkdtemp(prefix='run-', dir=selected))
+        self.folder = allocate_run_directory(selected, parent_identity)
         self._directory_identity = self.folder.stat()
         self._ownership = _run_lock(self.folder)
         self._ownership.acquire()
@@ -327,12 +344,13 @@ class DatasetWriter:
                 image_layout,
                 created_at=_now(),
             )
-            self._report['experiment_sha256'] = _write_yaml(
+            snapshot_digest, _ = _write_yaml(
                 self.folder / 'experiment.yaml',
                 snapshot,
                 self._directory_identity,
                 replace=False,
             )
+            self._report['experiment_sha256'] = snapshot_digest
 
             index_path = self.folder / 'frames.csv'
             with atomic_output(
@@ -352,7 +370,7 @@ class DatasetWriter:
                     directory.mkdir()
                     self._image_directories[directory] = directory.stat()
 
-            _write_yaml(
+            self._report_version = _write_yaml(
                 self.folder / 'run.yaml',
                 self._report,
                 self._directory_identity,
@@ -405,11 +423,14 @@ class DatasetWriter:
                 if self._state != 'open':
                     raise RuntimeError('The dataset writer is closed.')
 
-                counts = self._report['cameras'][camera]
-                counts['received'] += 1
-                order = counts['received']
-
                 try:
+                    cameras = self._report['cameras']
+                    if camera not in cameras:
+                        raise ValueError(f'Unknown dataset camera: {camera!r}.')
+                    counts = cameras[camera]
+                    counts['received'] += 1
+                    order = counts['received']
+
                     row = _frame_row(camera, order, sample, exposure, verified, self._report)
                     if row['pairing'] == 'verified':
                         duplicate = row['path'] in self._claimed_roles
@@ -426,6 +447,8 @@ class DatasetWriter:
                         host_timestamp_ns=host_timestamp_ns,
                     )
                     _check_observations(row)
+                    if pairing_evidence and len(pairing_evidence) > csv.field_size_limit():
+                        raise ValueError('Pairing evidence exceeds the CSV field size limit.')
                     _check_pixels(image, counts['pixel_format'])
 
                     if self._queue.qsize() >= self._capacity:
@@ -469,6 +492,7 @@ class DatasetWriter:
             prefix='.frame-',
             directory_identity=self._image_directories[parent],
         ) as output:
+            identity = os.fstat(output.fileno())
             iio.imwrite(
                 output,
                 image,
@@ -478,7 +502,6 @@ class DatasetWriter:
                 compression='raw',
                 tiffinfo={270: json.dumps(description)},
             )
-            identity = os.fstat(output.fileno())
 
         self._published[row['path']] = identity
 
@@ -507,7 +530,13 @@ class DatasetWriter:
                 checkpoint['disputed_claims'] = disputes
                 for alias, count in received.items():
                     checkpoint['cameras'][alias]['received'] = count
-                _write_yaml(path, checkpoint, self._directory_identity)
+
+                self._report_version = _write_yaml(
+                    path,
+                    checkpoint,
+                    self._directory_identity,
+                    previous=self._report_version,
+                )
                 self._checkpointed_disputes = len(disputes)
             except Exception as error:
                 with self._lock:
@@ -610,17 +639,25 @@ class DatasetWriter:
         except (OSError, ValueError) as error:
             self._errors.setdefault('snapshot', error)
 
+        if self._index_failed:
+            # Reconstruction will decode every available frame.
+            return
+
         try:
+            receipts = hashlib.sha256(_csv_line(FRAME_FIELDS))
             for relative, identity in self._published.items():
-                current = (self.folder / relative).lstat()
-                if not os.path.samestat(identity, current) or current.st_size != identity.st_size:
+                path = contained_path(self.folder, relative)
+                if not os.path.samestat(identity, path.lstat()):
                     raise OSError(f'The published TIFF changed: {relative}.')
+
+                row, _ = _read_frame(path, self.folder, report, staged=False)
+                receipts.update(_csv_line(row[key] for key in FRAME_FIELDS))
 
             with (self.folder / 'frames.csv').open('rb') as index:
                 digest = hashlib.file_digest(index, 'sha256').digest()
-            if digest != self._index_digest.digest():
-                raise OSError('The contents of the frame index changed.')
-        except OSError as error:
+            if digest != self._index_digest.digest() or digest != receipts.digest():
+                raise OSError('The frame index differs from the published TIFF receipts.')
+        except _FRAME_READ_ERRORS as error:
             self._errors.setdefault('index', error)
             self._index_failed = True
 
@@ -732,7 +769,12 @@ class DatasetWriter:
             )
             self._check_image_directories()
             self._check_index()
-            _write_yaml(self.folder / 'run.yaml', report, self._directory_identity)
+            _write_yaml(
+                self.folder / 'run.yaml',
+                report,
+                self._directory_identity,
+                previous=self._report_version,
+            )
 
             self.check()
             return report
@@ -923,16 +965,7 @@ def _scan_run_images(folder, report):
                     continue
 
                 line = _csv_line(row[key] for key in FRAME_FIELDS)
-            except (
-                OSError,
-                ValueError,
-                KeyError,
-                RuntimeError,
-                TypeError,
-                SyntaxError,
-                Image.DecompressionBombError,
-                Image.DecompressionBombWarning,
-            ) as error:
+            except _FRAME_READ_ERRORS as error:
                 issues.append(f'{relative}: {error}')
                 continue
 
@@ -952,31 +985,42 @@ def _scan_run_images(folder, report):
 
 
 def _rebuild_index(folder, report, directory_identity):
+    rescanning = 'staged_frames' in report
     by_order, issues = _scan_run_images(folder, report)
     cameras = report['cameras']
     for camera in cameras.values():
         camera.update(saved=0, unpaired=0)
 
-    index_path = contained_path(folder, 'frames.csv')
-    with atomic_output(index_path, directory_identity=directory_identity) as index:
-        index.write(_csv_line(FRAME_FIELDS))
-        for (alias, order), entries in sorted(by_order.items()):
-            camera = cameras[alias]
-            camera['received'] = max(camera['received'], order)
-            if len(entries) > 1:
-                conflict = f'Duplicate acquisition order {order} for {alias}.'
-                for relative, _, _ in entries:
-                    issues.append(f'{relative}: {conflict}')
-                continue
+    lines = [_csv_line(FRAME_FIELDS)]
+    for (alias, order), entries in sorted(by_order.items()):
+        camera = cameras[alias]
+        camera['received'] = max(camera['received'], order)
+        if len(entries) > 1:
+            conflict = f'Duplicate acquisition order {order} for {alias}.'
+            for relative, _, _ in entries:
+                issues.append(f'{relative}: {conflict}')
+            continue
 
-            _, pairing, line = entries[0]
-            index.write(line)
-            camera['saved'] += 1
-            camera['unpaired'] += int(pairing == 'unpaired')
-
-        identity = os.fstat(index.fileno())
+        _, pairing, line = entries[0]
+        lines.append(line)
+        camera['saved'] += 1
+        camera['unpaired'] += int(pairing == 'unpaired')
 
     report['index_issues'] = sorted(issues)
+    index_path = contained_path(folder, 'frames.csv')
+    if rescanning:
+        try:
+            with index_path.open('rb') as index:
+                matches = all(index.read(len(line)) == line for line in lines)
+                if matches and not index.read(1):
+                    return os.fstat(index.fileno())
+        except FileNotFoundError:
+            pass
+
+    with atomic_output(index_path, directory_identity=directory_identity) as index:
+        index.writelines(lines)
+        identity = os.fstat(index.fileno())
+
     return identity
 
 
@@ -1115,8 +1159,8 @@ def recover_run(folder):
     Reconcile a run directory selected by the capture host after restart.
 
     Verify the snapshot and index before returning an archived success.
-    Retry a partial recovery when a prior scan reported issues. For an
-    in-progress run, rebuild frames.csv from TIFFs and record interruption.
+    Rescan previously reconciled images so restored TIFFs rejoin the index.
+    For an in-progress run, rebuild frames.csv and record interruption.
     The received counts are lower bounds. Orphaned temporary files and
     unreadable images stay in place. A live writer holds an exclusive lock.
     """
@@ -1125,27 +1169,31 @@ def recover_run(folder):
     with _run_lock(folder):
         path = contained_path(folder, 'run.yaml')
         try:
-            contents = path.read_text(encoding='utf-8')
+            with path.open('rb') as source:
+                contents = source.read()
+                previous = hashlib.sha256(contents).hexdigest(), os.fstat(source.fileno())
         except FileNotFoundError:
             report = _unfinished_allocation(folder, directory_identity)
-            replace_report = False
+            previous = None
         else:
             report = yaml.safe_load(contents)
-            replace_report = True
             if report['schema_version'] not in (1, 2, 3, 4):
                 raise ValueError('Unsupported dataset report schema.')
             if report['outcome'] == 'success':
                 try:
                     _check_snapshot(folder, report)
                     _check_success_index(folder, report)
-                except (OSError, ValueError, TypeError, KeyError, RuntimeError, csv.Error) as error:
+                except (*_FRAME_READ_ERRORS, csv.Error) as error:
                     message = f'Cannot confirm the completed dataset: {error}'
                     raise DatasetWriteError(message) from error
                 return report
             if report['outcome'] in ('aborted', 'failed', 'interrupted'):
-                if report.get('index_issues'):
+                scanned = 'staged_frames' in report
+                if scanned or report.get('index_issues'):
+                    prior_report = deepcopy(report)
                     _rebuild_index(folder, report, directory_identity)
-                    _write_yaml(path, report, directory_identity)
+                    if report != prior_report:
+                        _write_yaml(path, report, directory_identity, previous=previous)
                 return report
             if report['outcome'] != 'in_progress':
                 raise ValueError('Unknown dataset outcome.')
@@ -1155,5 +1203,11 @@ def recover_run(folder):
         report['outcome'] = 'interrupted'
         report['causes'].append('The writer stopped before publishing a final report.')
         report['finished_at'] = _now()
-        _write_yaml(path, report, directory_identity, replace=replace_report)
+        _write_yaml(
+            path,
+            report,
+            directory_identity,
+            replace=previous is not None,
+            previous=previous,
+        )
         return report

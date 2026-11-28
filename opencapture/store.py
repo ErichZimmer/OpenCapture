@@ -204,6 +204,42 @@ def _output_directory(path, identity):
         os.close(descriptor)
 
 
+def allocate_run_directory(parent, parent_identity):
+    """
+    Create a unique run beneath the directory checked by the planner.
+    """
+    with _output_directory(parent, parent_identity) as directory:
+        if directory is None:
+            # The Windows directory handle pins the destination during creation.
+            return Path(tempfile.mkdtemp(prefix='run-', dir=parent))
+
+        while True:
+            name = f'run-{uuid.uuid4().hex}'
+            try:
+                os.mkdir(name, mode=0o700, dir_fd=directory)
+            except FileExistsError:
+                continue
+
+            return parent / name
+
+
+def _check_output_version(path, directory, previous):
+    expected_digest, identity = previous
+    message = f'The active {path.name} changed before publication.'
+
+    flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0)
+    flags |= getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+    descriptor = os.open(path, flags, dir_fd=directory)
+    with os.fdopen(descriptor, 'rb') as source:
+        if not os.path.samestat(identity, os.fstat(source.fileno())):
+            raise OSError(message)
+        digest = hashlib.file_digest(source, 'sha256').hexdigest()
+
+    current = os.stat(path, dir_fd=directory, follow_symlinks=False)
+    if digest != expected_digest or not os.path.samestat(identity, current):
+        raise OSError(message)
+
+
 @contextmanager
 def atomic_output(
     path,
@@ -213,6 +249,7 @@ def atomic_output(
     prefix='.write-',
     directory_identity=None,
     retain_on_error=False,
+    previous=None,
 ):
     """
     Yield a binary file and publish its flushed contents on normal exit.
@@ -223,6 +260,9 @@ def atomic_output(
     publication error retains its temporary sibling. A supplied directory
     identity binds staging, publication and cleanup to that parent.
     Set retain_on_error to keep a completed replacement for recovery too.
+    For a replacement, previous can supply the expected digest and file
+    identity. The staged file becomes eligible for publication only while
+    the destination still matches that version.
     POSIX filesystems must support hard links for exclusive publication.
     """
     if directory_identity is not None and staging_dir not in (None, path.parent):
@@ -248,7 +288,6 @@ def atomic_output(
         cleanup = True
         try:
             with target:
-                identity = os.fstat(target.fileno())
                 yield target
 
                 # Keep a completed exclusive write if flushing, syncing or
@@ -256,8 +295,13 @@ def atomic_output(
                 cleanup = replace and not retain_on_error
                 target.flush()
                 os.fsync(target.fileno())
+                if not replace:
+                    identity = os.fstat(target.fileno())
 
             if replace:
+                if previous is not None:
+                    _check_output_version(destination, directory, previous)
+
                 if directory is None:
                     if directory_identity is not None:
                         contained_path(path.parent, path.name)

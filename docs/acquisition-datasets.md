@@ -1,7 +1,8 @@
 # Acquisition run datasets
 
 Each TIFF capture gets a fresh `run-…` directory beneath the host-authorized
-destination. Keep the directory together when moving it. Every frame path
+destination. Allocation uses the identity of the validated destination
+directory. Keep the directory together when moving it. Every frame path
 uses forward slashes and is relative to the run directory.
 
 | File | Contents |
@@ -92,7 +93,10 @@ Mono12 and Mono16. `submit` copies accepted pixels before it returns, so the
 adapter can reuse its buffer. ImageIO v3 writes that array directly using
 the Pillow TIFF plugin with raw compression. ImageIO also decodes pixels
 during recovery. Both paths respect Pillow’s configured `MAX_IMAGE_PIXELS`
-limit. Pairing evidence must be UTF-8 encodable.
+limit. Pairing evidence must be UTF-8 encodable and fit in one CSV field.
+The writer accepts up to the host's configured `csv.field_size_limit()`
+characters, normally 131072.
+
 The queue holds up to eight waiting images by default and accepts a
 positive `queue_size`. One background thread encodes the images. It flushes
 each temporary sibling to disk, publishes the TIFF exclusively, then appends
@@ -108,6 +112,7 @@ count toward the saved total.
 
 The acquisition service polls `writer.check()` between frames. A full queue
 or a write failure raises `DatasetWriteError` with the underlying exception.
+An unknown camera alias also fails the run. Planned cameras can still drain.
 Stop acquisition on failure and call `finish` to drain accepted frames.
 A frame rejected by a full queue leaves a gap in acquisition order. When
 capacity returns, the writer can accept subsequent frames from stopping
@@ -149,10 +154,12 @@ a count of zero records an observation. Omitted support remains unknown.
 
 The writer creates the frozen plan, empty index and first `in_progress`
 report exclusively in the new run directory. After draining it checks the
-frozen snapshot’s SHA-256 digest, the index contents, and the identities
-of the published TIFFs and their directories. A displaced snapshot or TIFF
-disqualifies success. A displaced index or image directory leaves the run
-in progress for recovery.
+frozen snapshot’s SHA-256 digest, decodes the published TIFFs, and checks
+their identities and embedded receipts against the index. A damaged TIFF
+or a displaced snapshot or TIFF disqualifies success. Before replacing
+`run.yaml`, the writer checks the identity and digest of its last published
+report, including any dispute checkpoint. A displaced index or image
+directory leaves the run in progress for recovery.
 
 Success requires start evidence, terminal `IDLE`,
 exact counts from every camera, verified A/B roles where applicable, and
@@ -194,12 +201,14 @@ A complete staged dispute checkpoint carries its SHA-256 digest in its
 filename. Recovery merges its claims and received counts even when the
 process stopped before replacing `run.yaml`.
 
-When a scan reports unreadable files, another call to `recover_run` retries
-the scan and rebuilds the index from the readable TIFFs. Each camera receipt
-appears at most once. A crash during index
-reconstruction or before report replacement can be recovered by the same
-operation. If allocation stopped before the first `run.yaml` was published,
-recovery reads `destination.image_layout` from the frozen experiment.
+Calling `recover_run` again on a previously scanned run reconciles the
+current TIFFs. A temporarily absent frame rejoins the index when restored,
+even if the earlier scan found every visible file readable. Each camera
+receipt appears at most once. The same operation recovers a crash during
+index reconstruction or before report replacement.
+
+If allocation stopped before the first `run.yaml` was published, recovery
+reads `destination.image_layout` from the frozen experiment.
 It creates a missing CSV header and any missing image directories after
 checking that the existing index and layout contain no frames. The report
 records zero frames, an unknown creation time and any staged siblings.
