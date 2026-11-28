@@ -4,12 +4,14 @@ import errno
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
@@ -1895,29 +1897,43 @@ class DatasetTests(unittest.TestCase):
             self.assertEqual(pixels[0, 0], 39)
 
     def interrupt_capture(self, point, layout):
-        before = set(self.runs.iterdir())
+        root = Path(tempfile.mkdtemp(dir=self.root))
+        runs = root / 'runs'
+        runs.mkdir()
+        shutil.copyfile(self.root / 'plan.yaml', root / 'plan.yaml')
+
         crash = subprocess.run(
-            [sys.executable, '-B', '-m', 'tests.test_dataset', str(self.root), point, layout],
+            [sys.executable, '-B', '-m', 'tests.test_dataset', str(root), point, layout],
             capture_output=True,
             timeout=30,
         )
+        self.assertEqual(crash.returncode, 78, (point, layout, crash.stderr))
 
-        self.assertEqual(crash.returncode, 78, crash.stderr)
-        (folder,) = set(self.runs.iterdir()) - before
+        (folder,) = runs.iterdir()
         return folder
+
+    def interrupt_cases(self, cases):
+        with ThreadPoolExecutor(max_workers=3) as workers:
+            captures = [
+                (case, workers.submit(self.interrupt_capture, *case))
+                for case in cases
+            ]
+
+            yield from captures
 
     def test_interrupted_allocation_restores_the_declared_layout(self):
         self.add_second_camera()
         self.plan()
+
         cases = (
             ('after_snapshot', 'Single folder'),
             ('after_snapshot', 'Per camera'),
             ('after_images', 'Per camera'),
             ('after_first_camera', 'Per camera'),
         )
-        for point, layout in cases:
+        for (point, layout), capture in self.interrupt_cases(cases):
             with self.subTest(point=point, layout=layout):
-                folder = self.interrupt_capture(point, layout)
+                folder = capture.result()
                 snapshot = (folder / 'experiment.yaml').read_bytes()
                 self.assertFalse((folder / 'run.yaml').exists())
                 if point == 'after_snapshot':
@@ -2481,6 +2497,7 @@ class DatasetTests(unittest.TestCase):
 
     def test_interruptions_around_image_index_and_report_publication(self):
         self.plan()
+
         points = (
             'before_initial_report',
             'after_initial_report',
@@ -2493,9 +2510,9 @@ class DatasetTests(unittest.TestCase):
         )
         cases = [(point, 'Per camera') for point in points]
         cases.append(('before_initial_report', 'Single folder'))
-        for point, layout in cases:
+        for (point, layout), capture in self.interrupt_cases(cases):
             with self.subTest(point=point, layout=layout):
-                folder = self.interrupt_capture(point, layout)
+                folder = capture.result()
                 frozen = yaml.safe_load((folder / 'experiment.yaml').read_text('utf-8'))
                 self.assertEqual(frozen['capture']['mode'], 'single_exposure')
                 if point == 'before_initial_report':
