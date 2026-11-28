@@ -1,3 +1,4 @@
+import ctypes
 import errno
 import hashlib
 import json
@@ -5,6 +6,7 @@ import math
 import os
 import re
 import stat
+import sys
 import tempfile
 import uuid
 from contextlib import contextmanager
@@ -15,6 +17,7 @@ from pathlib import Path
 if os.name == 'nt':
     import _winapi
     import msvcrt
+    from ctypes import wintypes
 
 from filelock import Timeout
 
@@ -266,26 +269,103 @@ def _output_digest(path, directory):
         return hashlib.file_digest(source, 'sha256').hexdigest()
 
 
-def _replace_owned(staged, destination, directory, previous):
-    # Rename the actual occupant into a private slot before checking it.
-    # Only an exclusive publication may fill the vacated name.
+def _replace_windows(staged, destination, parked, previous):
+    transactions = ctypes.WinDLL('KtmW32', use_last_error=True)
+    create = transactions.CreateTransaction
+    create.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPWSTR,
+    ]
+    create.restype = wintypes.HANDLE
+    commit = transactions.CommitTransaction
+    commit.argtypes = [wintypes.HANDLE]
+
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    move = kernel.MoveFileTransactedW
+    move.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.LPCWSTR,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+
+    transaction = create(None, None, 0, 0, 0, 0, None)
+    if transaction == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+
+    try:
+        if not move(str(destination), str(parked), None, None, 0, transaction):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+        # Other readers still see the predecessor. The transaction owns
+        # the directory entry, so it cannot change after this check.
+        _check_output_version(destination, None, previous, destination.name)
+        if not move(str(staged), str(destination), None, None, 0, transaction):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if not commit(transaction):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        # Closing an uncommitted transaction rolls back both moves.
+        _winapi.CloseHandle(transaction)
+
+
+def _exchange_outputs(destination, parked, directory):
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform == 'darwin':
+        exchange = getattr(libc, 'renameatx_np', None)
+    else:
+        exchange = getattr(libc, 'renameat2', None)
+    if exchange is None:
+        raise OSError(errno.ENOTSUP, 'Atomic metadata exchange is unavailable.')
+
+    # RENAME_SWAP on Darwin and RENAME_EXCHANGE on Linux both use bit 1.
+    if exchange(directory, os.fsencode(destination), directory, os.fsencode(parked), 2):
+        number = ctypes.get_errno()
+        raise OSError(number, os.strerror(number))
+
+
+def _archive_output(parked, destination, directory):
+    name = f'.retained-{destination.name}-{uuid.uuid4().hex}'
+    archive = destination.with_name(name)
+    _move_exclusively(parked, archive, directory)
+
+
+def _replace_owned(staged, destination, directory, previous, retain_previous):
     _check_output_version(destination, directory, previous, destination.name)
     next_digest = _output_digest(staged, directory)
 
     slot = destination.with_name(f'.previous-{destination.name}')
     os.mkdir(slot, mode=0o700, dir_fd=directory)
-    parked = slot / next_digest
     try:
-        os.replace(destination, parked, src_dir_fd=directory, dst_dir_fd=directory)
-        try:
-            _check_output_version(parked, directory, previous, destination.name)
-            _move_exclusively(staged, destination, directory)
-        except BaseException:
-            # If another file arrived, preserve both it and the parked file.
-            _move_exclusively(parked, destination, directory)
-            raise
+        if os.name == 'nt':
+            parked = slot / next_digest
+            _replace_windows(staged, destination, parked, previous)
+        else:
+            parked = slot / f'{previous[0]}-{next_digest}'
+            # Keep the staging name for an interrupted dispute checkpoint.
+            os.link(staged, parked, src_dir_fd=directory, dst_dir_fd=directory)
+            _exchange_outputs(destination, parked, directory)
 
-        os.unlink(parked, dir_fd=directory)
+            try:
+                _check_output_version(parked, directory, previous, destination.name)
+            except BaseException:
+                _exchange_outputs(destination, parked, directory)
+                _archive_output(parked, destination, directory)
+                raise
+
+            os.unlink(staged, dir_fd=directory)
+
+        if retain_previous:
+            _archive_output(parked, destination, directory)
+        else:
+            os.unlink(parked, dir_fd=directory)
     finally:
         try:
             os.rmdir(slot, dir_fd=directory)
@@ -298,9 +378,9 @@ def recover_output(path, directory_identity):
     """
     Resolve an interrupted guarded replacement while holding the run lock.
 
-    Restore a parked predecessor if the public name is vacant. Its name
-    identifies the intended replacement by digest. A competing file
-    leaves both versions in place for the operator.
+    The exchange journal identifies the old and new bytes. Preserve its
+    surviving version for inspection. Older journals can also require
+    restoration of a predecessor to a vacant public name.
     """
     with _output_directory(path.parent, directory_identity) as directory:
         target = path if directory is None else Path(path.name)
@@ -311,21 +391,28 @@ def recover_output(path, directory_identity):
         journal = contained_path(path.parent, slot.name)
         entries = list(journal.iterdir())
         if entries:
-            if len(entries) != 1 or not re.fullmatch('[0-9a-f]{64}', entries[0].name):
+            pattern = r'(?:([0-9a-f]{64})-)?([0-9a-f]{64})'
+            match = re.fullmatch(pattern, entries[0].name)
+            if len(entries) != 1 or match is None:
                 raise OSError(f'Unrecognized replacement journal for {path.name}.')
 
+            before, after = match.groups()
             parked = slot / entries[0].name
-            try:
-                _move_exclusively(parked, target, directory)
-            except FileExistsError:
-                # A process can stop between linking and unlinking during
-                # POSIX restoration, leaving two copies of the predecessor.
-                digest = _output_digest(target, directory)
-                if digest != parked.name and digest != _output_digest(parked, directory):
+            if before is not None:
+                public = _output_digest(target, directory)
+                private = _output_digest(parked, directory)
+                if (public, private) not in ((before, after), (after, before)):
                     raise OSError(f'Another file occupies the interrupted {path.name}.')
 
-                archive = target.with_name(f'.retained-{target.name}-{uuid.uuid4().hex}')
-                _move_exclusively(parked, archive, directory)
+                _archive_output(parked, target, directory)
+            else:
+                try:
+                    _move_exclusively(parked, target, directory)
+                except FileExistsError:
+                    public = _output_digest(target, directory)
+                    if public != after and public != _output_digest(parked, directory):
+                        raise OSError(f'Another file occupies the interrupted {path.name}.')
+                    _archive_output(parked, target, directory)
 
         os.rmdir(slot, dir_fd=directory)
 
@@ -340,6 +427,7 @@ def atomic_output(
     directory_identity=None,
     retain_on_error=False,
     previous=None,
+    retain_previous=False,
 ):
     """
     Yield a binary file and publish its flushed contents on normal exit.
@@ -351,8 +439,9 @@ def atomic_output(
     identity binds staging, publication and cleanup to that parent.
     Set retain_on_error to keep a completed replacement for recovery too.
     For a replacement, previous can supply the expected digest and file
-    identity. A guarded replacement parks the occupant, verifies it and
-    fills the name exclusively. recover_output reconciles it after a crash.
+    identity. A guarded replacement keeps the public name visible and
+    verifies its predecessor. retain_previous archives the original bytes.
+    recover_output reconciles an interrupted exchange.
     POSIX filesystems must support hard links for exclusive publication.
     """
     if directory_identity is not None and staging_dir not in (None, path.parent):
@@ -390,7 +479,7 @@ def atomic_output(
 
             if replace:
                 if previous is not None:
-                    _replace_owned(staged, destination, directory, previous)
+                    _replace_owned(staged, destination, directory, previous, retain_previous)
                 elif directory is None:
                     if directory_identity is not None:
                         contained_path(path.parent, path.name)

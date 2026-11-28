@@ -162,12 +162,13 @@ or a displaced snapshot or TIFF disqualifies success. The writer tracks
 the file identity of its index throughout reconstruction. It also tracks
 the identity and digest of the last report, including dispute checkpoints.
 
-While holding the run lock, the publisher parks the current metadata file
-in a private directory, checks that file's ownership, and installs the
-completed replacement exclusively. A direct reader can briefly find the
-metadata name vacant. A competing file keeps its name. If the publisher
-cannot restore the predecessor, it remains in `.previous-run.yaml/` or
-`.previous-frames.csv/`.
+While the writer holds the run lock, a direct reader can open the old or
+new complete report throughout publication. On Windows, the capture volume
+must support filesystem transactions. The writer checks the predecessor
+while its rename is pending and commits both renames together. On Linux
+and macOS the filesystem must support atomic rename exchange. The writer
+checks the exchanged predecessor and restores it if the name changed hands.
+A filesystem that rejects the operation raises a storage error.
 
 Success requires start evidence, terminal `IDLE`,
 exact counts from every camera, verified A/B roles where applicable, and
@@ -176,9 +177,10 @@ no reported overtrigger or failure. Inspect `causes` in unsuccessful runs.
 ## Restart and recovery
 
 Call `recover_run(run_directory)` on a host-selected run directory after a
-writer process stops. A per-run lock excludes a live writer. Before returning
-an existing `success` report, recovery checks the snapshot and decodes each
-indexed TIFF to confirm its receipt. A missing or displaced file raises
+writer process stops. A per-run lock excludes a live writer. Recovery checks
+terminal reports against the available run identity evidence. Before returning
+an existing `success` report, it checks the snapshot and reads the receipt
+and pixels through the same open TIFF. A missing or displaced file raises
 `DatasetWriteError` so the caller can restore the dataset and retry. For an
 `in_progress` run, recovery performs the following steps.
 
@@ -192,9 +194,14 @@ indexed TIFF to confirm its receipt. A missing or displaced file raises
    restores omitted or torn rows, including their timestamps. When multiple
    published files claim one camera acquisition order, recovery lists every
    conflicting path in `index_issues` and omits all of them from the index.
-   The recovered rows are sorted by camera and acquisition order.
+   The recovered rows are sorted by camera and acquisition order. When
+   reconstruction changes an existing index, recovery keeps its previous
+   bytes in `.retained-frames.csv-…`. This preserves torn rows and any
+   competing index that occupied the name before recovery started.
 3. Record each unreadable TIFF or staged sibling in `index_issues` and
-   continue indexing readable images. List orphaned
+   continue indexing readable images. A receipt whose pairing evidence
+   exceeds the CSV field limit stays in its original TIFF and is listed
+   in `index_issues`. List orphaned
    `.frame-*` and `.write-*` siblings in `temporary_files`. They remain
    available for inspection and contribute zero saved frames. For each complete
    staged TIFF, `staged_frames` maps its temporary path to its decoded frame
@@ -213,12 +220,11 @@ A complete staged dispute checkpoint carries its SHA-256 digest in its
 filename. Recovery merges its claims and received counts even when the
 process stopped before replacing `run.yaml`.
 
-After an interrupted metadata replacement, recovery restores the parked
-file if its public name is vacant. The parked filename holds the digest
-of the intended replacement. If the public file matches either version,
-recovery keeps the parked copy under `.retained-…` for inspection. If a
-third version occupies the public name, recovery stops with both files
-available.
+After an interrupted metadata replacement, recovery uses the digests in
+the replacement journal to identify the surviving files. It keeps the
+journaled copy under `.retained-…` for inspection. For an older journal
+with a vacant public name, it restores the parked predecessor. Conflicting
+versions require inspection and their bytes remain available.
 
 Calling `recover_run` again on a previously scanned run reconciles the
 current TIFFs. A temporarily absent frame rejoins the index when restored,

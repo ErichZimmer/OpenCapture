@@ -119,29 +119,43 @@ def _write_yaml(path, document, directory_identity, *, replace=True, previous=No
     return digest, identity
 
 
-def _check_snapshot(folder, report):
+def _check_snapshot(folder, report, *, allow_damaged=False):
     """
     Verify the frozen bytes and check the report's run identity.
 
     Return False for a renamed legacy snapshot that requires TIFF receipt
-    evidence. A digest or run marker mismatch raises OSError.
+    evidence. An unsuccessful run can have a damaged or missing snapshot.
+    With allow_damaged, its marker or original directory can establish
+    identity. A conflicting marker always raises OSError.
     """
     path = contained_path(folder, 'experiment.yaml')
-    with path.open('rb') as snapshot:
+    try:
+        snapshot = path.open('rb')
+    except FileNotFoundError:
+        if allow_damaged and folder.name == report['run_id']:
+            return True
+        raise
+
+    with snapshot:
+        identity = os.fstat(snapshot.fileno())
         marker = snapshot.readline(128)
         snapshot.seek(0)
         digest = hashlib.file_digest(snapshot, 'sha256').hexdigest()
 
-    expected = report.get('experiment_sha256')
-    if expected is not None and digest != expected:
-        raise OSError('The frozen experiment snapshot changed.')
+    if not os.path.samestat(identity, path.lstat()):
+        raise OSError('The frozen experiment snapshot changed during verification.')
 
+    bound = folder.name == report['run_id']
     if marker.startswith(_RUN_COMMENT.encode('ascii')):
         if marker != f"{_RUN_COMMENT}{report['run_id']}\n".encode('utf-8'):
             raise OSError('The run report belongs to another experiment snapshot.')
-        return True
+        bound = True
 
-    return folder.name == report['run_id']
+    expected = report.get('experiment_sha256')
+    if expected is not None and digest != expected and not (allow_damaged and bound):
+        raise OSError('The frozen experiment snapshot changed.')
+
+    return bound
 
 
 def _run_lock(folder):
@@ -152,6 +166,22 @@ def _run_lock(folder):
         thread_local=False,
         preserve_lock_file=True,
     )
+
+
+def _check_frame_version(path, original):
+    current = path.lstat()
+    if (
+        not os.path.samestat(original, current)
+        or original.st_size != current.st_size
+        or original.st_mtime_ns != current.st_mtime_ns
+    ):
+        raise OSError(f'The TIFF changed during verification: {path.name}.')
+
+
+def _check_frame_paths(folder, versions):
+    for relative, version in versions.items():
+        path = contained_path(folder, relative)
+        _check_frame_version(path, version)
 
 
 def _image_path(layout, camera, name):
@@ -259,6 +289,9 @@ def _check_observations(row):
     if evidence is not None:
         if not isinstance(evidence, str):
             raise ValueError('Pairing evidence must be text.')
+        limit = min(_MAX_EVIDENCE_CHARS, csv.field_size_limit())
+        if len(evidence) > limit:
+            raise ValueError('Pairing evidence exceeds the CSV field size limit.')
         evidence.encode('utf-8')
 
     for key in ('host_timestamp_ns', 'device_frame_id', 'device_timestamp_ticks'):
@@ -475,9 +508,6 @@ class DatasetWriter:
                         host_timestamp_ns=host_timestamp_ns,
                     )
                     _check_observations(row)
-                    limit = min(_MAX_EVIDENCE_CHARS, csv.field_size_limit())
-                    if pairing_evidence and len(pairing_evidence) > limit:
-                        raise ValueError('Pairing evidence exceeds the CSV field size limit.')
                     _check_pixels(image, counts['pixel_format'])
 
                     if self._queue.qsize() >= self._capacity:
@@ -667,11 +697,6 @@ class DatasetWriter:
                 raise OSError('The image directory changed before finalization.')
 
     def _verify_outputs(self, report):
-        try:
-            _check_snapshot(self.folder, report)
-        except (OSError, ValueError) as error:
-            self._errors.setdefault('snapshot', error)
-
         if self._index_failed:
             # Reconstruction will decode every available frame.
             return
@@ -680,16 +705,21 @@ class DatasetWriter:
             receipts = hashlib.sha256(_csv_line(FRAME_FIELDS))
             for relative, identity in self._published.items():
                 path = contained_path(self.folder, relative)
-                if not os.path.samestat(identity, path.lstat()):
+                original = path.lstat()
+                if not os.path.samestat(identity, original):
                     raise OSError(f'The published TIFF changed: {relative}.')
 
                 row, _ = _read_frame(path, self.folder, report, staged=False)
                 receipts.update(_csv_line(row[key] for key in FRAME_FIELDS))
+                self._published[relative] = original
 
             with (self.folder / 'frames.csv').open('rb') as index:
                 digest = hashlib.file_digest(index, 'sha256').digest()
             if digest != self._index_digest.digest() or digest != receipts.digest():
                 raise OSError('The frame index differs from the published TIFF receipts.')
+
+            # Earlier frames can move while later images are being decoded.
+            _check_frame_paths(self.folder, self._published)
         except _FRAME_READ_ERRORS as error:
             self._errors.setdefault('index', error)
             self._index_failed = True
@@ -777,6 +807,11 @@ class DatasetWriter:
                     index_identity=self._index_identity,
                 )
 
+            try:
+                _check_snapshot(self.folder, report)
+            except (OSError, ValueError) as error:
+                self._errors.setdefault('snapshot', error)
+
             causes = report['causes']
             causes.extend(str(error) for error in self._errors.values())
             if report['disputed_claims'] and not causes:
@@ -816,11 +851,7 @@ class DatasetWriter:
             self._ownership.release()
 
 
-def _read_frame(path, folder, report, *, staged):
-    if not stat.S_ISREG(path.stat().st_mode):
-        raise ValueError('Expected a regular TIFF file.')
-
-    tags = iio.immeta(path, plugin='pillow')
+def _frame_receipt(tags, path, folder, report, *, staged):
     if tags.get('Compression') != 1 or tags.get('PhotometricInterpretation') != 1:
         raise ValueError('Expected an uncompressed grayscale TIFF.')
     limit = Image.MAX_IMAGE_PIXELS
@@ -872,9 +903,28 @@ def _read_frame(path, folder, report, *, staged):
     if tags.get('BitsPerSample') != expected_bits:
         raise ValueError('The TIFF bit depth differs from the plan.')
 
-    pixels = iio.imread(path, plugin='pillow')
-    _check_pixels(pixels, pixel_format)
+    return row, occupied
 
+
+def _read_frame(path, folder, report, *, staged):
+    identity = path.lstat()
+    if not stat.S_ISREG(identity.st_mode):
+        raise ValueError('Expected a regular TIFF file.')
+
+    with path.open('rb') as source:
+        if not os.path.samestat(identity, os.fstat(source.fileno())):
+            raise OSError(f'The TIFF changed before verification: {path.name}.')
+
+        # Pillow closes its metadata stream. Both reads share the open TIFF.
+        with open(source.fileno(), 'rb', closefd=False) as metadata:
+            tags = iio.immeta(metadata, plugin='pillow')
+        row, occupied = _frame_receipt(tags, path, folder, report, staged=staged)
+
+        source.seek(0)
+        pixels = iio.imread(source, plugin='pillow')
+        _check_pixels(pixels, row['pixel_format'])
+
+    _check_frame_version(path, identity)
     return row, occupied
 
 
@@ -1041,7 +1091,6 @@ def _rebuild_index(folder, report, directory_identity, *, index_identity=None):
             raise
         previous = None
 
-    rescanning = 'staged_frames' in report
     by_order, issues = _scan_run_images(folder, report, bound_to_run=bound_to_run)
     if not bound_to_run and not (by_order or report['staged_frames']):
         message = 'No TIFF receipt identifies the report in this renamed legacy run.'
@@ -1067,20 +1116,22 @@ def _rebuild_index(folder, report, directory_identity, *, index_identity=None):
         camera['unpaired'] += int(pairing == 'unpaired')
 
     report['index_issues'] = sorted(issues)
-    if rescanning:
-        try:
-            with index_path.open('rb') as index:
-                matches = all(index.read(len(line)) == line for line in lines)
-                if matches and not index.read(1):
-                    return os.fstat(index.fileno())
-        except FileNotFoundError:
-            pass
+    if previous is not None:
+        with index_path.open('rb') as index:
+            identity = os.fstat(index.fileno())
+            if not os.path.samestat(previous[1], identity):
+                raise OSError('The active frames.csv changed before reconstruction.')
+
+            matches = all(index.read(len(line)) == line for line in lines)
+            if matches and not index.read(1):
+                return identity
 
     with atomic_output(
         index_path,
         directory_identity=directory_identity,
         replace=previous is not None,
         previous=previous,
+        retain_previous=index_identity is None,
     ) as index:
         index.writelines(lines)
         identity = os.fstat(index.fileno())
@@ -1201,8 +1252,10 @@ def _unfinished_allocation(folder, directory_identity):
 def _check_success_index(folder, report):
     # A final report travels with the dataset, so verify portable identities here.
     orders = {alias: set() for alias in report['cameras']}
+    images = {}
     path = contained_path(folder, 'frames.csv')
     with path.open(encoding='utf-8', newline='') as index:
+        index_identity = os.fstat(index.fileno())
         records = csv.DictReader(index)
         if records.fieldnames != list(FRAME_FIELDS):
             raise ValueError('The frame index header changed.')
@@ -1217,10 +1270,15 @@ def _check_success_index(folder, report):
                 raise ValueError('The frame index contains an inconsistent receipt.')
 
             image = contained_path(folder, expected['path'])
+            images[expected['path']] = image.lstat()
             row, _ = _read_frame(image, folder, report, staged=False)
             if _csv_line(row[key] for key in FRAME_FIELDS) != _csv_line(record.values()):
                 raise ValueError(f'The index differs from the TIFF metadata for {image.name}.')
             orders[alias].add(order)
+
+    if not os.path.samestat(index_identity, path.lstat()):
+        raise OSError('The frame index changed during verification.')
+    _check_frame_paths(folder, images)
 
     for alias, receipts in orders.items():
         if len(receipts) != report['cameras'][alias]['saved']:
@@ -1255,8 +1313,8 @@ def recover_run(folder):
                 raise ValueError('Unsupported dataset report schema.')
             if report['outcome'] == 'success':
                 try:
-                    _check_snapshot(folder, report)
                     _check_success_index(folder, report)
+                    _check_snapshot(folder, report)
                 except (*_FRAME_READ_ERRORS, csv.Error) as error:
                     message = f'Cannot confirm the completed dataset: {error}'
                     raise DatasetWriteError(message) from error
@@ -1268,6 +1326,12 @@ def recover_run(folder):
                     _rebuild_index(folder, report, directory_identity)
                     if report != prior_report:
                         _write_yaml(path, report, directory_identity, previous=previous)
+                elif not _check_snapshot(folder, report, allow_damaged=True):
+                    # A renamed legacy run needs an independent receipt.
+                    evidence = deepcopy(report)
+                    rows, _ = _scan_run_images(folder, evidence, bound_to_run=False)
+                    if not (rows or evidence['staged_frames']):
+                        raise DatasetWriteError('No TIFF receipt identifies this legacy report.')
                 return report
             if report['outcome'] != 'in_progress':
                 raise ValueError('Unknown dataset outcome.')
