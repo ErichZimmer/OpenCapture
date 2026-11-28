@@ -26,7 +26,7 @@ class DatasetTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.destination = self.root / 'runs'
-        self.destination.mkdir()
+        self.destination.mkdir(mode=0o700)
         self.roots = {'projects': self.root}
 
         self.document = experiment_document()
