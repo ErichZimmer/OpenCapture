@@ -2,6 +2,8 @@ import copy
 import csv
 import os
 import stat
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import closing
@@ -14,10 +16,62 @@ import yaml
 from PIL import Image
 
 from opencapture import dataset as storage
-from opencapture.dataset import RunDataset, read_frame
+from opencapture.dataset import RunDataset, read_frame, recover_run
 from opencapture.experiment import load_experiment
 from opencapture.validation import ProjectError
 from tests.test_experiment import experiment_document
+
+
+def _interrupt_capture(root, layout, boundary):
+    root = Path(root)
+    roots = {'projects': root}
+    plan = load_experiment(root / 'experiment.yaml', roots)
+
+    if boundary == 'setup':
+        create = storage._Directory.create_directory
+
+        def stop_during_setup(directory, name, private=False):
+            if name == 'images':
+                os._exit(41)
+            return create(directory, name, private)
+
+        with patch.object(storage._Directory, 'create_directory', stop_during_setup):
+            RunDataset(plan, roots, layout)
+        return
+
+    dataset = RunDataset(plan, roots, layout)
+    dataset.save_frame(
+        np.array([[0, 255]], dtype=np.uint8),
+        camera_slot='cam2',
+        acquisition_order=5,
+        sample=3,
+        exposure_role='A',
+    )
+
+    def stop_during_append(directory, row):
+        if boundary == 'torn':
+            with directory.open_output('frames.csv', 'a', encoding='utf-8') as index:
+                index.write(row[0] + ',cam')
+        os._exit(41)
+
+    def stop_during_encode(stream, *args, **kwargs):
+        stream.write(b'partial TIFF')
+        stream.flush()
+        os._exit(41)
+
+    if boundary == 'staging':
+        interruption = patch.object(storage.iio, 'imwrite', stop_during_encode)
+    else:
+        interruption = patch.object(storage, '_write_index_row', stop_during_append)
+
+    with interruption:
+        dataset.save_frame(
+            np.array([[4095, 127]], dtype=np.uint16),
+            camera_slot='cam7',
+            acquisition_order=9,
+            sample=3,
+            exposure_role=None,
+        )
 
 
 class DatasetTests(unittest.TestCase):
@@ -44,6 +98,189 @@ class DatasetTests(unittest.TestCase):
         path = dataset.folder / 'frames.csv'
         with path.open(encoding='utf-8', newline='') as source:
             return list(csv.DictReader(source))
+
+    def test_finished_report_and_frozen_plan(self):
+        self.document['capture']['samples'] = 1
+        plan = self.plan()
+        dataset = RunDataset(plan, self.roots)
+        with closing(dataset):
+            snapshot = yaml.safe_load((dataset.folder / 'experiment.yaml').read_bytes())
+            expected = plan.as_dict()
+            expected['destination'].pop('path')
+            expected['destination']['image_layout'] = 'Per camera'
+            self.assertEqual(snapshot, expected)
+
+            report_path = dataset.folder / 'run.yaml'
+            initial = yaml.safe_load(report_path.read_bytes())
+            self.assertEqual(initial['outcome'], 'in_progress')
+            for slot in ('cam7', 'cam2'):
+                self.assertEqual(initial['cameras'][slot]['saved'], 0)
+                for order, role in enumerate(('A', 'B'), start=1):
+                    dataset.save_frame(
+                        np.array([[order]], dtype=np.uint8),
+                        camera_slot=slot,
+                        acquisition_order=order,
+                        sample=1,
+                        exposure_role=role,
+                    )
+
+            started_at = initial['created_at']
+            report = dataset.finish(
+                'success',
+                started_at=started_at,
+                first_device_state='RUNNING',
+                last_device_state='IDLE',
+            )
+
+        self.assertEqual(report['outcome'], 'success')
+        self.assertEqual(report['started_at'], started_at)
+        self.assertGreaterEqual(report['finished_at'], started_at)
+        self.assertEqual(report['first_device_state'], 'RUNNING')
+        self.assertEqual(report['last_device_state'], 'IDLE')
+        self.assertEqual(yaml.safe_load(report_path.read_bytes()), report)
+        for camera in report['cameras'].values():
+            self.assertEqual((camera['expected'], camera['saved']), (2, 2))
+
+        index = (dataset.folder / 'frames.csv').read_bytes()
+        self.assertEqual(recover_run(dataset.folder), report)
+        self.assertEqual((dataset.folder / 'frames.csv').read_bytes(), index)
+        for row in self.rows(dataset):
+            order = int(row['acquisition_order'])
+            self.assertEqual(row['exposure_role'], ('A', 'B')[order - 1])
+            self.assertEqual(row['sample'], '1')
+            pixels = read_frame(dataset.folder / row['path'])
+            np.testing.assert_array_equal(pixels, [[order]])
+
+    def interrupted_run(self, layout, boundary):
+        previous = set(self.destination.iterdir())
+        command = [
+            sys.executable,
+            '-B',
+            '-c',
+            'import sys\n'
+            'from tests.test_dataset import _interrupt_capture\n'
+            '_interrupt_capture(*sys.argv[1:])',
+            str(self.root),
+            layout,
+            boundary,
+        ]
+        result = subprocess.run(command, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 41, result.stderr)
+
+        (folder,) = set(self.destination.iterdir()) - previous
+        return folder
+
+    def test_process_exit_during_setup_encoding_and_indexing(self):
+        self.document['cameras'][0]['pixel_format'] = 'Mono12'
+        self.plan()
+        cases = (
+            ('setup', 'Per camera', 0),
+            ('staging', 'Single folder', 1),
+            ('published', 'Per camera', 2),
+            ('torn', 'Single folder', 2),
+        )
+        for boundary, layout, count in cases:
+            with self.subTest(boundary=boundary, layout=layout):
+                folder = self.interrupted_run(layout, boundary)
+                index = folder / 'frames.csv'
+                if boundary == 'setup':
+                    self.assertFalse(index.exists())
+                    self.assertFalse((folder / 'images').exists())
+                elif boundary == 'torn':
+                    self.assertTrue(index.read_bytes().endswith(b',cam'))
+
+                images = {p: p.read_bytes() for p in folder.rglob('*.tif')}
+                self.assertEqual(len(images), count)
+                report = recover_run(folder)
+                self.assertEqual(report['outcome'], 'interrupted')
+                self.assertEqual(report['image_layout'], layout)
+                self.assertEqual(report['cameras']['cam2']['saved'], int(count >= 1))
+                self.assertEqual(report['cameras']['cam7']['saved'], int(count == 2))
+                self.assertEqual(report['cameras']['cam7']['expected'], 6)
+                temporary = report['temporary_files']
+                self.assertEqual(len(temporary), int(boundary == 'staging'))
+                for staged in temporary:
+                    self.assertEqual((folder / staged).read_bytes(), b'partial TIFF')
+
+                join = '/' if layout == 'Per camera' else '_'
+                first = f'images/cam2{join}pair_000003_a.tif'
+                last = f'images/cam7{join}unpaired_000009.tif'
+                expected = [
+                    [first, 'cam2', '5', '3', 'A'],
+                    [last, 'cam7', '9', '3', ''],
+                ][:count]
+                with index.open(encoding='utf-8', newline='') as stream:
+                    header, *rows = csv.reader(stream)
+                self.assertEqual(tuple(header), storage._INDEX_FIELDS)
+                self.assertEqual(rows, expected)
+                for row, pixels in zip(rows, ([[0, 255]], [[4095, 127]])):
+                    np.testing.assert_array_equal(read_frame(folder / row[0]), pixels)
+
+                rebuilt = index.read_bytes()
+                self.assertEqual(recover_run(folder), report)
+                self.assertEqual(index.read_bytes(), rebuilt)
+                for path, original in images.items():
+                    self.assertEqual(path.read_bytes(), original)
+
+    def test_finish_reconciles_a_reported_index_failure(self):
+        dataset = RunDataset(self.plan(), self.roots)
+        error = OSError('injected append failure')
+        with closing(dataset):
+            with (
+                patch.object(storage, '_write_index_row', side_effect=error),
+                self.assertRaisesRegex(OSError, 'injected append failure'),
+            ):
+                dataset.save_frame(
+                    np.array([[65]], dtype=np.uint8),
+                    camera_slot='cam7',
+                    acquisition_order=7,
+                    sample=None,
+                    exposure_role=None,
+                )
+
+            self.assertEqual(self.rows(dataset), [])
+            report = dataset.finish('failed', cause=str(error), stop_source='controller')
+
+        self.assertEqual(report['cameras']['cam7']['saved'], 1)
+        self.assertEqual(report['cause'], str(error))
+        self.assertEqual(report['stop_source'], 'controller')
+        self.assertEqual(recover_run(dataset.folder), report)
+        (row,) = self.rows(dataset)
+        self.assertEqual((row['sample'], row['exposure_role']), ('', ''))
+        np.testing.assert_array_equal(read_frame(dataset.folder / row['path']), [[65]])
+
+    def test_failed_report_write_keeps_a_full_run_recoverable(self):
+        self.document['capture'].update(mode='single_exposure', samples=1)
+        dataset = RunDataset(self.plan(), self.roots)
+        report_path = dataset.folder / 'run.yaml'
+        initial = report_path.read_bytes()
+
+        def fail_report(report, stream, **options):
+            stream.write(b'outcome: suc')
+            raise OSError('injected report failure')
+
+        with closing(dataset):
+            for slot in ('cam2', 'cam7'):
+                dataset.save_frame(
+                    np.array([[255]], dtype=np.uint8),
+                    camera_slot=slot,
+                    acquisition_order=1,
+                    sample=1,
+                    exposure_role='single_exposure',
+                )
+
+            with (
+                patch.object(storage.yaml, 'safe_dump', fail_report),
+                self.assertRaisesRegex(OSError, 'injected report failure'),
+            ):
+                dataset.finish('success')
+        self.assertEqual(report_path.read_bytes(), initial)
+
+        report = recover_run(dataset.folder)
+        self.assertEqual(report['outcome'], 'interrupted')
+        for camera in report['cameras'].values():
+            self.assertEqual((camera['expected'], camera['saved']), (1, 1))
+        self.assertEqual(recover_run(dataset.folder), report)
 
     def test_uncompressed_unsigned_grayscale_round_trip(self):
         formats = (
