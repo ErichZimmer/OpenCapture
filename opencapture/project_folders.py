@@ -5,6 +5,7 @@ import re
 import stat
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path, PureWindowsPath
 
 from filelock import FileLock
@@ -91,6 +92,48 @@ def _contains_directory(state_root, identities):
     return False
 
 
+def _matches_backing_prefix(backing, protected, directory, source, target):
+    expected_parts = protected.parts
+    prefix = backing.parts[: len(expected_parts)]
+    if prefix == expected_parts:
+        return True
+    if len(prefix) < len(expected_parts):
+        return False
+
+    # A bind mount of the prefix or one of its parents exposes the
+    # prefix's identity even when its original path is inaccessible.
+    _, source_root, source_point = source
+    source_depth = len(source_root.parts)
+    if source_depth <= len(prefix):
+        visible_prefix = source_point.joinpath(*prefix[source_depth:])
+        try:
+            return visible_prefix.samefile(directory)
+        except PermissionError:
+            # An ancestor can allow traversal while denying attribute access.
+            pass
+
+    # The mount hides its root's parents. Compare the kernel's spellings
+    # there, allowing equivalent Unicode and case on insensitive volumes.
+    _, root, point = target
+    hidden = len(root.parts)
+    for actual, expected in zip(prefix[:hidden], root.parts):
+        actual = unicodedata.normalize('NFD', actual).casefold()
+        expected = unicodedata.normalize('NFD', expected).casefold()
+        if actual != expected:
+            return False
+
+    # Inside the mount, the filesystem can settle alternate spellings.
+    # Compare at the first differing entry before looking below it.
+    parent = point
+    for actual, expected in zip(prefix[hidden:], expected_parts[hidden:]):
+        child = parent / expected
+        if actual != expected and not (parent / actual).samefile(child):
+            return False
+        parent = child
+
+    return True
+
+
 def _mounted_state_alias(folder, state_root, identities):
     if sys.platform == 'win32':
         paths = (windows_extended_path(path) for path in (folder, state_root))
@@ -135,13 +178,18 @@ def _mounted_state_alias(folder, state_root, identities):
         else:
             continue
 
-        depth = len(protected.parts)
-        if len(backing.parts) < depth:
-            continue
-
-        # Bind aliases on a case-insensitive volume may differ in spelling.
-        counterpart = directory.joinpath(*backing.parts[depth:])
         try:
+            if not _matches_backing_prefix(
+                backing,
+                protected,
+                directory,
+                mounts[selected_id],
+                mounts[mount_id],
+            ):
+                continue
+
+            suffix = backing.parts[len(protected.parts) :]
+            counterpart = directory.joinpath(*suffix)
             if counterpart.samefile(folder):
                 return True
         except (FileNotFoundError, NotADirectoryError):

@@ -1240,6 +1240,8 @@ class ExperimentTests(unittest.TestCase):
         def mounted_stat(path, *, follow_symlinks=True):
             if path.is_relative_to(alias):
                 path = profiles / path.relative_to(alias)
+            if path.parent == self.root and path.name == '.OpenCapture':
+                path = state
             return stat(path, follow_symlinks=follow_symlinks)
 
         def mount_field(path):
@@ -1248,7 +1250,7 @@ class ExperimentTests(unittest.TestCase):
         def kernel_mount(path):
             return path, b'11' if path.is_relative_to(alias) else b'10'
 
-        backing = mount_field(Path('/') / profiles.relative_to(self.root))
+        backing = mount_field(Path('/.OpenCapture') / profiles.relative_to(state))
         rows = (
             f'10 1 8:1 / {mount_field(self.root)} rw - ext4 /dev/sda rw',
             f'11 10 8:1 {backing} {mount_field(alias)} rw - ext4 /dev/sda rw',
@@ -1277,47 +1279,65 @@ class ExperimentTests(unittest.TestCase):
                 selected = capture_destination(self.roots, 'projects', 'runs')
                 self.assertEqual(selected, sibling)
 
-    def test_unrelated_volume_does_not_probe_protected_mount_paths(self):
+    def test_unrelated_mounts_do_not_probe_protected_paths(self):
         state = self.root / '.opencapture'
         state.mkdir()
         collection = self.root / 'collection'
         volume = collection / 'instrument'
         (volume / 'runs').mkdir(parents=True)
+        sibling = self.root / 'instrument-data'
+        (sibling / 'runs').mkdir(parents=True)
+        instrument = sibling / 'instrument'
+        (instrument / 'runs').mkdir(parents=True)
         stat = Path.stat
         restricted = (state / 'instrument', state / 'runs')
 
         def stat_path(path, *, follow_symlinks=True):
             if any(path.is_relative_to(child) for child in restricted):
                 raise PermissionError('Managed child denies attribute access')
+            if path.is_relative_to(volume):
+                path = source / path.relative_to(volume)
+            if path.parent == self.root and path.name == '.OpenCapture':
+                path = sibling
             return stat(path, follow_symlinks=follow_symlinks)
 
         def kernel_mount(path):
             return path, b'4' if path.is_relative_to(volume) else b'1'
 
         # The selected volume covers another mount at the same point.
-        # Both filesystems use the same backing path spelling.
         rows = [
             ('8:1', '/', self.root),
             ('8:1', '/.opencapture', collection),
             ('8:1', '/.opencapture', volume),
-            ('8:2', '/.opencapture', volume),
         ]
         lines = []
         for index, (device, root, point) in enumerate(rows, 1):
             name = point.as_posix().replace(' ', r'\040')
             lines.append(f'{index} 0 {device} {root} {name} rw - ext4 disk rw\n')
-        table = mock_open(read_data=os.fsencode(''.join(lines)))
 
+        point = volume.as_posix().replace(' ', r'\040')
         with (
             patch.object(Path, 'home', return_value=self.root),
             patch.object(Path, 'stat', stat_path),
             patch.object(project_folders.sys, 'platform', 'linux'),
             patch.object(project_folders, '_kernel_mount', kernel_mount),
-            patch.object(project_folders, 'open', table, create=True),
         ):
             roots = {'projects': volume}
-            selected = capture_destination(roots, 'projects', 'runs')
-            self.assertEqual(selected, (volume / 'runs').resolve())
+            cases = (
+                ('8:2', '/.opencapture', sibling),
+                ('8:1', '/instrument-data', sibling),
+                ('8:1', '/.OpenCapture', sibling),
+                ('8:1', '/instrument-data/instrument', instrument),
+            )
+            for device, backing, source in cases:
+                mount = f'4 0 {device} {backing} {point} rw - ext4 disk rw\n'
+                table = mock_open(read_data=os.fsencode(''.join(lines) + mount))
+                with (
+                    self.subTest(device=device, backing=backing),
+                    patch.object(project_folders, 'open', table, create=True),
+                ):
+                    selected = capture_destination(roots, 'projects', 'runs')
+                    self.assertEqual(selected, (volume / 'runs').resolve())
 
     def test_windows_share_root_can_be_a_managed_descendant(self):
         state = self.root / '.opencapture'

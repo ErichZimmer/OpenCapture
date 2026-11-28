@@ -60,6 +60,13 @@ class _ExperimentLoader(yaml.SafeLoader):
     depth = 0
     nodes = 0
 
+    def compose_document(self):
+        version = self.peek_event().version
+        if version is not None and version != (1, 1):
+            raise ProjectError('Only YAML 1.1 may be explicitly declared.')
+
+        return super().compose_document()
+
     def compose_node(self, parent, index):
         self.nodes += 1
         if self.depth >= 32 or self.nodes > 8192:

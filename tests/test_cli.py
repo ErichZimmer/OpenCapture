@@ -58,6 +58,20 @@ class CommandTests(unittest.TestCase):
                 expected_files = {self.path, self.destination}
                 self.assertEqual(set(self.root.iterdir()), expected_files)
 
+    def test_validate_checks_the_declared_yaml_version(self):
+        document = yaml.safe_dump(experiment_document())
+        document = document.replace('samples: 3', 'samples: 010')
+        self.assert_invalid('%YAML 1.2\n---\n' + document)
+
+        contents = '%YAML 1.1\n---\n' + document
+        self.path.write_text(contents, encoding='utf-8')
+        with redirect_stdout(io.StringIO()) as output:
+            main(self.argv)
+
+        plan = json.loads(output.getvalue())
+        self.assertEqual(plan['capture']['samples'], 8)
+        self.assertEqual(plan['cameras'][0]['expected_frames'], 16)
+
     def test_validate_uses_the_workspace_root_with_redirected_app_data(self):
         state = self.root / 'volume' / 'app-state'
         state.mkdir(parents=True)

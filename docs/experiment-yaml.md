@@ -158,6 +158,10 @@ Camera exposure, minimum A/B spacing, frame rate, light pulse separation and
 sample frequency are checked against applicable supplied limits.
 
 PyYAML's SafeLoader reads one UTF-8 document of up to 256 KiB per file.
+Experiments and referenced profiles may omit the YAML version directive or
+declare `%YAML 1.1`. Write decimal counts without leading zeros. Under the
+loader's YAML 1.1 integer rules, `010` means eight. The separate
+`schema_version: 1` field identifies the OpenCapture experiment schema.
 The schema permits ordinary mappings, lists and scalar values. Field
 names must be unique strings. Tags, anchors, aliases, merge keys, more
 than 32 nesting levels, more than 8,192 nodes, and scalars longer than
