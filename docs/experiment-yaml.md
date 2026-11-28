@@ -222,6 +222,9 @@ to allow the exposure and the camera profile's recovery time.
 records the experiment under its selected destination. Omit `--projects`
 to use the same root selection as `validate`. Set `save_tiffs: true` for
 a recorded run. Each assigned slot has a separate simulated camera stream.
+Free-run simulations use the programmed repetition frequency and A/B spacing
+on the same monotonic clock as the controller. Frames due between status
+polls remain available for each stream to read.
 
 The command prints the run ID, progress in complete samples, the final
 outcome and the dataset directory. Exit status 0 means finalized success.

@@ -89,16 +89,20 @@ In Double Exposure the controller waits for matching A and B frames
 on all cameras before publishing the sample. It keeps polling faster
 cameras for frames and faults while a peer catches up. Each camera can
 buffer up to 32 frames awaiting a match. Exceeding that limit or
-receiving an unexpected index or role stops the sequence. Frames from
-the unresolved sample and later uncertain frames retain their per-camera
-acquisition order with empty sample and role fields. Completed TIFFs
-remain available after a stop or failure.
+receiving an unexpected index or role stops the sequence. If a faster
+camera reports a conflicting or extra frame, earlier matching samples
+can still complete when the slower cameras drain. The unresolved sample
+and later uncertain frames retain their per-camera acquisition order with
+empty sample and role fields. Completed TIFFs remain available after a
+stop or failure.
 
 An operator or observed physical stop records an abort. An overtrigger
 marks the run failed under both policies. The `stop` policy requests a
-device stop and `continue` lets the sequence finish. Both retain
-recoverable frames. A stop during preparation also cancels the remaining
-camera setup and drains the streams already armed.
+device stop and `continue` keeps collecting. An explicit conflicting
+sample index or role still stops the sequence under either policy.
+A stop during preparation cancels the remaining setup. The controller
+also drains a camera whose arm acknowledgement was lost. A new physical
+abort observed during preparation cancels the pending software start.
 
 After observing execution in free-run mode, the controller allows one
 programmed period per sample and warm-up trigger, plus five seconds for
@@ -112,8 +116,16 @@ until it confirms the queue is drained. A failed finish signal is recorded
 and the controller continues reading recoverable frames as unpaired.
 If draining exceeds five seconds, the run fails and the controller allows
 another five seconds for unpaired frames. If the device stop could not be
-confirmed, the controller goes directly to that recovery window. These
-deadlines are checked between adapter polls and synchronous writes.
+confirmed, the controller goes directly to that recovery window.
+
+A single writer publishes TIFFs and index rows in order. Device status
+polls and stop commands continue during each write. Camera reads pause
+when at least 64 writes are outstanding and resume as the queue drains.
+Time spent waiting for writer capacity is excluded from the camera drain
+window while the writer makes progress. Five seconds without a completed
+write records a failure and requests a device stop. The final report
+waits for outstanding filesystem calls so its saved counts reflect their
+results.
 
 Each new run checks for a fresh quiescent device before programming.
 Only observed execution, a confirmed idle finish and exact valid frame
