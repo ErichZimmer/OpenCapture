@@ -7,6 +7,7 @@ the capture controller in acquisition order. Use read_frame for readback.
 
 import csv
 import os
+import stat
 from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
@@ -205,8 +206,7 @@ class _Directory:
                 _private_run_security() if private else None,
             )
         else:
-            mode = 0o700 if private else 0o777
-            os.mkdir(name, mode=mode, dir_fd=self.fileno())
+            os.mkdir(name, mode=0o700, dir_fd=self.fileno())
             descriptor = os.open(
                 name,
                 os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
@@ -214,15 +214,14 @@ class _Directory:
             )
 
             if private:
-                # The name can change between mkdir and open in a shared
-                # destination. Check the descriptor used for later writes.
+                # A mount may assign fixed permissions regardless of mkdir.
                 try:
                     opened = os.fstat(descriptor)
                     owned = opened.st_uid == os.geteuid()
-                    if not owned or opened.st_mode & 0o077:
+                    if not owned or opened.st_mode & 0o022:
                         message = (
-                            'The run directory must be private and owned '
-                            'by the capture account.'
+                            'Only the capture account may own and write '
+                            'the run directory.'
                         )
                         raise ProjectError(message)
                 except BaseException:
@@ -249,7 +248,7 @@ class _Directory:
             descriptor = os.open(
                 path,
                 flags | os.O_WRONLY | os.O_NOFOLLOW,
-                0o600 if mode == 'xb' else 0o666,
+                0o600,
                 dir_fd=self.fileno(),
             )
 
@@ -294,6 +293,21 @@ def _open_destination(path):
     return _Directory(descriptor)
 
 
+def _check_posix_run_parent(metadata, capture_uid):
+    # mkdir and open are separate. The parent must protect the new name
+    # until the controller has its run directory descriptor.
+    trusted_owner = metadata.st_uid in (0, capture_uid)
+    shared_write = metadata.st_mode & 0o022
+    sticky = metadata.st_mode & stat.S_ISVTX
+    if not trusted_owner or (shared_write and not sticky):
+        message = (
+            'Choose a capture destination owned by the capture account '
+            'or root. A shared writable destination must have the '
+            'sticky bit set.'
+        )
+        raise ProjectError(message)
+
+
 def _allocate_run(roots, selection):
     expected = Path(selection['path'])
     with closing(_open_destination(expected)) as parent:
@@ -306,6 +320,9 @@ def _allocate_run(roots, selection):
             message = 'The capture destination changed after validation.'
             raise ProjectError(message)
         parent.verify_path(destination)
+
+        if os.name == 'posix':
+            _check_posix_run_parent(os.fstat(parent.fileno()), os.geteuid())
 
         while True:
             name = f'run_{uuid4().hex}'

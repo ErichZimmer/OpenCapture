@@ -11,6 +11,13 @@ plan. The writer opens that destination to allocate the run and holds
 a directory handle for subsequent TIFF and index writes. Keep the run
 at its original path while capturing. Call `close()` when writing ends.
 
+On POSIX, choose a destination owned by the capture account or root.
+If the group or other users can write to it, set the sticky bit so the
+new run keeps its name while the writer opens it. The new run directory
+must be owned by the capture account and writable only by that account.
+A volume with fixed `0755` directory permissions meets this requirement
+when mounted with the capture account as owner.
+
 For a saved project, pass its `imageLayout` setting. YAML callers
 can omit the layout to use `Per camera`.
 
