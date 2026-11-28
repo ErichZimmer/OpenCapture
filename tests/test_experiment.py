@@ -463,6 +463,52 @@ class ExperimentTests(unittest.TestCase):
         manifest = self.root / 'project.json'
         manifest.write_text(json.dumps(project), encoding='utf-8')
 
+    def test_saved_discovery_ids_must_match_the_selected_equipment(self):
+        catalog = read_record(SAMPLES / 'opensync.json')
+        local = self.root / 'opensync.json'
+        local.write_text(json.dumps(catalog), encoding='utf-8')
+
+        camera = catalog['cameraDevices'][0]
+        camera['id'] = f'gentl:Basler:{camera["serial"]}'
+        sync = catalog['devices'][0]
+        sync.update(id='opensync:SYNC001', serial='SYNC001')
+
+        project = read_record(SAMPLES / 'project.json')
+        project.update(
+            setupVersion=2,
+            setupRecords={'cameraDevices': [camera], 'devices': [sync]},
+            acquisition={**ACQUISITION_DEFAULTS, 'interframeUs': 400},
+        )
+        project['cameras'][0]['deviceId'] = camera['id']
+        project['synchronizer']['deviceId'] = sync['id']
+        project['synchronizer']['registrations'][0]['deviceId'] = sync['id']
+
+        def resolve_saved():
+            manifest = self.root / 'project.json'
+            manifest.write_text(json.dumps(project), encoding='utf-8')
+
+            return load_project_plan(
+                self.root,
+                self.roots,
+                self.document['destination'],
+            ).as_dict()
+
+        plan = resolve_saved()
+        self.assertEqual(plan['cameras'][0]['serial'], camera['serial'])
+        self.assertEqual(plan['opensync']['device'], sync['id'])
+
+        for device, serial in ((camera, '40192002'), (sync, 'sync001')):
+            with (
+                self.subTest(device=device['id']),
+                patch.dict(device, serial=serial),
+                self.assertRaises(ProjectError),
+            ):
+                resolve_saved()
+
+        del sync['serial']
+        plan = resolve_saved()
+        self.assertEqual(plan['opensync']['device'], sync['id'])
+
     def test_saved_project_requires_well_formed_unicode_in_profile_names(self):
         local = self.root / 'opensync.json'
         local.write_bytes((SAMPLES / 'opensync.json').read_bytes())

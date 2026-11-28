@@ -176,9 +176,14 @@ the exposure, sample timing, slot and output assignments. V2 has no stored
 pixel format, camera input or camera edge, so its plan uses Mono8, Line1
 and rising. Legacy scalar trigger and gate assignments select the first
 available input. Additional inputs default to disabled and a zero-channel
-profile has an empty assignment. The OpenSync selector uses the saved
-serial when available and the saved port for older registrations. The
-caller can select `start` and `on_overtrigger` when resolving a project.
+profile has an empty assignment.
+
+For a selected device with a discovery ID (`gentl:<vendor>:<serial>` or
+`opensync:<serial>`), the saved identity must agree with the ID. Serial
+numbers are case-sensitive. Older projects with opaque IDs use the saved
+serial. OpenSync registrations without a saved serial use the serial in
+the discovery ID or, for an opaque ID, the saved port. The caller can
+select `start` and `on_overtrigger` when resolving a project.
 
 A saved A/B setup with 300 µs exposures and 60 µs interframe time fails
 validation because B would start during A. Set **Interframe time (µs)**

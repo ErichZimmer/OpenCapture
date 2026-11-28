@@ -430,6 +430,40 @@ def load_experiment(path, roots):
     return _resolve(document, roots, directory)
 
 
+def _saved_camera_serial(device):
+    manufacturer, serial = camera_identity(device)
+    if manufacturer != 'basler' or not isinstance(device.get('serial'), str):
+        raise ProjectError('Assign a Basler camera with a serial number.')
+
+    identifier = device['id']
+    if identifier.startswith('gentl:'):
+        identity = identifier.removeprefix('gentl:')
+        vendor, _, discovered_serial = identity.partition(':')
+        if (vendor.casefold(), discovered_serial) != (manufacturer, serial):
+            message = 'The GenTL ID conflicts with the saved camera identity.'
+            raise ProjectError(message)
+
+    return serial
+
+
+def _saved_opensync_selector(device):
+    identifier = device['id']
+    serial = device.get('serial')
+    native = identifier.startswith('opensync:')
+    if serial in (None, ''):
+        if not native:
+            return device.get('port')
+        serial = identifier.removeprefix('opensync:')
+
+    serial = _text(serial, 'OpenSync serial')
+    selector = f'opensync:{serial}'
+    if native and identifier != selector:
+        message = 'The OpenSync ID conflicts with the saved serial number.'
+        raise ProjectError(message)
+
+    return selector
+
+
 def _project_document(project, ids, destination, start, on_overtrigger):
     assignments = project['cameras']
     sync = project['synchronizer']
@@ -454,14 +488,10 @@ def _project_document(project, ids, destination, start, on_overtrigger):
     cameras = []
     for assignment in assignments:
         device = ids['cameraDevices'][assignment['deviceId']]
-        manufacturer, serial = camera_identity(device)
-        if manufacturer != 'basler' or not isinstance(device.get('serial'), str):
-            raise ProjectError('Assign a Basler camera with a serial number.')
-
         cameras.append(
             {
                 'alias': assignment['slot'],
-                'serial': serial,
+                'serial': _saved_camera_serial(device),
                 'pixel_format': 'Mono8',
                 'exposure_us': settings['exposureUs'],
                 'trigger_input': 'Line1',
@@ -470,13 +500,7 @@ def _project_document(project, ids, destination, start, on_overtrigger):
             }
         )
 
-    device = ids['devices'][sync['deviceId']]
-    selector = device.get('port')
-    if device.get('serial'):
-        selector = 'opensync:' + _text(device['serial'], 'OpenSync serial')
-    elif device['id'].startswith('opensync:'):
-        selector = device['id']
-
+    sync_device = ids['devices'][sync['deviceId']]
     profile = ids['profiles'][sync['profileId']]
     inputs = {}
     for kind in ('trigger', 'gate'):
@@ -496,7 +520,7 @@ def _project_document(project, ids, destination, start, on_overtrigger):
         'capture': capture,
         'cameras': cameras,
         'opensync': {
-            'device': selector,
+            'device': _saved_opensync_selector(sync_device),
             'profile': profile,
             'laser_profile': ids['laserProfiles'][sync['laserProfileId']],
             'outputs': sync['outputs'],
