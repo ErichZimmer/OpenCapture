@@ -98,6 +98,12 @@ recoverable frames. The controller allows five seconds for a terminal
 device observation and draining, checking the deadline between adapter
 polls and synchronous writes. If the device fails to finish, the controller
 requests a stop once and allows up to five seconds to confirm it.
+
+If the drain deadline expires, the run fails. A camera may still have
+queued frames because it was waiting for another camera to complete
+a sample. The controller saves those frames as unpaired until a poll
+finds no more data or a final five-second recovery window expires.
+
 Each new run checks for a fresh quiescent device before programming.
 Only observed execution, a confirmed idle finish and exact valid frame
 counts produce success.

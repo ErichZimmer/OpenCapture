@@ -283,6 +283,7 @@ class _Run:
 
     def poll_cameras(self):
         received = False
+        had_event = False
         for camera in self.cameras:
             if camera.drained or camera.stream is None:
                 continue
@@ -291,6 +292,9 @@ class _Run:
 
             try:
                 packet = camera.stream.read()
+                if isinstance(packet, StreamEvent):
+                    had_event = True
+
                 if packet is StreamEvent.DRAINED:
                     camera.drained = True
                     if not self.terminal:
@@ -313,7 +317,21 @@ class _Run:
                 camera.drained = True
                 self.lose_alignment()
 
-        return received
+        return received, had_event
+
+    def preserve_available_frames(self):
+        # Resume streams whose next read was waiting on another camera.
+        if not any(len(camera.pending) == len(self.roles) for camera in self.cameras):
+            return
+
+        deadline = self.controller.clock() + self.controller.drain_timeout
+        self.lose_alignment()
+
+        while self.controller.clock() < deadline:
+            received, had_event = self.poll_cameras()
+            if not (received or had_event):
+                break
+            self.controller._publish(self.snapshot())
 
     def confirm_terminal(self):
         self.terminal = True
@@ -374,7 +392,7 @@ class _Run:
             if self.stop_requested.is_set():
                 self.abort_source = self.abort_source or 'operator'
 
-            received = self.poll_cameras()
+            received, _ = self.poll_cameras()
             if not self.terminal:
                 self.observe_execution(received)
             elif received:
@@ -402,6 +420,7 @@ class _Run:
                     continue
 
                 self.fault('Drain deadline expired before all devices confirmed completion.')
+                self.preserve_available_frames()
                 break
             if self.terminal and all(camera.drained for camera in self.cameras):
                 break

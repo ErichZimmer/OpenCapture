@@ -431,6 +431,31 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(len(rows), 8)
         self.assertIn('Drain deadline', ' '.join(report['faults']))
 
+    def test_drain_timeout_preserves_queued_frames_from_a_healthy_peer(self):
+        def stall_after_first_pair(camera, read):
+            if camera.order == 2:
+                return None
+            return read()
+
+        self.document['capture']['samples'] = 4
+        self.reads['cam7'] = stall_after_first_pair
+        report, rows = self.capture()
+
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertIn('Drain deadline', ' '.join(report['faults']))
+        self.assertEqual(report['completed_samples'], 1)
+        self.assertEqual(report['cameras']['cam7']['saved'], 2)
+        self.assertEqual(report['cameras']['cam0']['saved'], 8)
+
+        paired = [row for row in rows if row['sample'] == '1']
+        self.assertEqual(len(paired), 4)
+        unresolved = [row for row in rows if row['sample'] == '']
+        self.assertEqual(len(unresolved), 6)
+        for order, row in enumerate(unresolved, 3):
+            self.assertEqual(row['camera_slot'], 'cam0')
+            self.assertEqual(row['exposure_role'], '')
+            self.assertEqual(row['path'], f'images/cam0/unpaired_{order:06d}.tif')
+
     def test_wrong_serial_is_closed_before_any_frame_can_be_attributed(self):
         def wrong_serial(assignment):
             stream = self.open_camera(assignment)
