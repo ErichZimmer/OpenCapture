@@ -10,7 +10,7 @@ import time
 
 import numpy as np
 
-from .acquisition import Frame, StreamEvent
+from .acquisition import Frame, StreamEvent, sample_end_us
 
 
 class SimulatedCamera:
@@ -69,10 +69,7 @@ class SimulatedDevices:
         self.offsets = [
             event['offset_us'] / 1_000_000 for event in events if event['camera_outputs']
         ]
-        last_event_end_us = max(
-            event['offset_us'] + (event['illumination_duration_us'] or 0) for event in events
-        )
-        self.sample_duration = last_event_end_us / 1_000_000
+        self.sample_duration = sample_end_us(events) / 1_000_000
 
         capture = plan['capture']
         self.total = capture['samples'] * len(self.roles)

@@ -7,6 +7,7 @@ import unittest
 from contextlib import contextmanager
 from dataclasses import FrozenInstanceError, replace
 from functools import partial
+from multiprocessing.pool import ThreadPool
 from pathlib import Path
 from unittest.mock import Mock, patch
 from uuid import uuid4
@@ -207,6 +208,19 @@ class AcquisitionTests(unittest.TestCase):
         self.controller.start(self.run_id, self.plan())
         return self.results()
 
+    def capture_streams(self):
+        # Run real TIFF and index writes on one thread for camera scenarios.
+        # Writer faults, process cleanup and CLI tests use the spawned writer.
+        def open_writer(run):
+            acquisition._writer_dataset = run.dataset
+            run.writer = ThreadPool(processes=1)
+
+        with (
+            patch.object(acquisition, '_writer_dataset', None, create=True),
+            patch.object(acquisition._Run, 'open_writer', open_writer),
+        ):
+            return self.capture()
+
     def results(self):
         final = self.controller.wait(self.run_id)
         self.assertEqual(final.state, 'Finalized')
@@ -261,7 +275,7 @@ class AcquisitionTests(unittest.TestCase):
 
         self.document['capture']['samples'] = 3
         self.reads = {'cam7': late, 'cam0': skew_second}
-        report, rows = self.capture()
+        report, rows = self.capture_streams()
 
         self.devices.stop.assert_called_once()
         self.assertEqual(report['outcome'], 'failure')
@@ -291,7 +305,7 @@ class AcquisitionTests(unittest.TestCase):
         self.document['capture']['samples'] = 1
         self.reads['cam7'] = late_pair
         self.devices.status.side_effect = extra_edge
-        report, rows = self.capture()
+        report, rows = self.capture_streams()
 
         self.assertEqual(report['outcome'], 'failure')
         self.assertEqual(report['completed_samples'], 1)
@@ -316,7 +330,8 @@ class AcquisitionTests(unittest.TestCase):
             return frame
 
         self.reads['cam0'] = duplicate_a
-        report, rows = self.capture()
+        report, rows = self.capture_streams()
+
         self.assertEqual(report['outcome'], 'failure')
         self.assertEqual(report['completed_samples'], 0)
         self.assertTrue(rows)
@@ -329,7 +344,8 @@ class AcquisitionTests(unittest.TestCase):
             return read()
 
         self.reads['cam7'] = delayed
-        report, rows = self.capture()
+        report, rows = self.capture_streams()
+
         self.assertEqual(report['outcome'], 'success')
         self.assertEqual(report['completed_samples'], 2)
         self.assertEqual(len(rows), 8)
@@ -348,7 +364,8 @@ class AcquisitionTests(unittest.TestCase):
             return 'IDLE'
 
         self.devices.status.side_effect = short_status
-        report, rows = self.capture()
+        report, rows = self.capture_streams()
+
         self.assertEqual(states[:4], ['Armed'] * 4)
         self.assertIn('Acquiring', report['timestamps'])
         self.assertTrue(report['started'])
@@ -382,7 +399,8 @@ class AcquisitionTests(unittest.TestCase):
             return self.sync.status()
 
         self.devices.status.side_effect = status
-        report, rows = self.capture()
+        report, rows = self.capture_streams()
+
         self.assertEqual(report['first_device_status'], 'ABORTED')
         self.assertEqual(report['last_device_status'], 'IDLE')
         self.assertEqual(report['outcome'], 'success')
@@ -390,7 +408,7 @@ class AcquisitionTests(unittest.TestCase):
 
     def test_physical_abort_during_preparation_cancels_software_start(self):
         self.devices.status.side_effect = ['IDLE', 'ABORTED']
-        report, rows = self.capture()
+        report, rows = self.capture_streams()
 
         self.devices.start.assert_not_called()
         self.devices.stop.assert_not_called()
@@ -407,7 +425,7 @@ class AcquisitionTests(unittest.TestCase):
             return latch.pop() if latch else self.sync.status()
 
         self.devices.status.side_effect = status
-        report, _ = self.capture()
+        report, _ = self.capture_streams()
 
         self.devices.start.assert_called_once()
         self.assertEqual(report['outcome'], 'success')
@@ -428,7 +446,7 @@ class AcquisitionTests(unittest.TestCase):
                 self.controller.stop(self.run_id)
 
         self.on_tick = during_delay
-        report, rows = self.capture()
+        report, rows = self.capture_streams()
 
         self.assertTrue(report['started'])
         self.assertEqual(report['outcome'], 'abort')
@@ -443,7 +461,7 @@ class AcquisitionTests(unittest.TestCase):
                 self.controller.stop(self.run_id)
 
         self.on_tick = after_a
-        report, rows = self.capture()
+        report, rows = self.capture_streams()
 
         self.assertEqual(report['outcome'], 'abort')
         self.assertEqual(report['completed_samples'], 0)
@@ -512,13 +530,33 @@ class AcquisitionTests(unittest.TestCase):
     def test_physical_start_deadline(self):
         self.document['capture']['start'] = 'physical'
         self.devices.status.return_value = 'IDLE'
-        report, rows = self.capture()
+        report, rows = self.capture_streams()
+
         self.assertEqual(report['outcome'], 'failure')
         self.assertFalse(report['started'])
         self.assertIn('Start deadline', report['faults'][0])
         self.assertFalse(rows)
         self.devices.start.assert_not_called()
         self.devices.stop.assert_called_once()
+
+    def test_final_camera_frame_leaves_time_for_programmed_illumination(self):
+        self.hardware_timing()
+        self.document['capture'].update(
+            mode='autocorrelation',
+            samples=1,
+            interframe_us=500_000,
+        )
+        for camera in self.document['cameras']:
+            camera['exposure_us'] = 750_000
+
+        report, rows = self.capture_streams()
+
+        self.devices.stop.assert_not_called()
+        self.assertGreaterEqual(self.elapsed, 0.5)
+        self.assertEqual(report['last_device_status'], 'IDLE')
+        self.assertEqual(report['outcome'], 'success')
+        self.assertEqual(report['completed_samples'], 1)
+        self.assertEqual(len(rows), 2)
 
     def test_stop_while_waiting_for_physical_start_disarms_once(self):
         self.document['capture']['start'] = 'physical'
@@ -530,7 +568,8 @@ class AcquisitionTests(unittest.TestCase):
             return self.sync.status()
 
         self.devices.status.side_effect = waiting
-        report, rows = self.capture()
+        report, rows = self.capture_streams()
+
         self.assertFalse(rows)
         self.assertFalse(report['started'])
         self.assertEqual(report['outcome'], 'abort')
@@ -547,7 +586,8 @@ class AcquisitionTests(unittest.TestCase):
             return status
 
         self.devices.status.side_effect = late_status
-        report, _ = self.capture()
+        report, _ = self.capture_streams()
+
         self.assertEqual(report['outcome'], 'failure')
         self.assertIn('Start deadline', report['faults'][0])
         self.devices.stop.assert_called_once()
@@ -729,7 +769,8 @@ class AcquisitionTests(unittest.TestCase):
             return status
 
         self.devices.status.side_effect = stop_at_idle
-        report, rows = self.capture()
+        report, rows = self.capture_streams()
+
         self.assertEqual(report['outcome'], 'abort')
         self.assertTrue(report['stop_requested'])
         self.assertEqual(report['last_device_status'], 'IDLE')
@@ -749,7 +790,7 @@ class AcquisitionTests(unittest.TestCase):
 
         self.devices.status.side_effect = hold_running
         self.on_tick = stop_on_deadline
-        report, rows = self.capture()
+        report, rows = self.capture_streams()
 
         self.devices.stop.assert_called_once()
         self.assertEqual(report['last_device_status'], 'ABORTED')
@@ -789,7 +830,7 @@ class AcquisitionTests(unittest.TestCase):
         self.devices.status.side_effect = status
         self.devices.stop.side_effect = stop
         self.reads = {'cam7': delayed, 'cam0': delayed}
-        report, rows = self.capture()
+        report, rows = self.capture_streams()
 
         self.assertEqual(report['outcome'], 'abort')
         self.assertTrue(report['terminal_confirmed'])
@@ -824,7 +865,7 @@ class AcquisitionTests(unittest.TestCase):
         self.devices.status.side_effect = stuck_status
         self.devices.stop.side_effect = stop
         self.on_tick = watchdog
-        report, rows = self.capture()
+        report, rows = self.capture_streams()
 
         self.devices.stop.assert_called_once()
         self.assertGreaterEqual(stop_times[0], 1 + self.controller.drain_timeout)
@@ -884,7 +925,7 @@ class AcquisitionTests(unittest.TestCase):
         self.document['capture'].update(on_overtrigger='continue', samples=8)
         self.reads['cam7'] = conflict
         self.devices.stop.side_effect = stop
-        report, rows = self.capture()
+        report, rows = self.capture_streams()
 
         self.assertEqual(stop_states, ['RUNNING'])
         self.assertEqual(report['outcome'], 'failure')
@@ -912,7 +953,7 @@ class AcquisitionTests(unittest.TestCase):
         self.document['capture']['samples'] = 12
         self.reads = {'cam7': delayed, 'cam0': overtrigger_after_pair}
         self.devices.stop.side_effect = stop
-        report, rows = self.capture()
+        report, rows = self.capture_streams()
 
         self.assertEqual(stop_states, ['RUNNING'])
         self.assertLess(self.sync.edges, self.sync.total)
@@ -934,7 +975,7 @@ class AcquisitionTests(unittest.TestCase):
         self.reads['cam7'] = delayed
         self.document['capture'].update(samples=6, interframe_us=100_000)
         with patch('opencapture.acquisition.MAX_PENDING_FRAMES_PER_CAMERA', 4):
-            report, rows = self.capture()
+            report, rows = self.capture_streams()
 
         self.assertEqual(report['outcome'], 'failure')
         self.assertIn('cam0 sample alignment buffer overflow.', report['faults'])
@@ -1154,7 +1195,7 @@ class AcquisitionTests(unittest.TestCase):
 
         self.document['capture']['samples'] = 4
         self.on_tick = between_polls
-        report, rows = self.capture()
+        report, rows = self.capture_streams()
 
         self.assertEqual(report['outcome'], 'abort')
         self.assertEqual(report['completed_samples'], 2)
@@ -1471,7 +1512,7 @@ class AcquisitionTests(unittest.TestCase):
             return packet
 
         self.reads['cam7'] = near_deadline
-        report, rows = self.capture()
+        report, rows = self.capture_streams()
 
         self.assertEqual(report['outcome'], 'success')
         self.assertEqual(report['completed_samples'], 2)
@@ -1483,7 +1524,8 @@ class AcquisitionTests(unittest.TestCase):
             return None if packet is StreamEvent.DRAINED else packet
 
         self.reads['cam7'] = never_drained
-        report, rows = self.capture()
+        report, rows = self.capture_streams()
+
         self.assertEqual(report['outcome'], 'failure')
         self.assertTrue(report['terminal_confirmed'])
         self.assertEqual(report['completed_samples'], 2)
@@ -1512,7 +1554,7 @@ class AcquisitionTests(unittest.TestCase):
         self.document['capture']['samples'] = 4
         self.reads['cam7'] = stall_after_first_pair
         self.reads['cam0'] = delayed_tail
-        report, rows = self.capture()
+        report, rows = self.capture_streams()
 
         self.assertEqual(report['outcome'], 'failure')
         self.assertIn('Drain deadline', ' '.join(report['faults']))
@@ -1547,7 +1589,7 @@ class AcquisitionTests(unittest.TestCase):
 
         self.reads['cam7'] = buffered
         self.devices.open_camera.side_effect = open_camera
-        report, rows = self.capture()
+        report, rows = self.capture_streams()
 
         self.assertEqual(report['outcome'], 'failure')
         self.assertIn('cam7 drain failed: finish acknowledgement lost', report['faults'])
@@ -1569,7 +1611,7 @@ class AcquisitionTests(unittest.TestCase):
             return stream
 
         self.devices.open_camera.side_effect = open_camera
-        report, rows = self.capture()
+        report, rows = self.capture_streams()
 
         self.devices.open_camera.assert_called_once()
         self.devices.start.assert_not_called()
@@ -1589,7 +1631,8 @@ class AcquisitionTests(unittest.TestCase):
             return stream
 
         self.devices.open_camera.side_effect = wrong_serial
-        report, rows = self.capture()
+        report, rows = self.capture_streams()
+
         self.assertEqual(report['outcome'], 'failure')
         self.assertIn('Camera identity', report['faults'][0])
         self.assertFalse(rows)
@@ -1629,7 +1672,7 @@ class AcquisitionTests(unittest.TestCase):
         self.reads = {'cam0': buffered, 'cam7': buffered}
         self.devices.status.side_effect = status
         self.devices.stop.side_effect = stop
-        report, rows = self.capture()
+        report, rows = self.capture_streams()
 
         self.assertEqual(report['outcome'], 'failure')
         self.assertIn('without a confirmed synchronizer stop', ' '.join(report['faults']))

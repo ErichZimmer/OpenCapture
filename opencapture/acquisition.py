@@ -147,6 +147,18 @@ def _timestamp():
     return datetime.now(timezone.utc).isoformat()
 
 
+def sample_end_us(events):
+    """
+    Return the final programmed event end in microseconds from sample start.
+    """
+    last_end = 0
+    for event in events:
+        duration = event['illumination_duration_us'] or 0
+        last_end = max(last_end, event['offset_us'] + duration)
+
+    return last_end
+
+
 def _bind_writer(dataset, ready):
     global _writer_dataset
 
@@ -187,6 +199,12 @@ class _Run:
         self.document = plan.as_dict()
         self.capture = self.document['capture']
         self.roles = self.document['sequence']['frame_roles']
+
+        events = self.document['sequence']['events_per_sample']
+        camera_edges = [event['offset_us'] for event in events if event['camera_outputs']]
+        remaining_us = sample_end_us(events) - max(camera_edges)
+        self.seconds_after_last_trigger = remaining_us / 1_000_000
+
         self.cameras = [
             _Camera(row['alias'], row['serial'], row['expected_frames'])
             for row in self.document['cameras']
@@ -540,6 +558,7 @@ class _Run:
         start_deadline = clock() + self.controller.start_timeout
         completion_deadline = None
         terminal_deadline = None
+        final_event_due = None
 
         while not self.terminal:
             waiting_for_start = self.state == 'Armed' and not self.started
@@ -583,7 +602,11 @@ class _Run:
                     stopping = True
 
             all_received = all(camera.received >= camera.expected for camera in self.cameras)
-            finishing = self.status == 'DISARMING' or all_received or self.abort_source
+            if final_event_due is None and all_received:
+                final_event_due = now + self.seconds_after_last_trigger
+
+            sequence_due = final_event_due is not None and now >= final_event_due
+            finishing = self.status == 'DISARMING' or sequence_due or self.abort_source
             if stopping and not self.stop_sent:
                 terminal_deadline = self.request_stop()
             elif finishing and terminal_deadline is None:

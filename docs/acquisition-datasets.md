@@ -120,9 +120,11 @@ abort observed during preparation cancels the pending software start.
 After observing execution in free-run mode, the controller allows one
 programmed period per sample and warm-up trigger, plus five seconds for
 completion. Hardware-timed samples follow the external trigger source.
-Once all frames arrive or the device reports disarming or aborting,
-the controller allows five seconds for a terminal status. A stop command
-starts its own five-second confirmation window.
+After all frames arrive, the controller allows time for any programmed
+illumination remaining after the last camera edge, then five seconds
+for terminal status. Observing disarming or aborting starts the terminal
+wait immediately. A stop command starts its own five-second confirmation
+window.
 
 After a terminal observation, each stream can deliver in-flight frames
 until it confirms the queue is drained. A failed finish signal is recorded
