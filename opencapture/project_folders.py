@@ -137,9 +137,15 @@ def _matches_backing_prefix(backing, protected, directory, source, target):
 def _mounted_state_alias(folder, state_root, identities):
     if sys.platform == 'win32':
         paths = (windows_extended_path(path) for path in (folder, state_root))
-        if any(name.casefold().startswith('\\\\?\\unc\\') for name in paths):
-            return _contains_directory(state_root, identities)
-        return False
+        if not any(name.casefold().startswith('\\\\?\\unc\\') for name in paths):
+            return False
+
+        # The app-data walk skips reparse points, including volume mounts.
+        state_volume = state_root.stat().st_dev
+        if all(volume != state_volume for volume, _ in identities):
+            return False
+
+        return _contains_directory(state_root, identities)
 
     if sys.platform != 'linux':
         return False

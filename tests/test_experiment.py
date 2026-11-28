@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from dataclasses import FrozenInstanceError
 from fractions import Fraction
 from pathlib import Path, PureWindowsPath
+from types import SimpleNamespace
 from unittest.mock import mock_open, patch
 
 import yaml
@@ -1361,6 +1362,37 @@ class ExperimentTests(unittest.TestCase):
 
                 sibling = SharePath(prefix + r'\runs') / 'cameras'
                 project_folders._check_outside_state(sibling, state)
+
+    def test_windows_share_on_another_volume_skips_unreadable_app_data(self):
+        state = self.root / '.opencapture'
+        private = state / 'private'
+        private.mkdir(parents=True)
+        backing = self.root / 'runs'
+        share_volume = state.stat().st_dev + 1
+
+        class SharePath(PureWindowsPath):
+            def stat(self):
+                directory = backing.joinpath(*self.parts[1:])
+                return SimpleNamespace(
+                    st_dev=share_volume,
+                    st_ino=directory.stat().st_ino,
+                )
+
+        scandir = os.scandir
+
+        def list_directory(folder):
+            if folder == private:
+                raise PermissionError('Cannot list private app data.')
+            return scandir(folder)
+
+        share = SharePath(r'\\bench\runs')
+        with (
+            patch.object(project_folders.sys, 'platform', 'win32'),
+            patch.object(os, 'scandir', side_effect=list_directory) as scan,
+        ):
+            project_folders._check_outside_state(share, state)
+
+        scan.assert_not_called()
 
     @unittest.skipUnless(os.name == 'nt', 'Windows extended-length paths')
     def test_extended_path_excludes_app_data_and_its_children(self):
