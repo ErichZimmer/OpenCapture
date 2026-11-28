@@ -34,6 +34,7 @@ from .store import OutputCollision
 from .store import allocate_run_directory
 from .store import atomic_output
 from .store import contained_path
+from .store import recover_output
 from .validation import CAMERA_SLOTS
 
 
@@ -51,6 +52,9 @@ FRAME_FIELDS = (
     'device_timestamp_ticks',
     'host_timestamp_ns',
 )
+
+_MAX_EVIDENCE_CHARS = 131_072
+_RUN_COMMENT = '# OpenCapture run '
 
 _FRAME_READ_ERRORS = (
     OSError,
@@ -70,6 +74,12 @@ class DatasetWriteError(OSError):
     """
 
 
+class _ForeignReceipt(ValueError):
+    """
+    Identify a TIFF carrying another run's receipt during reconciliation.
+    """
+
+
 def _now():
     return datetime.now(UTC).isoformat()
 
@@ -82,6 +92,9 @@ def _csv_line(values):
 
 def _write_yaml(path, document, directory_identity, *, replace=True, previous=None):
     text = yaml.safe_dump(document, sort_keys=False, allow_unicode=True)
+    if path.name == 'experiment.yaml':
+        text = f'{_RUN_COMMENT}{path.parent.name}\n{text}'
+
     encoded = text.encode('utf-8')
     digest = hashlib.sha256(encoded).hexdigest()
 
@@ -107,13 +120,28 @@ def _write_yaml(path, document, directory_identity, *, replace=True, previous=No
 
 
 def _check_snapshot(folder, report):
+    """
+    Verify the frozen bytes and check the report's run identity.
+
+    Return False for a renamed legacy snapshot that requires TIFF receipt
+    evidence. A digest or run marker mismatch raises OSError.
+    """
     path = contained_path(folder, 'experiment.yaml')
     with path.open('rb') as snapshot:
+        marker = snapshot.readline(128)
+        snapshot.seek(0)
         digest = hashlib.file_digest(snapshot, 'sha256').hexdigest()
 
     expected = report.get('experiment_sha256')
     if expected is not None and digest != expected:
         raise OSError('The frozen experiment snapshot changed.')
+
+    if marker.startswith(_RUN_COMMENT.encode('ascii')):
+        if marker != f"{_RUN_COMMENT}{report['run_id']}\n".encode('utf-8'):
+            raise OSError('The run report belongs to another experiment snapshot.')
+        return True
+
+    return folder.name == report['run_id']
 
 
 def _run_lock(folder):
@@ -328,7 +356,7 @@ class DatasetWriter:
         self._claimed_roles = set()
         self._checkpoint_lock = threading.Lock()
         self._checkpoints_closed = False
-        self._checkpointed_disputes = 0
+        self._checkpointed_receipts = None
         self._index_failed = False
         self._published = {}
         self._index_digest = hashlib.sha256(_csv_line(FRAME_FIELDS))
@@ -447,7 +475,8 @@ class DatasetWriter:
                         host_timestamp_ns=host_timestamp_ns,
                     )
                     _check_observations(row)
-                    if pairing_evidence and len(pairing_evidence) > csv.field_size_limit():
+                    limit = min(_MAX_EVIDENCE_CHARS, csv.field_size_limit())
+                    if pairing_evidence and len(pairing_evidence) > limit:
                         raise ValueError('Pairing evidence exceeds the CSV field size limit.')
                     _check_pixels(image, counts['pixel_format'])
 
@@ -513,12 +542,16 @@ class DatasetWriter:
             self._checkpoints_closed = final
 
             with self._lock:
-                if len(self._report['disputed_claims']) == self._checkpointed_disputes:
+                if not self._report['disputed_claims']:
                     return
+
                 disputes = self._report['disputed_claims'].copy()
                 received = {
                     alias: camera['received'] for alias, camera in self._report['cameras'].items()
                 }
+                receipts = (len(disputes), received)
+                if receipts == self._checkpointed_receipts:
+                    return
 
             try:
                 path = contained_path(self.folder, 'run.yaml')
@@ -537,7 +570,7 @@ class DatasetWriter:
                     self._directory_identity,
                     previous=self._report_version,
                 )
-                self._checkpointed_disputes = len(disputes)
+                self._checkpointed_receipts = receipts
             except Exception as error:
                 with self._lock:
                     self._errors.setdefault('checkpoint', error)
@@ -741,6 +774,7 @@ class DatasetWriter:
                     self.folder,
                     report,
                     self._directory_identity,
+                    index_identity=self._index_identity,
                 )
 
             causes = report['causes']
@@ -795,7 +829,7 @@ def _read_frame(path, folder, report, *, staged):
 
     envelope = json.loads(tags['ImageDescription'])
     if envelope['run_id'] != report['run_id']:
-        raise ValueError('Frame belongs to a different run.')
+        raise _ForeignReceipt('Frame belongs to a different run.')
 
     row = envelope['frame']
     if set(row) != set(FRAME_FIELDS):
@@ -902,7 +936,7 @@ def _recover_checkpoint(path, report):
         camera['received'] = max(camera['received'], count)
 
 
-def _scan_run_images(folder, report):
+def _scan_run_images(folder, report, *, bound_to_run):
     cameras = report['cameras']
     if not cameras or not cameras.keys() <= set(CAMERA_SLOTS):
         raise ValueError('Unknown run camera aliases.')
@@ -966,6 +1000,9 @@ def _scan_run_images(folder, report):
 
                 line = _csv_line(row[key] for key in FRAME_FIELDS)
             except _FRAME_READ_ERRORS as error:
+                if not bound_to_run and isinstance(error, _ForeignReceipt):
+                    message = 'Conflicting TIFF run identity in this renamed legacy run.'
+                    raise DatasetWriteError(message) from error
                 issues.append(f'{relative}: {error}')
                 continue
 
@@ -984,9 +1021,32 @@ def _scan_run_images(folder, report):
     return by_order, issues
 
 
-def _rebuild_index(folder, report, directory_identity):
+def _rebuild_index(folder, report, directory_identity, *, index_identity=None):
+    index_path = contained_path(folder, 'frames.csv')
+    bound_to_run = True
+    if index_identity is None:
+        bound_to_run = _check_snapshot(folder, report)
+        recover_output(index_path, directory_identity)
+
+    # An append can leave a partial row. Bind the repair to the bytes
+    # present before scanning the images, including that partial row.
+    try:
+        with index_path.open('rb') as index:
+            current = os.fstat(index.fileno())
+            if index_identity is not None and not os.path.samestat(index_identity, current):
+                raise OSError('The active frames.csv changed before reconstruction.')
+            previous = hashlib.file_digest(index, 'sha256').hexdigest(), current
+    except FileNotFoundError:
+        if index_identity is not None:
+            raise
+        previous = None
+
     rescanning = 'staged_frames' in report
-    by_order, issues = _scan_run_images(folder, report)
+    by_order, issues = _scan_run_images(folder, report, bound_to_run=bound_to_run)
+    if not bound_to_run and not (by_order or report['staged_frames']):
+        message = 'No TIFF receipt identifies the report in this renamed legacy run.'
+        raise DatasetWriteError(message)
+
     cameras = report['cameras']
     for camera in cameras.values():
         camera.update(saved=0, unpaired=0)
@@ -1007,7 +1067,6 @@ def _rebuild_index(folder, report, directory_identity):
         camera['unpaired'] += int(pairing == 'unpaired')
 
     report['index_issues'] = sorted(issues)
-    index_path = contained_path(folder, 'frames.csv')
     if rescanning:
         try:
             with index_path.open('rb') as index:
@@ -1017,7 +1076,12 @@ def _rebuild_index(folder, report, directory_identity):
         except FileNotFoundError:
             pass
 
-    with atomic_output(index_path, directory_identity=directory_identity) as index:
+    with atomic_output(
+        index_path,
+        directory_identity=directory_identity,
+        replace=previous is not None,
+        previous=previous,
+    ) as index:
         index.writelines(lines)
         identity = os.fstat(index.fileno())
 
@@ -1060,9 +1124,12 @@ def _unfinished_allocation(folder, directory_identity):
     snapshot = contained_path(folder, 'experiment.yaml')
     staged = None
     try:
-        plan = yaml.safe_load(snapshot.read_text(encoding='utf-8'))
+        contents = snapshot.read_bytes()
     except FileNotFoundError:
         plan, staged = _staged_snapshot(folder)
+        contents = staged
+    else:
+        plan = yaml.safe_load(contents)
 
     layout = plan['destination'].get('image_layout')
     if layout not in (None, 'Per camera', 'Single folder'):
@@ -1093,7 +1160,13 @@ def _unfinished_allocation(folder, directory_identity):
         if any(contained_path(images, name).iterdir()):
             raise ValueError('Missing run report for a populated image directory.')
 
-    report = _initial_report(plan, folder.name, layout, created_at=None)
+    run_id = folder.name
+    marker = contents.partition(b'\n')[0]
+    if marker.startswith(_RUN_COMMENT.encode('ascii')):
+        run_id = marker.decode('utf-8').removeprefix(_RUN_COMMENT)
+    report = _initial_report(plan, run_id, layout, created_at=None)
+    report['experiment_sha256'] = hashlib.sha256(contents).hexdigest()
+
     if staged is not None:
         with atomic_output(
             snapshot,
@@ -1168,6 +1241,7 @@ def recover_run(folder):
     directory_identity = folder.stat()
     with _run_lock(folder):
         path = contained_path(folder, 'run.yaml')
+        recover_output(path, directory_identity)
         try:
             with path.open('rb') as source:
                 contents = source.read()

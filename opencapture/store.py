@@ -4,6 +4,7 @@ import json
 import math
 import os
 import re
+import stat
 import tempfile
 import uuid
 from contextlib import contextmanager
@@ -192,7 +193,8 @@ def _output_directory(path, identity):
             _winapi.CloseHandle(handle)
             raise
     else:
-        descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        search = getattr(os, 'O_SEARCH', getattr(os, 'O_PATH', os.O_RDONLY))
+        descriptor = os.open(path, search | os.O_DIRECTORY | os.O_NOFOLLOW)
 
     try:
         if not identity.st_ino or not os.path.samestat(identity, os.fstat(descriptor)):
@@ -223,9 +225,9 @@ def allocate_run_directory(parent, parent_identity):
             return parent / name
 
 
-def _check_output_version(path, directory, previous):
+def _check_output_version(path, directory, previous, name):
     expected_digest, identity = previous
-    message = f'The active {path.name} changed before publication.'
+    message = f'The active {name} changed before publication.'
 
     flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0)
     flags |= getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
@@ -238,6 +240,94 @@ def _check_output_version(path, directory, previous):
     current = os.stat(path, dir_fd=directory, follow_symlinks=False)
     if digest != expected_digest or not os.path.samestat(identity, current):
         raise OSError(message)
+
+
+def _move_exclusively(source, destination, directory):
+    if os.name == 'nt':
+        os.rename(source, destination)
+    else:
+        os.link(
+            source,
+            destination,
+            src_dir_fd=directory,
+            dst_dir_fd=directory,
+            follow_symlinks=False,
+        )
+        os.unlink(source, dir_fd=directory)
+
+
+def _output_digest(path, directory):
+    flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0)
+    flags |= getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+    descriptor = os.open(path, flags, dir_fd=directory)
+    with os.fdopen(descriptor, 'rb') as source:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError('Expected a regular metadata file.')
+        return hashlib.file_digest(source, 'sha256').hexdigest()
+
+
+def _replace_owned(staged, destination, directory, previous):
+    # Rename the actual occupant into a private slot before checking it.
+    # Only an exclusive publication may fill the vacated name.
+    _check_output_version(destination, directory, previous, destination.name)
+    next_digest = _output_digest(staged, directory)
+
+    slot = destination.with_name(f'.previous-{destination.name}')
+    os.mkdir(slot, mode=0o700, dir_fd=directory)
+    parked = slot / next_digest
+    try:
+        os.replace(destination, parked, src_dir_fd=directory, dst_dir_fd=directory)
+        try:
+            _check_output_version(parked, directory, previous, destination.name)
+            _move_exclusively(staged, destination, directory)
+        except BaseException:
+            # If another file arrived, preserve both it and the parked file.
+            _move_exclusively(parked, destination, directory)
+            raise
+
+        os.unlink(parked, dir_fd=directory)
+    finally:
+        try:
+            os.rmdir(slot, dir_fd=directory)
+        except OSError as error:
+            if error.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+                raise
+
+
+def recover_output(path, directory_identity):
+    """
+    Resolve an interrupted guarded replacement while holding the run lock.
+
+    Restore a parked predecessor if the public name is vacant. Its name
+    identifies the intended replacement by digest. A competing file
+    leaves both versions in place for the operator.
+    """
+    with _output_directory(path.parent, directory_identity) as directory:
+        target = path if directory is None else Path(path.name)
+        slot = target.with_name(f'.previous-{target.name}')
+        if not os.path.lexists(path.parent / slot.name):
+            return
+
+        journal = contained_path(path.parent, slot.name)
+        entries = list(journal.iterdir())
+        if entries:
+            if len(entries) != 1 or not re.fullmatch('[0-9a-f]{64}', entries[0].name):
+                raise OSError(f'Unrecognized replacement journal for {path.name}.')
+
+            parked = slot / entries[0].name
+            try:
+                _move_exclusively(parked, target, directory)
+            except FileExistsError:
+                # A process can stop between linking and unlinking during
+                # POSIX restoration, leaving two copies of the predecessor.
+                digest = _output_digest(target, directory)
+                if digest != parked.name and digest != _output_digest(parked, directory):
+                    raise OSError(f'Another file occupies the interrupted {path.name}.')
+
+                archive = target.with_name(f'.retained-{target.name}-{uuid.uuid4().hex}')
+                _move_exclusively(parked, archive, directory)
+
+        os.rmdir(slot, dir_fd=directory)
 
 
 @contextmanager
@@ -261,8 +351,8 @@ def atomic_output(
     identity binds staging, publication and cleanup to that parent.
     Set retain_on_error to keep a completed replacement for recovery too.
     For a replacement, previous can supply the expected digest and file
-    identity. The staged file becomes eligible for publication only while
-    the destination still matches that version.
+    identity. A guarded replacement parks the occupant, verifies it and
+    fills the name exclusively. recover_output reconciles it after a crash.
     POSIX filesystems must support hard links for exclusive publication.
     """
     if directory_identity is not None and staging_dir not in (None, path.parent):
@@ -300,9 +390,8 @@ def atomic_output(
 
             if replace:
                 if previous is not None:
-                    _check_output_version(destination, directory, previous)
-
-                if directory is None:
+                    _replace_owned(staged, destination, directory, previous)
+                elif directory is None:
                     if directory_identity is not None:
                         contained_path(path.parent, path.name)
                     os.replace(staged, destination)

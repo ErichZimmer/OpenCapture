@@ -49,10 +49,10 @@ frame saved under an alternate name. For example, a mapping from
 `images/cam0/unpaired_000003.tif` to `images/cam0/pair_000001_a.tif`
 marks sample 1 of cam0 as disputed. The `disputed_claims` mapping records
 the camera, sample and role by claimed path. The writer tracks verified
-roles at receipt. When a role repeats, `submit` records the dispute at receipt and checkpoints
-it before returning, including when the image or its metadata is rejected. Recovery
-can identify the disputed sample even if the receipt was rejected and the
-process stopped immediately afterward.
+roles at receipt. Each repeated role checkpoints the disputed sample and
+current receipt counts before `submit` returns. Two rejected duplicates
+of the same role therefore both contribute to the recovered count. A
+checkpoint storage error is observable through `check` and `finish`.
 Exclude every disputed sample from pair processing, even when both A and B
 filenames exist.
 
@@ -94,8 +94,10 @@ adapter can reuse its buffer. ImageIO v3 writes that array directly using
 the Pillow TIFF plugin with raw compression. ImageIO also decodes pixels
 during recovery. Both paths respect Pillow’s configured `MAX_IMAGE_PIXELS`
 limit. Pairing evidence must be UTF-8 encodable and fit in one CSV field.
-The writer accepts up to the host's configured `csv.field_size_limit()`
-characters, normally 131072.
+Pairing evidence has a portable maximum of 131072 characters. If the
+capture host sets a smaller CSV field limit, that limit also applies.
+The default Python CSV reader can reopen captures from hosts that have
+raised their field limit.
 
 The queue holds up to eight waiting images by default and accepts a
 positive `queue_size`. One background thread encodes the images. It flushes
@@ -156,10 +158,16 @@ The writer creates the frozen plan, empty index and first `in_progress`
 report exclusively in the new run directory. After draining it checks the
 frozen snapshot’s SHA-256 digest, decodes the published TIFFs, and checks
 their identities and embedded receipts against the index. A damaged TIFF
-or a displaced snapshot or TIFF disqualifies success. Before replacing
-`run.yaml`, the writer checks the identity and digest of its last published
-report, including any dispute checkpoint. A displaced index or image
-directory leaves the run in progress for recovery.
+or a displaced snapshot or TIFF disqualifies success. The writer tracks
+the file identity of its index throughout reconstruction. It also tracks
+the identity and digest of the last report, including dispute checkpoints.
+
+While holding the run lock, the publisher parks the current metadata file
+in a private directory, checks that file's ownership, and installs the
+completed replacement exclusively. A direct reader can briefly find the
+metadata name vacant. A competing file keeps its name. If the publisher
+cannot restore the predecessor, it remains in `.previous-run.yaml/` or
+`.previous-frames.csv/`.
 
 Success requires start evidence, terminal `IDLE`,
 exact counts from every camera, verified A/B roles where applicable, and
@@ -174,8 +182,12 @@ indexed TIFF to confirm its receipt. A missing or displaced file raises
 `DatasetWriteError` so the caller can restore the dataset and retry. For an
 `in_progress` run, recovery performs the following steps.
 
-1. Read the published TIFFs. Check the embedded run and camera identity,
-   path and format, and decode the pixels.
+1. Check the frozen snapshot against the report. New snapshots record the
+   run ID in a YAML comment, so two captures with identical plans can still
+   be distinguished after moving a directory. For a renamed legacy run
+   without that comment, a readable TIFF receipt must identify the run
+   and conflicting run IDs require inspection. Recovery checks each TIFF's run ID,
+   camera, path and format, then decodes its pixels.
 2. Rebuild `frames.csv` from those TIFFs through a temporary file. This
    restores omitted or torn rows, including their timestamps. When multiple
    published files claim one camera acquisition order, recovery lists every
@@ -200,6 +212,13 @@ indexed TIFF to confirm its receipt. A missing or displaced file raises
 A complete staged dispute checkpoint carries its SHA-256 digest in its
 filename. Recovery merges its claims and received counts even when the
 process stopped before replacing `run.yaml`.
+
+After an interrupted metadata replacement, recovery restores the parked
+file if its public name is vacant. The parked filename holds the digest
+of the intended replacement. If the public file matches either version,
+recovery keeps the parked copy under `.retained-…` for inspection. If a
+third version occupies the public name, recovery stops with both files
+available.
 
 Calling `recover_run` again on a previously scanned run reconciles the
 current TIFFs. A temporarily absent frame rejoins the index when restored,
