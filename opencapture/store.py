@@ -144,20 +144,38 @@ def write_bytes(path, encoded, *, staging_dir=None):
 
 
 def _write_bytes(path, encoded, staging_dir, prefix):
+    with atomic_output(path, staging_dir=staging_dir, prefix=prefix) as target:
+        target.write(encoded)
+
+
+@contextmanager
+def atomic_output(path, *, replace=True, staging_dir=None, prefix='.write-'):
+    """
+    Yield a binary file and publish its flushed contents on normal exit.
+
+    By default the temporary file is a sibling of the destination.
+    With replace=False, publication raises FileExistsError on collision.
+    POSIX filesystems must support hard links for exclusive publication.
+    """
     staged = None
     try:
         with tempfile.NamedTemporaryFile(
             'wb',
-            dir=staging_dir,
+            dir=path.parent if staging_dir is None else staging_dir,
             prefix=prefix,
             delete=False,
         ) as target:
             staged = Path(target.name)
-            target.write(encoded)
+            yield target
             target.flush()
             os.fsync(target.fileno())
 
-        os.replace(staged, path)
+        if replace:
+            os.replace(staged, path)
+        elif os.name == 'nt':
+            os.rename(staged, path)
+        else:
+            os.link(staged, path)
     finally:
         if staged is not None:
             staged.unlink(missing_ok=True)
