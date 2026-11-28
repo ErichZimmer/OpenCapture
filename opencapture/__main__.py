@@ -14,7 +14,7 @@ from .capture_rig import BaslerOpenSyncRig, FixtureRig
 from .discovery import DeviceInventory
 from .experiment import load_experiment
 from .hardware import hardware_rig_factory
-from .project_folders import default_project_root, outside_state
+from .project_folders import app_data_root, default_project_root, outside_state
 from .store import ROOT
 from .user_state import MANIFEST, UserState
 from .validation import ProjectError
@@ -45,7 +45,7 @@ def main(argv=None):
             root = (
                 args.projects
                 or os.environ.get('OPENCAPTURE_PROJECT_ROOT')
-                or default_project_root((Path.home() / '.opencapture').resolve())
+                or default_project_root(app_data_root())
             )
             plan = load_experiment(args.experiment, {ROOT['id']: root})
             print(json.dumps(plan.as_dict(), indent=2))
@@ -58,7 +58,7 @@ def main(argv=None):
 
 
 def _discover_devices():
-    state_root = (Path.home() / '.opencapture').resolve()
+    state_root = app_data_root()
     registry = None
     if (state_root / MANIFEST).exists():
         state = UserState(state_root, initialize=False)

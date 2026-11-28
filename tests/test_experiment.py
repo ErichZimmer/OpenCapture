@@ -6,12 +6,14 @@ import tempfile
 import unittest
 from contextlib import contextmanager
 from dataclasses import FrozenInstanceError
+from fractions import Fraction
 from pathlib import Path
 from unittest.mock import call, patch
 
 import yaml
 
 from opencapture import experiment
+from opencapture.app import create_app
 from opencapture.experiment import MAX_YAML_BYTES, load_experiment, load_project_plan
 from opencapture.project_folders import capture_destination
 from opencapture.store import MAX_RECORD_BYTES, SAMPLES, read_record
@@ -325,9 +327,16 @@ class ExperimentTests(unittest.TestCase):
                 self.assertEqual(pulses, [delay, delay + 60])
 
         for delay, jitter in ((1e17, 10.25), (1e18, 80.25)):
-            with self.subTest(delay=delay), self.assertRaises(ProjectError):
+            with self.subTest(delay=delay):
                 profile.update(triggerDelayUs=delay, triggerJitterUs=jitter)
-                self.resolve()
+                sequence = self.resolve().as_dict()['sequence']
+                first = int(delay) + math.ceil(jitter)
+                pulses = [
+                    event['offset_us']
+                    for event in sequence['events_per_sample']
+                    if event['illumination_output']
+                ]
+                self.assertEqual(pulses, [first, first + 60])
 
         profile.update(triggerDelayUs=1e18, triggerJitterUs=0)
         events = self.resolve().as_dict()['sequence']['events_per_sample']
@@ -356,13 +365,48 @@ class ExperimentTests(unittest.TestCase):
                 self.assertIsInstance(pulse['offset_us'], int)
                 self.assertEqual(pulse['offset_us'], int(delay) + 1)
 
-        # Rounding down starts before opening. Rounding up leaves too
-        # little time before the guaranteed close for the complete pulse.
-        for jitter, exposure in ((0.25, 3), (1.5, 4)):
+        profile.update(triggerDelayUs=2**53, triggerJitterUs=0.25)
+        pulse = self.resolve().as_dict()['sequence']['events_per_sample'][-1]
+        self.assertEqual(pulse['offset_us'], 2**53 + 1)
+
+        # Only a fractional start fits, above the fractional precision of
+        # a JSON float at this magnitude.
+        for jitter, exposure in ((0.5, 2), (1.5, 4)):
             with self.subTest(jitter=jitter), self.assertRaises(ProjectError):
                 profile.update(triggerDelayUs=2**53, triggerJitterUs=jitter)
                 camera['exposure_us'] = exposure
                 self.resolve()
+
+    def test_aligned_autocorrelation_pulses_with_a_fractional_opening(self):
+        capture = self.document['capture']
+        capture.update(mode='autocorrelation', interframe_us=60)
+        camera = self.document['cameras'][0]
+        delay = 0.3333333333333333
+        camera['profile']['triggerDelayUs'] = delay
+
+        events = self.resolve().as_dict()['sequence']['events_per_sample']
+        pulses = [event for event in events if event['illumination_output']]
+        durations = [pulse['illumination_duration_us'] for pulse in pulses]
+        self.assertEqual([pulse['offset_us'] for pulse in pulses], [1, 61])
+        self.assertEqual(durations, [1, 1])
+
+        # This window admits fractional starts only.
+        camera['exposure_us'] = 61
+        self.document['opensync']['laser_profile']['minDurationUs'] = 0.99
+        events = self.resolve().as_dict()['sequence']['events_per_sample']
+        first, second = [
+            Fraction(str(event['offset_us']))
+            for event in events
+            if event['illumination_output']
+        ]
+        opening = Fraction(str(delay))
+        self.assertGreaterEqual(first, opening)
+        self.assertEqual(second - first, 60)
+        self.assertLessEqual(second + Fraction('0.99'), opening + 61)
+
+        self.document['opensync']['laser_profile']['minDurationUs'] = 1
+        with self.assertRaises(ProjectError):
+            self.resolve()
 
     def test_fractional_delay_at_the_shutter_close_boundary(self):
         self.document['capture'].update(mode='autocorrelation', interframe_us=60)
@@ -474,7 +518,9 @@ class ExperimentTests(unittest.TestCase):
         }
         saved['cameraProfiles'][0]['triggerJitterUs'] = 1e-6
         saved['profiles'][0].update(triggerChannels=2, gateChannels=0)
+        self.document['name'] = ' Jet\u00a0A '
         project.update(
+            name=self.document['name'],
             setupVersion=2,
             setupRecords=saved,
             acquisition={
@@ -520,6 +566,7 @@ class ExperimentTests(unittest.TestCase):
             start='physical',
         )
         self.assertEqual(project_plan, yaml_plan)
+        self.assertEqual(project_plan.as_dict()['name'], 'Jet\u00a0A')
         self.assertEqual(project_plan.as_dict()['capture']['on_overtrigger'], 'stop')
 
         saved['cameraProfiles'][0]['minExposureUs'] = 9999
@@ -577,6 +624,40 @@ class ExperimentTests(unittest.TestCase):
 
                 with self.assertRaises(ProjectError):
                     load_project_plan(self.root, self.roots, destination)
+
+    def test_workspace_and_planner_require_valid_saved_settings(self):
+        projects = self.root / 'projects'
+        app = create_app(
+            projects,
+            demo=True,
+            profile_root=self.root / 'profiles',
+        )
+        client = app.test_client()
+
+        folder = projects / 'jet-experiment'
+        manifest = folder / 'project.json'
+        project = read_record(manifest)
+        project['acquisition']['interframeUs'] = 400
+        manifest.write_text(json.dumps(project), encoding='utf-8')
+
+        url = '/api/projects/jet-experiment'
+        destination = self.document['destination']
+        self.assertEqual(client.get(url).status_code, 200)
+        plan = load_project_plan(folder, self.roots, destination)
+        self.assertEqual(plan.as_dict()['name'], project['name'])
+
+        for field, value in (('imageLayout', None), ('projectType', 'invalid')):
+            with self.subTest(field=field):
+                invalid = project.copy()
+                if value is None:
+                    del invalid[field]
+                else:
+                    invalid[field] = value
+                manifest.write_text(json.dumps(invalid), encoding='utf-8')
+
+                self.assertEqual(client.get(url).status_code, 409)
+                with self.assertRaises(ProjectError):
+                    load_project_plan(folder, self.roots, destination)
 
     def test_zero_channel_profile_requires_disabled_legacy_inputs(self):
         catalog = read_record(SAMPLES / 'opensync.json')
@@ -945,6 +1026,37 @@ class ExperimentTests(unittest.TestCase):
 
             selected = capture_destination(self.roots, 'projects', 'runs')
             self.assertEqual(selected, (self.root / 'runs').resolve())
+
+    def test_destination_excludes_app_data_by_directory_identity(self):
+        state = self.root / 'AppState'
+        (state / 'files').mkdir(parents=True)
+        alias = self.root / 'state-alias'
+        (alias / 'files').mkdir(parents=True)
+        stat = Path.stat
+        readable = True
+
+        # Model a filesystem exposing the same directory under two names.
+        def stat_path(path, *, follow_symlinks=True):
+            if follow_symlinks and path.is_relative_to(alias):
+                if path == alias and not readable:
+                    raise PermissionError('Directory attributes are unavailable')
+                path = state / path.relative_to(alias)
+            return stat(path, follow_symlinks=follow_symlinks)
+
+        with (
+            redirected_app_data(self.root, state),
+            patch.object(Path, 'stat', stat_path),
+        ):
+            for folder in ('state-alias', 'state-alias/files'):
+                with self.subTest(folder=folder), self.assertRaises(ProjectError):
+                    capture_destination(self.roots, 'projects', folder)
+
+            readable = False
+            with self.assertRaises(ProjectError):
+                capture_destination(self.roots, 'projects', 'state-alias/files')
+
+            sibling = capture_destination(self.roots, 'projects', 'runs')
+            self.assertEqual(sibling, (self.root / 'runs').resolve())
 
     @unittest.skipUnless(os.name == 'nt', 'Windows extended-length paths')
     def test_extended_path_excludes_app_data_and_its_children(self):

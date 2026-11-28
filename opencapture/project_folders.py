@@ -11,6 +11,14 @@ from filelock import FileLock
 from .validation import ProjectError
 
 
+def app_data_root():
+    try:
+        return (Path.home() / '.opencapture').resolve()
+    except RuntimeError as error:
+        message = 'Cannot resolve the OpenCapture app-data directory.'
+        raise ProjectError(message, 403) from error
+
+
 def default_project_root(state_root):
     return state_root.parent / 'OpenCapture Projects'
 
@@ -39,15 +47,44 @@ def _check_outside_state(folder, state_root):
     if state_root is None:
         return
 
-    if os.name == 'nt':
-        folder = PureWindowsPath(windows_extended_path(folder))
-        state_root = PureWindowsPath(windows_extended_path(state_root))
+    message = 'Choose a project directory outside the OpenCapture app-data folder.'
+    try:
+        state = state_root.stat()
+    except FileNotFoundError:
+        # On first launch there is no directory identity to compare yet.
+        if os.name == 'nt':
+            folder = PureWindowsPath(windows_extended_path(folder))
+            state_root = PureWindowsPath(windows_extended_path(state_root))
+        if folder.is_relative_to(state_root):
+            raise ProjectError(message, 403)
+        return
 
-    if folder.is_relative_to(state_root):
-        raise ProjectError(
-            'Choose a project directory outside the OpenCapture app-data folder.',
-            403,
-        )
+    accessible_child = None
+    for ancestor in (folder, *folder.parents):
+        try:
+            selected = ancestor.stat()
+        except FileNotFoundError:
+            continue
+        except PermissionError:
+            if accessible_child is None:
+                raise
+
+            # A traversable ancestor can deny attribute access. If it is
+            # app-data, its accessible child has the same identity via
+            # the app-data path too.
+            child, child_stat = accessible_child
+            relative = child.relative_to(ancestor)
+            try:
+                counterpart = (state_root / relative).stat()
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            matches = os.path.samestat(child_stat, counterpart)
+        else:
+            matches = os.path.samestat(state, selected)
+            accessible_child = ancestor, selected
+
+        if matches:
+            raise ProjectError(message, 403)
 
 
 def folder_part(name):
@@ -163,7 +200,7 @@ def capture_destination(roots, root_id, relative):
     if not isinstance(relative, str):
         raise ProjectError('Choose a folder relative to the capture root.')
 
-    state = (Path.home() / '.opencapture').resolve()
+    state = app_data_root()
     root = outside_state(roots[root_id], state)
     folder = root
     parts = relative.split('/') if relative else ()

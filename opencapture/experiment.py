@@ -10,6 +10,7 @@ import yaml
 
 from .profiles import PROFILE_CATEGORIES, validate_profile
 from .project_folders import (
+    app_data_root,
     capture_destination,
     folder_part,
     outside_state,
@@ -28,11 +29,13 @@ from .store import (
 from .validation import (
     ACQUISITION_DEFAULTS,
     CAMERA_SLOTS,
+    SETTINGS,
     ProjectError,
     acquisition_settings,
     camera_identity,
     catalog_index,
     object_fields,
+    settings_changes,
     validate_cameras,
     validate_synchronizer,
 )
@@ -393,7 +396,7 @@ def _resolve(document, roots, directory=None):
     version = document['schema_version']
     if type(version) is not int or version != 1:
         raise ProjectError('Unsupported experiment schema version.')
-    name = _text(document['name'], 'experiment name')
+    name = settings_changes({'name': document['name']})['name']
 
     destination = document['destination']
     object_fields(destination, ('root', 'folder'), ('root', 'folder'))
@@ -601,8 +604,7 @@ def load_project_plan(
     Invalid settings raise ProjectError. File access may raise OSError.
     This reads saved records without opening devices or a profile library.
     """
-    state = (Path.home() / '.opencapture').resolve()
-    folder = outside_state(folder, state)
+    folder = outside_state(folder, app_data_root())
     project = _saved_record(contained_path(folder, 'project.json'))
     try:
         schema = project['schemaVersion']
@@ -625,6 +627,9 @@ def load_project_plan(
             or type(project.get('sampleFrames')) is not bool
         ):
             raise ProjectError('Unsupported or inconsistent project.json.', 409)
+
+        settings = {key: project[key] for key in SETTINGS}
+        settings_changes(settings)
 
         categories = (*DEVICE_TYPES, *PROFILE_CATEGORIES.values())
         legacy = contained_path(folder, 'opensync.json')

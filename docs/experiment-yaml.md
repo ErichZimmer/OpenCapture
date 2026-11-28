@@ -81,10 +81,12 @@ and `illumination_duration_us`. Coincident edges share one event.
 The planner delays illumination until every camera shutter is open. It
 uses the camera profile's trigger delay and jitter bounds to find the
 common exposure window. Both autocorrelation pulses must finish within
-that window. Whole-microsecond offsets are recorded as integers. Validation
-checks that the recorded offsets preserve pulse separation and keep each
-complete pulse inside the guaranteed exposure window. Unspecified delay,
-jitter and blind time contribute zero to these nominal calculations.
+that window. If the earliest opening cannot be recorded with the exact
+programmed spacing, the planner can move both pulses later within the
+window. For example, with a 0.3333333333333333 µs trigger delay and a
+300 µs exposure, two 1 µs pulses can start at 1 and 61 µs. The plan
+stores whole microseconds as integers. Unspecified delay, jitter and blind
+time contribute zero to these nominal calculations.
 
 For a diode, the plan uses the positive minimum pulse duration in its
 profile. Otherwise it uses 1 µs, reduced to the profile maximum if
@@ -167,8 +169,10 @@ in that order. With the default app-data location this is
 `~/OpenCapture Projects`. Use an empty `folder`
 for the root itself or a slash-separated relative path to an existing,
 writable directory. The planner checks each component for traversal,
-links and unsafe folder names, and keeps datasets outside
-`~/.opencapture`. A future writer must recheck access before creation.
+links and unsafe folder names. It checks directory identities to exclude
+`~/.opencapture` and its children even on filesystems with alternate
+spellings for the same directory. A future writer must recheck access
+before creation.
 
 Python callers use `load_experiment(path, roots)` or
 `load_project_plan(folder, roots, destination)` from
@@ -178,8 +182,10 @@ Both return a frozen `CapturePlan`. Call `as_dict()` to obtain a detached
 copy for the acquisition service or reporting.
 
 The project resolver checks the workspace project ID, positive integer
-revision and boolean `sampleFrames` field in `project.json` before using
-the saved equipment. Definitions in `setupRecords` take precedence over
+revision, boolean `sampleFrames` field and all required workspace settings
+in `project.json` before using the saved equipment. Both entry points use
+the workspace name rules, including support for Unicode names with internal
+nonbreaking spaces. Definitions in `setupRecords` take precedence over
 those in the local `opensync.json` catalog. Within each source, an
 equipment ID must be unique in its category. V2 projects can supply all
 assigned equipment in `setupRecords` alone. Existing projects supply

@@ -1,3 +1,4 @@
+import math
 from fractions import Fraction
 
 from .validation import CAMERA_OUTPUT_FUNCTIONS, CAMERA_SLOTS, ProjectError
@@ -170,20 +171,51 @@ def _validate_light_timing(capture, laser, outputs, durations, period):
             raise ProjectError('A light output is still active at its next pulse.')
 
 
-def _pulse_offset(first, spacing):
-    offset = first + spacing
-    if offset.denominator == 1:
-        return int(offset)
+def _recorded_offsets(start, shifts):
+    offsets = []
+    for shift in shifts:
+        exact = start + shift
+        emitted = int(exact) if exact.denominator == 1 else float(exact)
+        if _exact_number(emitted) != exact:
+            return None
+        offsets.append(emitted)
 
-    # Fractional offsets are emitted as JSON decimals. Compare the two
-    # serialized values in the same units as the equipment profiles.
-    emitted = float(offset)
-    separation = _exact_number(emitted) - _exact_number(float(first))
-    if separation != spacing:
-        message = 'The pulse offsets cannot represent the programmed spacing.'
-        raise ProjectError(message)
+    return offsets
 
-    return emitted
+
+def _light_offsets(capture, durations, window):
+    earliest, close = window
+    shifts = [0] if len(durations) == 1 else [0, capture['interframe_us']]
+    paired = capture['mode'] == 'double_exposure_ab'
+    latest = min(
+        close - _exact_number(width) - (0 if paired else shift)
+        for width, shift in zip(durations, shifts)
+    )
+    if earliest > latest:
+        raise ProjectError('The light pulses must fit in every camera exposure.')
+
+    offsets = _recorded_offsets(earliest, shifts)
+    if offsets is not None:
+        return offsets
+
+    whole = math.ceil(earliest)
+    if whole <= latest:
+        return [whole + shift for shift in shifts]
+
+    # No whole microsecond fits. The last offset has the coarsest float
+    # resolution. Its serialized decimals determine the possible starts.
+    # A 15-significant-digit decimal there round-trips at both offsets.
+    span = shifts[-1]
+    last = float(earliest + span)
+    while (start := _exact_number(last) - span) <= latest:
+        if start >= earliest:
+            offsets = _recorded_offsets(start, shifts)
+            if offsets is not None:
+                return offsets
+        last = math.nextafter(last, math.inf)
+
+    message = 'The pulse offsets cannot be represented inside the exposure.'
+    raise ProjectError(message)
 
 
 def _sample_events(capture, cameras, light_outputs, durations, window):
@@ -192,20 +224,11 @@ def _sample_events(capture, cameras, light_outputs, durations, window):
     triggers = {0: 'A', spacing: 'B'} if paired else {0: capture['mode']}
     camera_outputs = [camera['opensync_output'] for camera in cameras]
 
-    shutter_open, shutter_close = window
-    lights = {}
-    for index, output in enumerate(light_outputs):
-        offset = spacing if index else 0
-        pulse_start = _pulse_offset(shutter_open, offset)
-
-        trigger_offset = offset if paired else 0
-        relative_start = _exact_number(pulse_start) - trigger_offset
-        relative_end = relative_start + _exact_number(durations[index])
-        if relative_start < shutter_open or relative_end > shutter_close:
-            message = 'The light pulses must fit in every camera exposure.'
-            raise ProjectError(message)
-
-        lights[pulse_start] = output, durations[index]
+    offsets = _light_offsets(capture, durations, window)
+    lights = {
+        offset: (output, width)
+        for offset, output, width in zip(offsets, light_outputs, durations)
+    }
 
     events = []
     for offset in sorted(triggers.keys() | lights.keys()):

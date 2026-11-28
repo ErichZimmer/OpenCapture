@@ -171,6 +171,30 @@ class CommandTests(unittest.TestCase):
             self.assert_validation_error(args)
             self.assert_validation_error([*args, '--projects', str(loop)])
 
+    def test_validate_reports_an_app_data_loop_for_both_root_selections(self):
+        contents = yaml.safe_dump(experiment_document())
+        self.path.write_text(contents, encoding='utf-8')
+        default_root = self.root / 'OpenCapture Projects'
+        (default_root / 'runs').mkdir(parents=True)
+
+        # Python 3.11 and 3.12 report a symlink loop as RuntimeError.
+        state = self.root / '.opencapture'
+        resolve = Path.resolve
+
+        def resolve_path(path, strict=False):
+            if path == state:
+                raise RuntimeError('Symlink loop')
+            return resolve(path, strict=strict)
+
+        with (
+            patch.object(Path, 'home', return_value=self.root),
+            patch.object(Path, 'resolve', resolve_path),
+            patch.dict(os.environ),
+        ):
+            os.environ.pop('OPENCAPTURE_PROJECT_ROOT', None)
+            self.assert_validation_error(['validate', str(self.path)])
+            self.assert_validation_error(self.argv)
+
     def test_validate_rejects_invalid_unicode_escapes(self):
         document = yaml.safe_dump(experiment_document())
         for escape in (r'\UFFFFFFFF', r'\uD800', r'\uDC00'):
