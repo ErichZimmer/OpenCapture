@@ -10,6 +10,7 @@ import csv
 import io
 import json
 import os
+import stat
 import tempfile
 import threading
 import time
@@ -76,8 +77,13 @@ def _run_lock(folder):
     )
 
 
+def _image_path(layout, camera, name):
+    if layout == 'Single folder':
+        return f'images/{camera}_{name}'
+    return f'images/{camera}/{name}'
+
+
 def _frame_path(layout, row):
-    camera = row['camera']
     order = row['acquisition_order']
     sample = row['sample']
     if row['pairing'] == 'verified':
@@ -89,9 +95,25 @@ def _frame_path(layout, row):
         number = order if sample is None else sample
         name = f'frame_{number:06d}.tif'
 
-    if layout == 'Single folder':
-        return f'images/{camera}_{name}'
-    return f'images/{camera}/{name}'
+    return _image_path(layout, row['camera'], name)
+
+
+def _collision_row(layout, row):
+    order = row['acquisition_order']
+    pairing = row['pairing']
+    if pairing == 'verified':
+        pairing = 'unpaired'
+        filename = f'unpaired_{order:06d}.tif'
+    else:
+        filename = f'received_{order:06d}.tif'
+
+    return {
+        **row,
+        'path': _image_path(layout, row['camera'], filename),
+        'sample': None,
+        'exposure': None,
+        'pairing': pairing,
+    }
 
 
 def _frame_row(camera, order, sample, exposure, verified, report):
@@ -162,7 +184,7 @@ def _initial_report(plan, run_id, layout):
         }
 
     return {
-        'schema_version': 1,
+        'schema_version': 2,
         'run_id': run_id,
         'image_layout': layout,
         'experiment': 'experiment.yaml',
@@ -170,6 +192,7 @@ def _initial_report(plan, run_id, layout):
         'mode': plan['capture']['mode'],
         'samples': plan['capture']['samples'],
         'cameras': cameras,
+        'path_collisions': {},
         'received_exact': False,
         'created_at': _now(),
         'started_at': None,
@@ -314,16 +337,19 @@ class DatasetWriter:
             finally:
                 image.close()
 
-    def _publish(self, row, image):
+    def _publish(self, row, image, *, claim=None):
         path = contained_path(self.folder, row['path'])
-        description = json.dumps({'run_id': self.folder.name, 'frame': row})
+        description = {'run_id': self.folder.name, 'frame': row}
+        if claim is not None:
+            description['collision'] = claim
+
         try:
             with atomic_output(path, replace=False, prefix='.frame-') as output:
                 image.save(
                     output,
                     format='TIFF',
                     compression='raw',
-                    tiffinfo={270: description},
+                    tiffinfo={270: json.dumps(description)},
                 )
         except OSError as error:
             # A share can report an I/O error after publishing the file.
@@ -336,14 +362,13 @@ class DatasetWriter:
         try:
             self._publish(row, image)
         except FileExistsError as error:
-            if row['pairing'] != 'verified':
-                raise
-
-            # Preserve the incoming pixels without assigning a second A or B.
             collision = error
-            row.update(pairing='unpaired', sample=None, exposure=None)
-            row['path'] = _frame_path(self._report['image_layout'], row)
-            self._publish(row, image)
+            occupied = row['path']
+            claim = {'sample': row['sample'], 'exposure': row['exposure']}
+            row = _collision_row(self._report['image_layout'], row)
+
+            self._publish(row, image, claim=claim)
+            self._report['path_collisions'][row['path']] = occupied
 
         counts = self._report['cameras'][row['camera']]
         counts['saved'] += 1
@@ -362,7 +387,8 @@ class DatasetWriter:
             raise
 
         if collision is not None:
-            raise collision
+            message = f'A file already occupies {occupied}.'
+            raise FileExistsError(message) from collision
 
     def finish(
         self,
@@ -463,9 +489,13 @@ class DatasetWriter:
 
 
 def _published_row(path, folder, report):
-    with Image.open(path) as image:
-        if image.format != 'TIFF' or image.tag_v2.get(259) != 1:
+    if not stat.S_ISREG(path.stat().st_mode):
+        raise ValueError('Expected a regular TIFF file.')
+
+    with Image.open(path, formats=('TIFF',)) as image:
+        if image.tag_v2.get(259) != 1:
             raise ValueError('Expected an uncompressed TIFF.')
+
         envelope = json.loads(image.tag_v2[270])
         if envelope['run_id'] != report['run_id']:
             raise ValueError('Frame belongs to a different run.')
@@ -478,23 +508,41 @@ def _published_row(path, folder, report):
             raise ValueError('Invalid frame order.')
         _check_observations(row)
 
+        claim = envelope.get('collision', row)
         expected = _frame_row(
             row['camera'],
             order,
-            row['sample'],
-            row['exposure'],
-            row['pairing'] == 'verified',
+            claim['sample'],
+            claim['exposure'],
+            claim['exposure'] is not None,
             report,
         )
+
+        occupied = None
+        if 'collision' in envelope:
+            identity = (claim['sample'], claim['exposure'])
+            if identity != (expected['sample'], expected['exposure']):
+                raise ValueError('Invalid identity for the occupied path.')
+
+            occupied = expected['path']
+            expected = _collision_row(report['image_layout'], expected)
+
         if any(row[key] != value for key, value in expected.items()):
             raise ValueError('Inconsistent camera or frame identity.')
         if row['path'] != path.relative_to(folder).as_posix():
             raise ValueError('The frame path differs from its metadata.')
-        if image.mode not in _pixel_modes(row['pixel_format']):
+
+        pixel_format = row['pixel_format']
+        expected_bits = (8,) if pixel_format == 'Mono8' else (16,)
+        if (
+            image.mode not in _pixel_modes(pixel_format)
+            or image.tag_v2.get(258) != expected_bits
+            or image.tag_v2.get(262) != 1
+        ):
             raise ValueError('The image differs from its planned format.')
 
         image.load()
-        return row
+        return row, occupied
 
 
 def _rebuild_index(folder, report):
@@ -514,6 +562,7 @@ def _rebuild_index(folder, report):
         camera.update(saved=0, unpaired=0)
 
     issues = []
+    collisions = {}
     temporary_files = []
     for entry in folder.iterdir():
         if entry.name.startswith('.write-'):
@@ -534,18 +583,27 @@ def _rebuild_index(folder, report):
 
                 try:
                     path = contained_path(directory, path.name)
-                    row = _published_row(path, folder, report)
+                    row, occupied = _published_row(path, folder, report)
                     alias = row['camera']
                     order = row['acquisition_order']
                     if order in orders[alias]:
                         raise ValueError('Duplicate acquisition order.')
-                except (OSError, ValueError, KeyError, TypeError) as error:
+                except (
+                    OSError,
+                    ValueError,
+                    KeyError,
+                    TypeError,
+                    Image.DecompressionBombError,
+                ) as error:
                     if isinstance(error, OSError) and error.errno is not None:
                         raise
                     issues.append(f'{relative}: {error}')
                     continue
 
                 index.write(_csv_line(row[key] for key in FRAME_FIELDS))
+                if occupied is not None:
+                    collisions[relative] = occupied
+
                 orders[alias].add(order)
                 camera = cameras[alias]
                 camera['received'] = max(camera['received'], order)
@@ -554,6 +612,8 @@ def _rebuild_index(folder, report):
 
     report['index_issues'] = issues
     report['temporary_files'] = sorted(temporary_files)
+    if report['schema_version'] >= 2:
+        report['path_collisions'] = collisions
 
 
 def recover_run(folder):
@@ -569,7 +629,7 @@ def recover_run(folder):
     with _run_lock(folder):
         path = contained_path(folder, 'run.yaml')
         report = yaml.safe_load(path.read_text(encoding='utf-8'))
-        if report['schema_version'] != 1:
+        if report['schema_version'] not in (1, 2):
             raise ValueError('Unsupported dataset report schema.')
         if report['outcome'] in ('success', 'aborted', 'failed', 'interrupted'):
             return report

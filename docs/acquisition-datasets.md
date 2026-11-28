@@ -8,7 +8,7 @@ uses forward slashes and is relative to the run directory.
 | --- | --- |
 | `experiment.yaml` | Frozen, resolved plan with embedded equipment profiles, camera formats, trigger routing, expected frames and programmed sequence timing. The destination keeps the root ID and relative folder. |
 | `frames.csv` | One UTF-8 CSV row per indexed, published image. |
-| `run.yaml` | Version 1 report with the run ID, layout, timestamps, first and last known device states, counts and outcome. |
+| `run.yaml` | Version 2 report with the run ID, layout, timestamps, first and last known device states, counts, path collisions and outcome. |
 | `images/` | Uncompressed grayscale TIFFs. Mono8 uses an 8-bit sample. Mono10, Mono12 and Mono16 keep their original values in unsigned 16-bit samples. |
 
 ## Layout and frame identity
@@ -31,14 +31,27 @@ The writer indexes an image with incomplete
 evidence as `unpaired` and leaves sample and exposure blank. Device frame
 IDs and timestamps are recorded as observed. To select a pair, require
 both verified roles for the same run, camera and sample, and check the
-report for acquisition faults. If a second image claims an occupied
-verified role, its pixels are saved under an unpaired name and the
-collision fails the run. Exclude the disputed sample from pair processing.
+report for acquisition faults.
+
+If a frame's intended filename is occupied, the first file stays in place.
+A duplicate verified A/B role gets an `unpaired_000003.tif` name based on
+its acquisition order. Other collisions use `received_000003.tif`. Both
+names take the camera prefix in the Single folder layout. The incoming
+frame's index row leaves sample and exposure blank. The collision fails
+the run even if all received images were saved.
+
+The report's `path_collisions` mapping gives the occupied path for each
+frame saved under an alternate name. For example, a mapping from
+`images/cam0/unpaired_000003.tif` to `images/cam0/pair_000001_a.tif`
+marks sample 1 of cam0 as disputed. Exclude that sample from pair processing
+even when both A and B filenames exist.
 
 `device_timestamp_ticks` uses the camera clock. `host_timestamp_ns` is Unix
 time in nanoseconds from the host. A blank device field means unavailable.
 A zero counter or timestamp is preserved. The TIFF ImageDescription tag
-contains the run ID and the frame's full CSV metadata as JSON.
+contains the run ID and the frame's full CSV metadata as JSON. A frame
+saved after a collision also carries the originally claimed sample and
+exposure so recovery can reconstruct the occupied path.
 
 ## Using the writer
 
@@ -129,3 +142,7 @@ Running recovery again returns the published report. A crash during index
 reconstruction or before report replacement can be recovered by the same
 operation. If allocation stopped before the first `run.yaml` was published,
 the directory has no initialized writer or accepted frames.
+
+Recovery also reads version 1 reports and TIFFs. Those datasets can lack
+the original claim for a duplicate role. When a version 1 report records a
+collision, review the acquisition evidence before selecting pairs.

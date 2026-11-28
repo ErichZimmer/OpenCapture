@@ -240,17 +240,31 @@ class DatasetTests(unittest.TestCase):
         previous = writer.folder / 'images/cam7/frame_000001.tif'
         previous.write_bytes(b'existing file')
 
-        writer.submit('cam7', Image.new('L', (1, 1)))
+        writer.submit('cam7', Image.new('L', (1, 1), 129), sample=1)
         with self.assertRaises(DatasetWriteError) as failure:
             _finish(writer)
         self.assertIsInstance(failure.exception.__cause__, FileExistsError)
         self.assertEqual(previous.read_bytes(), b'existing file')
-        self.assertEqual(_rows(writer.folder), [])
+
+        (row,) = _rows(writer.folder)
+        self.assertEqual(row['path'], 'images/cam7/received_000001.tif')
+        self.assertEqual(row['sample'], '')
+        with Image.open(writer.folder / row['path']) as saved:
+            self.assertEqual(saved.getpixel((0, 0)), 129)
 
         report = recover_run(writer.folder)
         self.assertEqual(report['outcome'], 'failed')
+        self.assertIn(
+            'A file already occupies images/cam7/frame_000001.tif.',
+            report['causes'],
+        )
+        self.assertEqual(
+            report['path_collisions'],
+            {row['path']: 'images/cam7/frame_000001.tif'},
+        )
         camera = report['cameras']['cam7']
-        self.assertEqual((camera['expected'], camera['received'], camera['saved']), (1, 1, 0))
+        self.assertEqual(camera['received'], 1)
+        self.assertEqual(camera['saved'], 1)
 
     def test_duplicate_verified_role_keeps_both_images(self):
         self.document['capture']['mode'] = 'double_exposure_ab'
@@ -276,6 +290,48 @@ class DatasetTests(unittest.TestCase):
         report = recover_run(writer.folder)
         self.assertEqual(report['outcome'], 'failed')
         self.assertEqual(report['cameras']['cam7']['saved'], 2)
+        collisions = {rows[1]['path']: rows[0]['path']}
+        self.assertEqual(report['path_collisions'], collisions)
+
+    def test_recovery_identifies_the_disputed_pair_after_index_loss(self):
+        self.document['capture']['mode'] = 'double_exposure_ab'
+        writer = self.writer(image_layout='Single folder')
+        for exposure, value in (('A', 45), ('B', 52), ('A', 71)):
+            writer.submit(
+                'cam7',
+                Image.new('L', (1, 1), value),
+                sample=1,
+                exposure=exposure,
+                verified=True,
+            )
+
+        error = OSError('Report write failed')
+        with patch.object(os, 'replace', side_effect=error):
+            with self.assertRaisesRegex(OSError, 'Report write failed'):
+                _finish(writer)
+        (writer.folder / 'frames.csv').write_bytes(b'partial index')
+
+        report = recover_run(writer.folder)
+        self.assertEqual(report['outcome'], 'interrupted')
+        self.assertEqual(report['cameras']['cam7']['saved'], 3)
+        disputed = 'images/cam7_pair_000001_a.tif'
+        alternate = 'images/cam7_unpaired_000003.tif'
+        self.assertEqual(report['path_collisions'], {alternate: disputed})
+
+        expected = {
+            '1': ('verified', 45),
+            '2': ('verified', 52),
+            '3': ('unpaired', 71),
+        }
+        for row in _rows(writer.folder):
+            pairing, value = expected.pop(row['acquisition_order'])
+            self.assertEqual(row['pairing'], pairing)
+            with Image.open(writer.folder / row['path']) as saved:
+                self.assertEqual(saved.getpixel((0, 0)), value)
+        self.assertEqual(expected, {})
+
+        self.assertEqual(recover_run(writer.folder), report)
+        self.assertEqual(len(_rows(writer.folder)), 3)
 
     def test_capacity_and_encoding_errors_surface_after_drain(self):
         for error in (OSError(errno.ENOSPC, 'Disk full'), ValueError('TIFF encoder failed')):
@@ -419,13 +475,35 @@ class DatasetTests(unittest.TestCase):
 
         foreign = writer.folder / 'images/cam7_frame_000002.tif'
         foreign.write_bytes(b'unrelated file')
+        (writer.folder / 'images/unrelated.tif').mkdir()
         (writer.folder / 'frames.csv').write_bytes(b'torn csv')
         report = recover_run(writer.folder)
         self.assertEqual(report['outcome'], 'interrupted')
         self.assertEqual(report['cameras']['cam7']['saved'], 1)
-        self.assertEqual(len(report['index_issues']), 1)
+        self.assertEqual(len(report['index_issues']), 2)
         self.assertEqual(_rows(writer.folder)[0]['path'], 'images/cam7_frame_000001.tif')
         self.assertEqual(foreign.read_bytes(), b'unrelated file')
+
+    def test_recovery_of_a_version_one_run(self):
+        writer = self.writer()
+        path = writer.folder / 'run.yaml'
+        legacy = yaml.safe_load(path.read_text('utf-8'))
+        legacy['schema_version'] = 1
+        del legacy['path_collisions']
+        path.write_text(yaml.safe_dump(legacy), encoding='utf-8')
+
+        writer.submit('cam7', Image.new('L', (1, 1), 39))
+        with patch.object(os, 'replace', side_effect=OSError('Report full')):
+            with self.assertRaisesRegex(OSError, 'Report full'):
+                _finish(writer)
+
+        report = recover_run(writer.folder)
+        self.assertEqual(report['schema_version'], 1)
+        self.assertEqual(report['outcome'], 'interrupted')
+        self.assertEqual(report['cameras']['cam7']['saved'], 1)
+        (row,) = _rows(writer.folder)
+        with Image.open(writer.folder / row['path']) as saved:
+            self.assertEqual(saved.getpixel((0, 0)), 39)
 
     def test_interruptions_around_image_index_and_report_publication(self):
         self.plan()
