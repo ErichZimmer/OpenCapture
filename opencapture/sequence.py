@@ -1,4 +1,3 @@
-import math
 from fractions import Fraction
 
 from .validation import CAMERA_OUTPUT_FUNCTIONS, CAMERA_SLOTS, ProjectError
@@ -159,13 +158,14 @@ def _validate_light_timing(capture, laser, outputs, durations, period):
 
 def _pulse_offset(first, spacing):
     offset = first + spacing
-    if isinstance(offset, int):
-        return offset
+    if offset.denominator == 1:
+        return int(offset)
 
-    # Converting the exact profile time to a JSON number can round each edge.
+    # Fractional offsets are emitted as JSON decimals. Compare the two
+    # serialized values in the same units as the equipment profiles.
     emitted = float(offset)
-    separation = emitted - float(first)
-    if not math.isclose(separation, spacing):
+    separation = _exact_number(emitted) - _exact_number(float(first))
+    if separation != spacing:
         message = 'The pulse offsets cannot represent the programmed spacing.'
         raise ProjectError(message)
 
@@ -178,17 +178,19 @@ def _sample_events(capture, cameras, light_outputs, durations, window):
     triggers = {0: 'A', spacing: 'B'} if paired else {0: capture['mode']}
     camera_outputs = [camera['opensync_output'] for camera in cameras]
 
-    light_start, shutter_close = window
-    exposure_span = shutter_close - light_start
+    shutter_open, shutter_close = window
     lights = {}
     for index, output in enumerate(light_outputs):
         offset = spacing if index else 0
-        within_exposure = 0 if paired else offset
-        if within_exposure + _exact_number(durations[index]) > exposure_span:
+        pulse_start = _pulse_offset(shutter_open, offset)
+
+        trigger_offset = offset if paired else 0
+        relative_start = _exact_number(pulse_start) - trigger_offset
+        relative_end = relative_start + _exact_number(durations[index])
+        if relative_start < shutter_open or relative_end > shutter_close:
             message = 'The light pulses must fit in every camera exposure.'
             raise ProjectError(message)
 
-        pulse_start = _pulse_offset(light_start, offset)
         lights[pulse_start] = output, durations[index]
 
     events = []

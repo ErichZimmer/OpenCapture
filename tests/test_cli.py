@@ -93,6 +93,8 @@ class CommandTests(unittest.TestCase):
             (('capture', 'interframe_us'), 0),
             (('capture', 'interframe_us'), 60),
             (('capture', 'timing'), 'hardware'),
+            (('opensync', 'device'), 'opensync:'),
+            (('opensync', 'device'), 'opensync:   '),
             (('opensync', 'sequence_profile'), 'unverified'),
             (('opensync', 'trigger'), ['invalid']),
             (('opensync', 'gate'), []),
@@ -130,6 +132,20 @@ class CommandTests(unittest.TestCase):
         self.assert_invalid('capture: {')
         self.assert_invalid('capture: &loop [*loop]')
 
+    def test_validate_reports_a_loop_in_the_experiment_parent(self):
+        parent = self.root / 'loop'
+        path = parent / 'experiment.yaml'
+        args = ['validate', str(path), '--projects', str(self.root)]
+        try:
+            parent.symlink_to(parent, target_is_directory=True)
+        except OSError:
+            # Some Windows accounts cannot create links. Simulate the
+            # parent resolution error raised by Python 3.11 and 3.12.
+            with patch.object(Path, 'resolve', side_effect=RuntimeError):
+                self.assert_validation_error(args)
+        else:
+            self.assert_validation_error(args)
+
     def test_validate_rejects_invalid_unicode_escapes(self):
         document = yaml.safe_dump(experiment_document())
         for escape in (r'\UFFFFFFFF', r'\uD800', r'\uDC00'):
@@ -140,11 +156,14 @@ class CommandTests(unittest.TestCase):
 
     def assert_invalid(self, contents):
         self.path.write_text(contents, encoding='utf-8')
+        self.assert_validation_error(self.argv)
+
+    def assert_validation_error(self, args):
         with (
             redirect_stderr(io.StringIO()) as errors,
             self.assertRaises(SystemExit) as exit_status,
         ):
-            main(self.argv)
+            main(args)
 
         self.assertEqual(exit_status.exception.code, 2)
         self.assertIn('error:', errors.getvalue())

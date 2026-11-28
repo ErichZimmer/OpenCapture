@@ -210,8 +210,10 @@ def _profile(source, kind, directory, cache):
         if directory is None:
             raise ProjectError('Saved project profiles must be embedded.')
 
-        parts = [folder_part(part) for part in source.split('/')]
-        path = directory.joinpath(*parts)
+        *parents, filename = source.split('/')
+        parts = [folder_part(part) for part in parents if part != '.']
+        path = directory.joinpath(*parts, folder_part(filename))
+
         key = str(path)
         if key not in cache:
             canonical = resolve_selection(directory, path)
@@ -293,6 +295,11 @@ def _opensync(value, capture, directory, cache):
     if value.get('sequence_profile', SEQUENCE_PROFILE) != SEQUENCE_PROFILE:
         raise ProjectError('Unsupported OpenSync sequence profile.')
 
+    device = _text(value['device'], 'OpenSync device selector')
+    if device.startswith('opensync:'):
+        serial = _text(device.removeprefix('opensync:'), 'OpenSync serial')
+        device = f'opensync:{serial}'
+
     profile = _profile(value['profile'], 'synchronizer', directory, cache)
     trigger = _channels(
         value['trigger'],
@@ -315,7 +322,7 @@ def _opensync(value, capture, directory, cache):
     laser = _profile(value['laser_profile'], 'laser', directory, cache)
 
     return {
-        'device': _text(value['device'], 'OpenSync device selector'),
+        'device': device,
         'profile': profile,
         'laser_profile': laser,
         'outputs': value['outputs'],
@@ -422,7 +429,12 @@ def load_experiment(path, roots):
     filesystem failures may raise OSError. Resolution only reads files.
     """
     path = Path(path)
-    directory = path.parent.resolve(strict=True)
+    try:
+        directory = path.parent.resolve(strict=True)
+    except RuntimeError as error:
+        message = 'Cannot resolve the experiment directory.'
+        raise ProjectError(message) from error
+
     path = resolve_selection(directory, directory / path.name)
 
     contents = _read_input_bytes(path, MAX_YAML_BYTES)
@@ -510,6 +522,9 @@ def _project_document(project, ids, destination, start, on_overtrigger):
             channels = ['disabled'] * count
             if channels:
                 channels[0] = selection
+            elif selection != 'disabled':
+                message = f'The OpenSync profile has no {kind} input.'
+                raise ProjectError(message)
             selection = channels
         inputs[kind] = selection
 

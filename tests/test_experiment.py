@@ -275,10 +275,44 @@ class ExperimentTests(unittest.TestCase):
                 ]
                 self.assertEqual(pulses, [delay, delay + 60])
 
-        # Both an altered separation and coincident edges are invalid.
-        for delay in (1e17, 1e18):
+        for delay, jitter in ((1e17, 10.25), (1e18, 80.25)):
             with self.subTest(delay=delay), self.assertRaises(ProjectError):
-                profile['triggerDelayUs'] = delay
+                profile.update(triggerDelayUs=delay, triggerJitterUs=jitter)
+                self.resolve()
+
+        profile.update(triggerDelayUs=1e18, triggerJitterUs=0)
+        events = self.resolve().as_dict()['sequence']['events_per_sample']
+        offsets = [
+            event['offset_us']
+            for event in events
+            if event['illumination_output'] is not None
+        ]
+        self.assertEqual(offsets, [10**18, 10**18 + 60])
+
+    def test_serialized_pulse_stays_inside_the_guaranteed_exposure(self):
+        self.document['capture'].update(
+            mode='single_exposure',
+            timing='hardware',
+        )
+        self.document['opensync']['trigger'] = ['rising']
+        camera = self.document['cameras'][0]
+        camera['exposure_us'] = 3
+        profile = camera['profile']
+
+        for delay in (2**53, 1e16):
+            with self.subTest(delay=delay):
+                profile.update(triggerDelayUs=delay, triggerJitterUs=1.0)
+                plan = self.resolve().as_dict()
+                pulse = plan['sequence']['events_per_sample'][-1]
+                self.assertIsInstance(pulse['offset_us'], int)
+                self.assertEqual(pulse['offset_us'], int(delay) + 1)
+
+        # Rounding down starts before opening. Rounding up leaves too
+        # little time before the guaranteed close for the complete pulse.
+        for jitter, exposure in ((0.25, 3), (1.5, 4)):
+            with self.subTest(jitter=jitter), self.assertRaises(ProjectError):
+                profile.update(triggerDelayUs=2**53, triggerJitterUs=jitter)
+                camera['exposure_us'] = exposure
                 self.resolve()
 
     def test_fractional_delay_at_the_shutter_close_boundary(self):
@@ -463,6 +497,30 @@ class ExperimentTests(unittest.TestCase):
         manifest = self.root / 'project.json'
         manifest.write_text(json.dumps(project), encoding='utf-8')
 
+    def test_zero_channel_profile_requires_disabled_legacy_inputs(self):
+        catalog = read_record(SAMPLES / 'opensync.json')
+        profile = catalog['profiles'][0]
+        profile.update(triggerChannels=0, gateChannels=0)
+        local = self.root / 'opensync.json'
+        local.write_text(json.dumps(catalog), encoding='utf-8')
+        self.write_v2_project({})
+
+        destination = self.document['destination']
+        plan = load_project_plan(self.root, self.roots, destination).as_dict()
+        self.assertEqual(plan['opensync']['trigger'], [])
+        self.assertEqual(plan['opensync']['gate'], [])
+
+        manifest = self.root / 'project.json'
+        project = read_record(manifest)
+        for kind, active in (('trigger', 'rising'), ('gate', 'active-high')):
+            with self.subTest(kind=kind):
+                with patch.dict(project['synchronizer'], {kind: active}):
+                    contents = json.dumps(project)
+                manifest.write_text(contents, encoding='utf-8')
+
+                with self.assertRaises(ProjectError):
+                    load_project_plan(self.root, self.roots, destination)
+
     def test_saved_discovery_ids_must_match_the_selected_equipment(self):
         catalog = read_record(SAMPLES / 'opensync.json')
         local = self.root / 'opensync.json'
@@ -617,10 +675,19 @@ class ExperimentTests(unittest.TestCase):
 
     def test_profile_file_is_read_once_for_multiple_cameras(self):
         first = self.document['cameras'][0]
-        profile = self.root / 'profile.yaml'
+        directory = self.root / 'profiles'
+        directory.mkdir()
+        profile = directory / 'camera.yaml'
         profile.write_text(yaml.safe_dump(first['profile']), encoding='utf-8')
-        first['profile'] = profile.name
-        self.document['cameras'].append({**first, 'alias': 'cam6', 'serial': '42'})
+
+        first['profile'] = 'profiles/camera.yaml'
+        second = {
+            **first,
+            'alias': 'cam6',
+            'serial': '42',
+            'profile': './profiles/./camera.yaml',
+        }
+        self.document['cameras'].append(second)
         self.document['opensync']['outputs'][5] = 'camera-6'
 
         with patch.object(

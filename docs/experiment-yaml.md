@@ -81,8 +81,10 @@ and `illumination_duration_us`. Coincident edges share one event.
 The planner delays illumination until every camera shutter is open. It
 uses the camera profile's trigger delay and jitter bounds to find the
 common exposure window. Both autocorrelation pulses must finish within
-that window. Unspecified delay, jitter and blind time contribute zero to
-these nominal calculations.
+that window. Whole-microsecond offsets are recorded as integers. Validation
+checks that the recorded offsets preserve pulse separation and keep each
+complete pulse inside the guaranteed exposure window. Unspecified delay,
+jitter and blind time contribute zero to these nominal calculations.
 
 For a diode, the plan uses the positive minimum pulse duration in its
 profile. Otherwise it uses 1 µs, reduced to the profile maximum if
@@ -136,7 +138,8 @@ in the plan for subsequent device programming.
 
 A profile field accepts either an embedded OpenCapture profile record or a
 relative file name, for example `profile: profiles/camera-ace2.json`.
-Place referenced YAML or JSON files under the experiment directory.
+Place referenced YAML or JSON files under the experiment directory. Both
+`profiles/camera.json` and `./profiles/camera.json` select the same file.
 The existing library JSON format includes an optional matching `type`
 (`camera`, `laser` or `synchronizer`). Each file is read once during
 resolution. The snapshot contains the validated values. Camera exposure,
@@ -175,12 +178,13 @@ assigned equipment in `setupRecords` alone. Existing projects supply
 the exposure, sample timing, slot and output assignments. V2 has no stored
 pixel format, camera input or camera edge, so its plan uses Mono8, Line1
 and rising. Legacy scalar trigger and gate assignments select the first
-available input. Additional inputs default to disabled and a zero-channel
-profile has an empty assignment.
+available input. Additional inputs default to disabled. When the profile has
+zero inputs of that kind, only a disabled scalar or an empty list is valid.
 
 For a selected device with a discovery ID (`gentl:<vendor>:<serial>` or
 `opensync:<serial>`), the saved identity must agree with the ID. Serial
-numbers are case-sensitive. Older projects with opaque IDs use the saved
+numbers are case-sensitive. An `opensync:` selector requires a nonempty
+serial after the prefix. Older projects with opaque IDs use the saved
 serial. OpenSync registrations without a saved serial use the serial in
 the discovery ID or, for an opaque ID, the saved port. The caller can
 select `start` and `on_overtrigger` when resolving a project.
