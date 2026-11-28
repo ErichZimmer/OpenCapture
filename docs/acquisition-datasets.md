@@ -48,9 +48,10 @@ frame saved under an alternate name. For example, a mapping from
 `images/cam0/unpaired_000003.tif` to `images/cam0/pair_000001_a.tif`
 marks sample 1 of cam0 as disputed. The `disputed_claims` mapping records
 the camera, sample and role by claimed path. The writer tracks verified
-roles at receipt. Before encoding an image with a repeated claim, it
-checkpoints the dispute in the in-progress report. The dispute survives
-an encoder failure even when the duplicate has no TIFF or CSV row.
+roles at receipt. When a role repeats, `submit` checkpoints the dispute
+before validating the remaining metadata or queuing the image. Recovery
+can identify the disputed sample even if the receipt was rejected and the
+process stopped immediately afterward.
 Exclude every disputed sample from pair processing, even when both A and B
 filenames exist.
 
@@ -96,10 +97,10 @@ use the image directory allocated for that camera. Index creation checks
 the run directory identity.
 Each append verifies that the opened file is the index created for this run.
 Windows uses a non-replacing rename. POSIX requires hard-link support on
-the destination filesystem. If publication fails
-after flushing the TIFF, its temporary sibling retains the encoded pixels.
-The report lists it under `temporary_files`. Only published TIFFs count
-toward the saved total.
+the destination filesystem. If flushing, syncing, closing or publishing a
+completed TIFF fails, the writer retains its temporary sibling for recovery.
+The report lists the sibling under `temporary_files`. Only published TIFFs
+count toward the saved total.
 
 The acquisition service polls `writer.check()` between frames. A full queue
 or a write failure raises `DatasetWriteError` with the underlying exception.
@@ -109,7 +110,9 @@ capacity returns, the writer can accept subsequent frames from stopping
 cameras. The overflow remains visible through `check` and `finish`.
 If one camera supplies invalid metadata or its pixels fail to encode,
 the controller can still submit valid frames from draining cameras.
-The rejected frame and any filename collision keep the run unsuccessful.
+A CSV append failure also allows draining to continue. At finalization the
+writer rebuilds the index from published TIFFs and reports the append error.
+Frame rejections, index errors and filename collisions disqualify success.
 The report records the first occurrence of each type of writer failure.
 A failure to publish the report propagates to the caller.
 
@@ -139,11 +142,11 @@ camera has independent expected, received, saved and unpaired counts.
 Event support can be true, false or unknown (null). A supported event with
 a count of zero records an observation. Omitted support remains unknown.
 
-The writer publishes the frozen plan, empty index and image directories
-before the first `in_progress` report. After draining, it checks the
-identities of the run and its image directories before publishing the
-final report. A displaced image directory leaves the run in progress for
-recovery.
+The writer creates the frozen plan, empty index and first `in_progress`
+report exclusively in the new run directory. After draining, it checks
+the frame index and image directory identities. A displaced index or image
+directory leaves the run in progress for recovery.
+
 Success requires start evidence, terminal `IDLE`,
 exact counts from every camera, verified A/B roles where applicable, and
 no reported overtrigger or failure. Inspect `causes` in unsuccessful runs.
@@ -162,15 +165,17 @@ the following steps.
    published files claim one camera acquisition order, recovery lists every
    conflicting path in `index_issues` and omits all of them from the index.
    The recovered rows are sorted by camera and acquisition order.
-3. Record unreadable or inconsistent TIFFs in `index_issues`. List orphaned
+3. Record each unreadable TIFF or staged sibling in `index_issues` and
+   continue indexing readable images. List orphaned
    `.frame-*` and `.write-*` siblings in `temporary_files`. They remain
    available for inspection and contribute zero saved frames. A complete
    temporary TIFF with a competing claim supplies evidence for
    `disputed_claims` if alternate publication was interrupted. A temporary
    and published TIFF with identical contents represent the same receipt
    even when copying the dataset gave them distinct file identities.
-4. Atomically publish the `interrupted` outcome. Received counts reflect
-   the highest recoverable order per camera, including complete staged TIFFs.
+4. Atomically publish the `interrupted` outcome. Received counts include
+   receipts observed at a dispute checkpoint and any later acquisition
+   orders recovered from published or complete staged TIFFs.
    The field `received_exact: false` identifies this lower bound. Buffered
    frames and controller observations held only in memory may be lost.
 
@@ -181,6 +186,13 @@ recovery reads `destination.image_layout` from the frozen experiment.
 It creates a missing CSV header and any missing image directories after
 checking that the existing index and layout contain no frames. The report
 records zero frames, an unknown creation time and any staged siblings.
+
+If the process stopped just before publishing `experiment.yaml`, recovery
+checks the staged snapshot against the SHA-256 digest in its temporary name
+and restores its exact bytes. It preserves the staged copy. For an older
+generic temporary name, recovery checks that the snapshot ends with the
+complete sequence derived from the plan. An ambiguous or incomplete snapshot
+requires inspection.
 
 Recovery also reads version 1 through 3 reports and TIFFs. For an older
 snapshot missing its initial report and layout setting, an existing camera

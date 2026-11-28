@@ -218,8 +218,9 @@ def atomic_output(
 
     By default the temporary file is a sibling of the destination.
     With replace=False, publication raises FileExistsError on collision.
-    Failed exclusive publication retains the flushed sibling. A supplied
-    directory identity binds staging, publication and cleanup to that parent.
+    After the producer completes an exclusive write, a flush, close or
+    publication error retains its temporary sibling. A supplied directory
+    identity binds staging, publication and cleanup to that parent.
     POSIX filesystems must support hard links for exclusive publication.
     """
     if directory_identity is not None and staging_dir not in (None, path.parent):
@@ -247,6 +248,10 @@ def atomic_output(
             with target:
                 identity = os.fstat(target.fileno())
                 yield target
+
+                # Keep a completed exclusive write if flushing, syncing or
+                # closing the handle fails. Only publication makes it saved.
+                cleanup = replace
                 target.flush()
                 os.fsync(target.fileno())
 
@@ -264,8 +269,6 @@ def atomic_output(
                     )
                 return
 
-            # Once flushed, retain the pixels if publication is uncertain.
-            cleanup = False
             try:
                 if os.name == 'nt':
                     os.rename(staged, destination)

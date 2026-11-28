@@ -26,6 +26,7 @@ from filelock import FileLock
 from PIL import Image
 
 from .project_folders import capture_destination
+from .sequence import plan_sequence
 from .store import OutputCollision
 from .store import atomic_output
 from .store import contained_path
@@ -64,10 +65,21 @@ def _csv_line(values):
     return line.getvalue().encode('utf-8')
 
 
-def _write_yaml(path, document, directory_identity):
-    encoded = yaml.safe_dump(document, sort_keys=False, allow_unicode=True)
-    with atomic_output(path, directory_identity=directory_identity) as output:
-        output.write(encoded.encode('utf-8'))
+def _write_yaml(path, document, directory_identity, *, replace=True):
+    text = yaml.safe_dump(document, sort_keys=False, allow_unicode=True)
+    encoded = text.encode('utf-8')
+    prefix = '.write-'
+    if path.name == 'experiment.yaml':
+        digest = hashlib.sha256(encoded).hexdigest()
+        prefix = f'.write-experiment-{digest}-'
+
+    with atomic_output(
+        path,
+        replace=replace,
+        prefix=prefix,
+        directory_identity=directory_identity,
+    ) as output:
+        output.write(encoded)
 
 
 def _run_lock(folder):
@@ -280,11 +292,17 @@ class DatasetWriter:
                 image_layout,
                 created_at=_now(),
             )
-            _write_yaml(self.folder / 'experiment.yaml', snapshot, self._directory_identity)
+            _write_yaml(
+                self.folder / 'experiment.yaml',
+                snapshot,
+                self._directory_identity,
+                replace=False,
+            )
 
             index_path = self.folder / 'frames.csv'
             with atomic_output(
                 index_path,
+                replace=False,
                 directory_identity=self._directory_identity,
             ) as index:
                 index.write(_csv_line(FRAME_FIELDS))
@@ -299,11 +317,18 @@ class DatasetWriter:
                     directory.mkdir()
                     self._image_directories[directory] = directory.stat()
 
-            _write_yaml(self.folder / 'run.yaml', self._report, self._directory_identity)
+            _write_yaml(
+                self.folder / 'run.yaml',
+                self._report,
+                self._directory_identity,
+                replace=False,
+            )
             self._thread = threading.Thread(target=self._drain, name=self.folder.name)
             self._thread.start()
-        except BaseException:
+        except BaseException as error:
             self._ownership.release()
+            if isinstance(error, OutputCollision):
+                error.discard_staged()
             raise
 
     def check(self):
@@ -313,7 +338,7 @@ class DatasetWriter:
         with self._lock:
             error = self._errors.get('write') or self._errors.get('frame')
             if error is None:
-                error = next(iter(self._errors.values()), None)
+                error = self._errors.get('index') or next(iter(self._errors.values()), None)
             if error is not None:
                 raise DatasetWriteError(str(error)) from error
 
@@ -354,6 +379,7 @@ class DatasetWriter:
                     duplicate = row['path'] in self._claimed_roles
                     if duplicate:
                         _record_dispute(self._report, row)
+                        self._checkpoint_disputes()
                     self._claimed_roles.add(row['path'])
 
                 write_error = self._errors.get('write')
@@ -433,12 +459,10 @@ class DatasetWriter:
                 raise DatasetWriteError(str(error)) from error
 
     def _checkpoint_disputes(self):
-        # Only the writer, or finish after it has joined, publishes a checkpoint.
-        with self._lock:
-            disputes = self._report['disputed_claims']
-            if len(disputes) == self._checkpointed_disputes:
-                return
-            pending = disputes.copy()
+        # Called under the receipt lock or after draining has finished.
+        disputes = self._report['disputed_claims']
+        if len(disputes) == self._checkpointed_disputes:
+            return
 
         path = contained_path(self.folder, 'run.yaml')
         try:
@@ -447,13 +471,15 @@ class DatasetWriter:
             if not same_run or checkpoint['outcome'] != 'in_progress':
                 raise ValueError('The active run report changed.')
 
-            checkpoint['disputed_claims'] = pending
+            checkpoint['disputed_claims'] = disputes
+            for alias, camera in self._report['cameras'].items():
+                checkpoint['cameras'][alias]['received'] = camera['received']
+
             _write_yaml(path, checkpoint, self._directory_identity)
-            self._checkpointed_disputes = len(pending)
+            self._checkpointed_disputes = len(disputes)
         except OSError as error:
             # Keep draining if the image volume can still publish TIFFs.
-            with self._lock:
-                self._errors.setdefault('checkpoint', error)
+            self._errors.setdefault('checkpoint', error)
 
     def _save_collision(self, original, image, collision=None):
         layout = self._report['image_layout']
@@ -466,9 +492,9 @@ class DatasetWriter:
                     error = FileExistsError(f'A file already occupies {occupied}.')
                     error.__cause__ = collision.__cause__
                 self._errors['collision'] = error
-            _record_dispute(self._report, original)
 
-        self._checkpoint_disputes()
+            _record_dispute(self._report, original)
+            self._checkpoint_disputes()
 
         claim = {'sample': original['sample'], 'exposure': original['exposure']}
         attempt = 0
@@ -495,8 +521,6 @@ class DatasetWriter:
         return row
 
     def _save(self, row, image, *, duplicate):
-        self._checkpoint_disputes()
-
         if duplicate:
             row = self._save_collision(row, image)
         else:
@@ -511,6 +535,15 @@ class DatasetWriter:
         if self._index_failed:
             return
 
+        try:
+            self._append_index(row)
+        except Exception as error:
+            # The published TIFF carries the full row for reconstruction.
+            self._index_failed = True
+            with self._lock:
+                self._errors.setdefault('index', error)
+
+    def _append_index(self, row):
         line = _csv_line(row[key] for key in FRAME_FIELDS)
         path = contained_path(self.folder, 'frames.csv')
         with path.open('r+b') as index:
@@ -525,6 +558,11 @@ class DatasetWriter:
     def _check_directory(self):
         if not os.path.samestat(self._directory_identity, self.folder.stat()):
             raise OSError('The run directory changed before publication.')
+
+    def _check_index(self):
+        current = (self.folder / 'frames.csv').lstat()
+        if not os.path.samestat(self._index_identity, current):
+            raise OSError('The run frame index changed before finalization.')
 
     def _check_image_directories(self):
         for directory, identity in self._image_directories.items():
@@ -601,11 +639,16 @@ class DatasetWriter:
 
         try:
             self._check_directory()
+            self._check_index()
             self._checkpoint_disputes()
             report = self._report
             if self._index_failed:
                 self._check_image_directories()
-                _rebuild_index(self.folder, report, self._directory_identity)
+                self._index_identity = _rebuild_index(
+                    self.folder,
+                    report,
+                    self._directory_identity,
+                )
 
             causes = report['causes']
             causes.extend(str(error) for error in self._errors.values())
@@ -632,6 +675,7 @@ class DatasetWriter:
                 finished_at=_now(),
             )
             self._check_image_directories()
+            self._check_index()
             _write_yaml(self.folder / 'run.yaml', report, self._directory_identity)
 
             self.check()
@@ -781,10 +825,7 @@ def _scan_run_images(folder, report):
                 Image.DecompressionBombError,
                 Image.DecompressionBombWarning,
             ) as error:
-                if isinstance(error, OSError) and error.errno is not None:
-                    raise
-                if not staged:
-                    issues.append(f'{relative}: {error}')
+                issues.append(f'{relative}: {error}')
                 continue
 
             if occupied is not None:
@@ -824,12 +865,52 @@ def _rebuild_index(folder, report, directory_identity):
             camera['saved'] += 1
             camera['unpaired'] += int(pairing == 'unpaired')
 
+        identity = os.fstat(index.fileno())
+
     report['index_issues'] = sorted(issues)
+    return identity
+
+
+def _staged_snapshot(folder):
+    candidates = [
+        entry
+        for entry in folder.iterdir()
+        if entry.name.startswith('.write-') and not entry.name.startswith('.write-restore-')
+    ]
+    if len(candidates) != 1:
+        raise ValueError('Cannot identify a single staged experiment snapshot.')
+
+    path = contained_path(folder, candidates[0].name)
+    contents = path.read_bytes()
+    identified = path.name.startswith('.write-experiment-')
+    if identified:
+        digest = hashlib.sha256(contents).hexdigest()
+        if not path.name.startswith(f'.write-experiment-{digest}-'):
+            raise ValueError('The staged experiment snapshot is incomplete.')
+
+    plan = yaml.safe_load(contents.decode('utf-8'))
+    if not identified:
+        # Older writers used a generic sibling. Their sorted snapshot ends
+        # with the complete sequence derived from the preceding plan fields.
+        if not isinstance(plan, dict) or next(reversed(plan), None) != 'sequence':
+            raise ValueError('Unrecognized staged experiment snapshot.')
+
+        cameras = [camera.copy() for camera in plan['cameras']]
+        sequence = plan_sequence(plan['capture'], cameras, plan['opensync'])
+        if plan['sequence'] != sequence or plan['cameras'] != cameras:
+            raise ValueError('The staged experiment sequence is incomplete.')
+
+    return plan, contents
 
 
 def _unfinished_allocation(folder, directory_identity):
     snapshot = contained_path(folder, 'experiment.yaml')
-    plan = yaml.safe_load(snapshot.read_text(encoding='utf-8'))
+    staged = None
+    try:
+        plan = yaml.safe_load(snapshot.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        plan, staged = _staged_snapshot(folder)
+
     layout = plan['destination'].get('image_layout')
     if layout not in (None, 'Per camera', 'Single folder'):
         raise ValueError('Unrecognized image layout for an unfinished allocation.')
@@ -860,6 +941,15 @@ def _unfinished_allocation(folder, directory_identity):
             raise ValueError('Missing run report for a populated image directory.')
 
     report = _initial_report(plan, folder.name, layout, created_at=None)
+    if staged is not None:
+        with atomic_output(
+            snapshot,
+            replace=False,
+            prefix='.write-restore-',
+            directory_identity=directory_identity,
+        ) as output:
+            output.write(staged)
+
     if index_missing:
         with atomic_output(
             index_path,
@@ -899,8 +989,10 @@ def recover_run(folder):
             contents = path.read_text(encoding='utf-8')
         except FileNotFoundError:
             report = _unfinished_allocation(folder, directory_identity)
+            replace_report = False
         else:
             report = yaml.safe_load(contents)
+            replace_report = True
             if report['schema_version'] not in (1, 2, 3, 4):
                 raise ValueError('Unsupported dataset report schema.')
             if report['outcome'] in ('success', 'aborted', 'failed', 'interrupted'):
@@ -913,5 +1005,5 @@ def recover_run(folder):
         report['outcome'] = 'interrupted'
         report['causes'].append('The writer stopped before publishing a final report.')
         report['finished_at'] = _now()
-        _write_yaml(path, report, directory_identity)
+        _write_yaml(path, report, directory_identity, replace=replace_report)
         return report

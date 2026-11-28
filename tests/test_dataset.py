@@ -57,12 +57,17 @@ def _edit_frame_metadata(path, changes):
 def _crash_capture(root, point, layout):
     roots = {'projects': root}
     original_replace = os.replace
+    publish = 'rename' if os.name == 'nt' else 'link'
+    original_publish = getattr(os, publish)
 
-    def initialize_report(staged, path, **kwargs):
+    def publish_initial(staged, path, **kwargs):
         initial = path.name == 'run.yaml'
         if initial and point == 'before_initial_report':
             os._exit(78)
-        original_replace(staged, path, **kwargs)
+        if path.name == 'experiment.yaml' and point == 'before_snapshot':
+            os._exit(78)
+
+        original_publish(staged, path, **kwargs)
         if path.name == 'experiment.yaml' and point == 'after_snapshot':
             os._exit(78)
         if initial and point == 'after_initial_report':
@@ -80,13 +85,40 @@ def _crash_capture(root, point, layout):
     with (
         patch.object(Path, 'home', return_value=root),
         patch.object(Path, 'mkdir', create_directory),
-        patch.object(os, 'replace', initialize_report),
+        patch.object(os, publish, publish_initial),
     ):
         plan = load_experiment(root / 'plan.yaml', roots)
         writer = DatasetWriter(plan, roots, image_layout=layout)
 
-    publish = 'rename' if os.name == 'nt' else 'link'
-    original_publish = getattr(os, publish)
+    if point == 'rejected_duplicate':
+        indexed = threading.Event()
+        save = writer._save
+
+        def save_then_signal(row, image, **options):
+            save(row, image, **options)
+            if row['exposure'] == 'B':
+                indexed.set()
+
+        with patch.object(writer, '_save', save_then_signal):
+            image = Image.new('L', (1, 1), 53)
+            for role in ('A', 'B'):
+                writer.submit('cam7', image, sample=1, exposure=role, verified=True)
+            if not indexed.wait(10):
+                raise TimeoutError('The verified pair did not reach the index.')
+
+            try:
+                writer.submit(
+                    'cam7',
+                    image,
+                    sample=1,
+                    exposure='A',
+                    verified=True,
+                    host_timestamp_ns=-1,
+                )
+            except DatasetWriteError:
+                os._exit(78)
+
+        raise AssertionError('The invalid receipt was accepted.')
 
     def publish_frame(staged, path, **kwargs):
         if point == 'before_frame':
@@ -389,6 +421,32 @@ class DatasetTests(unittest.TestCase):
         self.assertEqual(recover_run(writer.folder), report)
         self.assertEqual(len(_rows(writer.folder)), 3)
 
+    def test_sync_failure_retains_the_encoded_tiff(self):
+        writer = self.writer()
+        sync = os.fsync
+        failure = OSError(errno.EIO, 'Could not sync encoded TIFF')
+        failed = threading.Event()
+
+        def fail_first_sync(descriptor):
+            if not failed.is_set():
+                failed.set()
+                raise failure
+            sync(descriptor)
+
+        with patch.object(os, 'fsync', fail_first_sync):
+            writer.submit('cam7', Image.new('L', (1, 1), 214))
+            with self.assertRaises(DatasetWriteError) as raised:
+                _finish(writer)
+
+        self.assertIs(raised.exception.__cause__, failure)
+        report = recover_run(writer.folder)
+        self.assertEqual(report['outcome'], 'failed')
+        self.assertEqual(report['cameras']['cam7']['saved'], 0)
+        self.assertEqual(_rows(writer.folder), [])
+        (sibling,) = report['temporary_files']
+        with Image.open(writer.folder / sibling) as saved:
+            self.assertEqual(saved.getpixel((0, 0)), 214)
+
     def test_flushed_tiff_survives_rejected_publication(self):
         writer = self.writer()
         publish = 'rename' if os.name == 'nt' else 'link'
@@ -646,6 +704,37 @@ class DatasetTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), previous)
         self.assertEqual(recover_run(writer.folder)['outcome'], 'interrupted')
 
+    def test_completed_run_displaced_into_new_allocation_survives_intact(self):
+        existing = self.writer()
+        existing.submit('cam7', Image.new('L', (1, 1), 115))
+        _finish(existing)
+
+        def contents(folder):
+            return {
+                entry.relative_to(folder): entry.read_bytes()
+                for entry in folder.rglob('*')
+                if entry.is_file()
+            }
+
+        original = contents(existing.folder)
+        allocate = tempfile.mkdtemp
+        moved = []
+
+        def allocate_then_swap(**options):
+            folder = Path(allocate(**options))
+            folder.rmdir()
+            existing.folder.rename(folder)
+            moved.append(folder)
+            return str(folder)
+
+        plan = self.plan()
+        with patch.object(tempfile, 'mkdtemp', allocate_then_swap):
+            with self.assertRaises(FileExistsError):
+                DatasetWriter(plan, self.roots)
+
+        (folder,) = moved
+        self.assertEqual(contents(folder), original)
+
     def test_directory_replacement_cannot_modify_another_runs_index(self):
         for boundary in ('create', 'stage', 'append'):
             with self.subTest(boundary=boundary):
@@ -667,8 +756,8 @@ class DatasetTests(unittest.TestCase):
 
                 write_yaml = dataset._write_yaml
 
-                def write_then_move(path, document, identity):
-                    write_yaml(path, document, identity)
+                def write_then_move(path, document, identity, **options):
+                    write_yaml(path, document, identity, **options)
                     if boundary == 'create' and path.name == 'experiment.yaml':
                         replace_directory(path.parent)
 
@@ -903,24 +992,74 @@ class DatasetTests(unittest.TestCase):
         with Image.open(writer.folder / row['path']) as saved:
             self.assertEqual(saved.getpixel((0, 0)), 4)
 
-    def test_index_failure_rebuilds_from_published_frame(self):
+    def test_index_failure_allows_other_camera_to_drain_and_rebuilds_both_rows(self):
+        self.add_second_camera()
         writer = self.writer()
-        original_open = Path.open
+        open_file = Path.open
+        failure = OSError(errno.ENOSPC, 'Cannot append frame index')
 
-        def open_path(path, mode='r', *args, **kwargs):
+        def reject_append(path, mode='r', *args, **kwargs):
             if path.name == 'frames.csv' and mode == 'r+b':
-                raise OSError(errno.ENOSPC, 'Cannot append frame index')
-            return original_open(path, mode, *args, **kwargs)
+                raise failure
+            return open_file(path, mode, *args, **kwargs)
 
-        with patch.object(Path, 'open', open_path):
-            writer.submit('cam7', Image.new('L', (1, 1)))
-            with self.assertRaises(DatasetWriteError):
+        with patch.object(Path, 'open', reject_append):
+            writer.submit('cam7', Image.new('L', (1, 1), 51))
+            deadline = time.monotonic() + 10
+            with self.assertRaises(DatasetWriteError) as observed:
+                while time.monotonic() < deadline:
+                    writer.check()
+                    time.sleep(0.005)
+            self.assertIs(observed.exception.__cause__, failure)
+
+            writer.submit('cam0', Image.new('L', (1, 1), 87))
+            with self.assertRaises(DatasetWriteError) as final:
                 _finish(writer)
 
-        self.assertEqual(len(_rows(writer.folder)), 1)
+        self.assertIs(final.exception.__cause__, failure)
         report = recover_run(writer.folder)
         self.assertEqual(report['outcome'], 'failed')
-        self.assertEqual(report['cameras']['cam7']['saved'], 1)
+        self.assertIn(str(failure), report['causes'])
+        values = {'cam7': 51, 'cam0': 87}
+        for row in _rows(writer.folder):
+            camera = report['cameras'][row['camera']]
+            self.assertEqual((camera['received'], camera['saved']), (1, 1))
+            with Image.open(writer.folder / row['path']) as saved:
+                self.assertEqual(saved.getpixel((0, 0)), values.pop(row['camera']))
+        self.assertEqual(values, {})
+
+    def test_displaced_index_after_last_append_leaves_report_in_progress(self):
+        for replace_index in (False, True):
+            with self.subTest(replace_index=replace_index):
+                writer = self.writer()
+                index = writer.folder / 'frames.csv'
+                moved = writer.folder / 'original.csv'
+                append = writer._append_index
+
+                def append_then_move(row):
+                    append(row)
+                    index.rename(moved)
+                    if replace_index:
+                        index.write_bytes(b'other index')
+
+                with patch.object(writer, '_append_index', append_then_move):
+                    writer.submit('cam7', Image.new('L', (1, 1), 91))
+                    with self.assertRaises(OSError):
+                        _finish(writer)
+
+                current = yaml.safe_load((writer.folder / 'run.yaml').read_bytes())
+                self.assertEqual(current['outcome'], 'in_progress')
+                if replace_index:
+                    self.assertEqual(index.read_bytes(), b'other index')
+                    index.rename(writer.folder / 'replacement.csv')
+                else:
+                    self.assertFalse(index.exists())
+
+                report = recover_run(writer.folder)
+                self.assertEqual(report['outcome'], 'interrupted')
+                self.assertEqual(report['cameras']['cam7']['saved'], 1)
+                self.assertEqual(index.read_bytes(), moved.read_bytes())
+                self.assertEqual(recover_run(writer.folder), report)
 
     def test_timed_out_drain_keeps_report_open_for_retry(self):
         writer = self.writer()
@@ -1088,6 +1227,32 @@ class DatasetTests(unittest.TestCase):
         self.assertEqual(_rows(writer.folder)[0]['path'], 'images/cam7_frame_000001.tif')
         self.assertEqual(foreign.read_bytes(), b'unrelated file')
 
+    def test_unreadable_sibling_does_not_prevent_recovery_of_published_tiff(self):
+        self.plan()
+        folder = self.interrupt_capture('before_report', 'Single folder')
+        staged = folder / 'images/.frame-denied'
+        staged.write_bytes(b'orphan')
+        read_frame = dataset._read_frame
+
+        def read_accessible(path, *args, **options):
+            if path == staged:
+                raise PermissionError(errno.EACCES, 'Cannot read orphan')
+            return read_frame(path, *args, **options)
+
+        with patch.object(dataset, '_read_frame', read_accessible):
+            report = recover_run(folder)
+
+        self.assertEqual(report['outcome'], 'interrupted')
+        self.assertIn('images/.frame-denied', report['temporary_files'])
+        (issue,) = report['index_issues']
+        self.assertIn('images/.frame-denied', issue)
+        self.assertIn('Cannot read orphan', issue)
+        self.assertEqual(staged.read_bytes(), b'orphan')
+        self.assertEqual(report['cameras']['cam7']['saved'], 1)
+        (row,) = _rows(folder)
+        with Image.open(folder / row['path']) as saved:
+            self.assertEqual(saved.getpixel((0, 0)), 173)
+
     def test_copied_staged_tiff_disputes_only_a_different_receipt_or_pixels(self):
         self.document['capture']['mode'] = 'double_exposure_ab'
         for changed in (False, True):
@@ -1203,6 +1368,54 @@ class DatasetTests(unittest.TestCase):
                 self.assertEqual(directories, {'cam0', 'cam7'} if layout == 'Per camera' else set())
                 self.assertEqual((folder / 'experiment.yaml').read_bytes(), snapshot)
                 self.assertEqual(recover_run(folder), report)
+
+    def test_recover_complete_staged_snapshot_before_its_first_publication(self):
+        self.plan()
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                folder = self.interrupt_capture('before_snapshot', 'Single folder')
+                self.assertFalse((folder / 'experiment.yaml').exists())
+                (staged,) = folder.glob('.write-*')
+                if legacy:
+                    staged = staged.rename(folder / '.write-legacy')
+
+                original = staged.read_bytes()
+                report = recover_run(folder)
+                self.assertEqual(report['outcome'], 'interrupted')
+                self.assertEqual(report['image_layout'], 'Single folder')
+                self.assertEqual(report['cameras']['cam7']['saved'], 0)
+                self.assertEqual(_rows(folder), [])
+                self.assertIn(staged.name, report['temporary_files'])
+                self.assertEqual(staged.read_bytes(), original)
+                self.assertEqual((folder / 'experiment.yaml').read_bytes(), original)
+                self.assertEqual(recover_run(folder), report)
+
+    def test_partial_staged_snapshot_stays_available_for_inspection(self):
+        self.plan()
+        folder = self.interrupt_capture('before_snapshot', 'Per camera')
+        (staged,) = folder.glob('.write-*')
+        partial = staged.read_bytes().split(b'sequence:', 1)[0]
+        staged.write_bytes(partial)
+
+        with self.assertRaisesRegex(ValueError, 'snapshot is incomplete'):
+            recover_run(folder)
+        self.assertEqual(staged.read_bytes(), partial)
+        self.assertFalse((folder / 'experiment.yaml').exists())
+        self.assertFalse((folder / 'run.yaml').exists())
+
+    def test_duplicate_rejected_by_submit_is_disputed_after_restart(self):
+        self.document['capture']['mode'] = 'double_exposure_ab'
+        self.plan()
+        folder = self.interrupt_capture('rejected_duplicate', 'Per camera')
+
+        report = recover_run(folder)
+        self.assertEqual(report['outcome'], 'interrupted')
+        camera = report['cameras']['cam7']
+        self.assertEqual((camera['received'], camera['saved']), (3, 2))
+        claim = {'camera': 'cam7', 'sample': 1, 'exposure': 'A'}
+        self.assertEqual(report['disputed_claims'], {'images/cam7/pair_000001_a.tif': claim})
+        self.assertEqual([row['exposure'] for row in _rows(folder)], ['A', 'B'])
+        self.assertEqual(recover_run(folder), report)
 
     def test_legacy_allocation_reports_only_the_layout_supported_by_evidence(self):
         self.add_second_camera()
