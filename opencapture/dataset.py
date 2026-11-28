@@ -24,6 +24,7 @@ from filelock import FileLock
 from PIL import Image
 
 from .project_folders import capture_destination
+from .store import OutputCollision
 from .store import atomic_output
 from .store import contained_path
 from .store import write_bytes
@@ -62,9 +63,10 @@ def _csv_line(values):
     return line.getvalue().encode('utf-8')
 
 
-def _write_yaml(path, document):
+def _write_yaml(path, document, directory_identity):
     encoded = yaml.safe_dump(document, sort_keys=False, allow_unicode=True)
-    write_bytes(path, encoded.encode('utf-8'))
+    with atomic_output(path, directory_identity=directory_identity) as output:
+        output.write(encoded.encode('utf-8'))
 
 
 def _run_lock(folder):
@@ -73,7 +75,7 @@ def _run_lock(folder):
         path,
         timeout=0,
         thread_local=False,
-        preserve_lock_file=os.name == 'nt',
+        preserve_lock_file=True,
     )
 
 
@@ -98,14 +100,18 @@ def _frame_path(layout, row):
     return _image_path(layout, row['camera'], name)
 
 
-def _collision_row(layout, row):
+def _collision_row(layout, row, attempt=0):
+    if type(attempt) is not int or attempt < 0:
+        raise ValueError('Invalid collision filename suffix.')
+
+    suffix = f'_{attempt}' if attempt else ''
     order = row['acquisition_order']
     pairing = row['pairing']
     if pairing == 'verified':
         pairing = 'unpaired'
-        filename = f'unpaired_{order:06d}.tif'
+        filename = f'unpaired_{order:06d}{suffix}.tif'
     else:
-        filename = f'received_{order:06d}.tif'
+        filename = f'received_{order:06d}{suffix}.tif'
 
     return {
         **row,
@@ -149,14 +155,30 @@ def _frame_row(camera, order, sample, exposure, verified, report):
     return row
 
 
+def _record_dispute(report, original):
+    report.setdefault('disputed_claims', {})[original['path']] = {
+        'camera': original['camera'],
+        'sample': original['sample'],
+        'exposure': original['exposure'],
+    }
+
+
 def _pixel_modes(pixel_format):
     return ('L',) if pixel_format == 'Mono8' else ('I;16', 'I;16L', 'I;16B')
 
 
+def _check_image_size(image):
+    limit = Image.MAX_IMAGE_PIXELS
+    if limit is not None and image.width * image.height > limit:
+        raise ValueError('The image exceeds the configured Pillow pixel limit.')
+
+
 def _check_observations(row):
     evidence = row['pairing_evidence']
-    if evidence is not None and not isinstance(evidence, str):
-        raise ValueError('Pairing evidence must be text.')
+    if evidence is not None:
+        if not isinstance(evidence, str):
+            raise ValueError('Pairing evidence must be text.')
+        evidence.encode('utf-8')
 
     for key in ('host_timestamp_ns', 'device_frame_id', 'device_timestamp_ticks'):
         value = row[key]
@@ -184,7 +206,7 @@ def _initial_report(plan, run_id, layout):
         }
 
     return {
-        'schema_version': 2,
+        'schema_version': 3,
         'run_id': run_id,
         'image_layout': layout,
         'experiment': 'experiment.yaml',
@@ -193,6 +215,7 @@ def _initial_report(plan, run_id, layout):
         'samples': plan['capture']['samples'],
         'cameras': cameras,
         'path_collisions': {},
+        'disputed_claims': {},
         'received_exact': False,
         'created_at': _now(),
         'started_at': None,
@@ -238,15 +261,16 @@ class DatasetWriter:
         self._lock = threading.Lock()
         self._state = 'open'
         self._error = None
+        self._collision_error = None
         self._index_failed = False
 
         self.folder = Path(tempfile.mkdtemp(prefix='run-', dir=selected))
+        self._directory_identity = self.folder.stat()
         self._ownership = _run_lock(self.folder)
         self._ownership.acquire()
         try:
             self._report = _initial_report(snapshot, self.folder.name, image_layout)
-            _write_yaml(self.folder / 'run.yaml', self._report)
-            _write_yaml(self.folder / 'experiment.yaml', snapshot)
+            _write_yaml(self.folder / 'experiment.yaml', snapshot, self._directory_identity)
             write_bytes(self.folder / 'frames.csv', _csv_line(FRAME_FIELDS))
 
             images = self.folder / 'images'
@@ -255,22 +279,21 @@ class DatasetWriter:
                 for alias in self._report['cameras']:
                     (images / alias).mkdir()
 
+            _write_yaml(self.folder / 'run.yaml', self._report, self._directory_identity)
             self._thread = threading.Thread(target=self._drain, name=self.folder.name)
             self._thread.start()
         except BaseException:
             self._ownership.release()
             raise
 
-    def _check_error(self):
-        if self._error is not None:
-            raise DatasetWriteError(str(self._error)) from self._error
-
     def check(self):
         """
-        Raise DatasetWriteError if the queue or background writer failed.
+        Raise DatasetWriteError on a storage failure or disputed frame path.
         """
         with self._lock:
-            self._check_error()
+            error = self._error or self._collision_error
+            if error is not None:
+                raise DatasetWriteError(str(error)) from error
 
     def submit(
         self,
@@ -299,7 +322,8 @@ class DatasetWriter:
 
             counts = self._report['cameras'][camera]
             counts['received'] += 1
-            self._check_error()
+            if self._error is not None:
+                raise DatasetWriteError(str(self._error)) from self._error
 
             try:
                 order = counts['received']
@@ -317,13 +341,14 @@ class DatasetWriter:
                 if image.mode not in _pixel_modes(counts['pixel_format']):
                     message = 'The image does not match the planned monochrome format.'
                     raise ValueError(message)
+                _check_image_size(image)
                 if self._queue.qsize() >= self._capacity:
                     raise BufferError('The dataset writer queue is full.')
 
                 self._queue.put_nowait((row, image.copy()))
             except Exception as error:
                 self._error = error
-                self._check_error()
+                raise DatasetWriteError(str(error)) from error
 
     def _drain(self):
         while (frame := self._queue.get()) is not None:
@@ -338,7 +363,10 @@ class DatasetWriter:
                 image.close()
 
     def _publish(self, row, image, *, claim=None):
-        path = contained_path(self.folder, row['path'])
+        self._check_directory()
+        relative = Path(row['path'])
+        parent = contained_path(self.folder, relative.parent)
+        path = parent / relative.name
         description = {'run_id': self.folder.name, 'frame': row}
         if claim is not None:
             description['collision'] = claim
@@ -351,24 +379,72 @@ class DatasetWriter:
                     compression='raw',
                     tiffinfo={270: json.dumps(description)},
                 )
-        except OSError as error:
-            # A share can report an I/O error after publishing the file.
-            if not isinstance(error, FileExistsError) and path.exists():
-                self._index_failed = True
+        except OutputCollision:
+            raise
+        except OSError:
+            # A share may have committed a rename before losing the reply.
+            self._index_failed = True
             raise
 
+    def _checkpoint_dispute(self, original):
+        if original['path'] in self._report['disputed_claims']:
+            return
+
+        _record_dispute(self._report, original)
+        path = contained_path(self.folder, 'run.yaml')
+        try:
+            checkpoint = yaml.safe_load(path.read_text(encoding='utf-8'))
+            same_run = checkpoint['run_id'] == self._report['run_id']
+            if not same_run or checkpoint['outcome'] != 'in_progress':
+                raise ValueError('The active run report changed.')
+
+            _record_dispute(checkpoint, original)
+            _write_yaml(path, checkpoint, self._directory_identity)
+        except OSError as error:
+            # Keep draining if the image volume can still publish TIFFs.
+            with self._lock:
+                if self._error is None:
+                    self._error = error
+
+    def _save_collision(self, original, image, collision):
+        layout = self._report['image_layout']
+        occupied = original['path']
+        with self._lock:
+            if self._collision_error is None:
+                self._collision_error = FileExistsError(f'A file already occupies {occupied}.')
+                self._collision_error.__cause__ = collision.__cause__
+
+        self._checkpoint_dispute(original)
+
+        # Retain the flushed original until the alternate carries its claim.
+        claim = {'sample': original['sample'], 'exposure': original['exposure']}
+        attempt = 0
+        while True:
+            row = _collision_row(layout, original, attempt)
+            if os.path.lexists(self.folder / row['path']):
+                attempt += 1
+                continue
+
+            try:
+                self._publish(row, image, claim={**claim, 'attempt': attempt})
+                break
+            except OutputCollision as alternate:
+                alternate.staged.unlink()
+                attempt += 1
+
+        self._report['path_collisions'][row['path']] = occupied
+        collision.staged.unlink()
+        return row
+
     def _save(self, row, image):
-        collision = None
         try:
             self._publish(row, image)
-        except FileExistsError as error:
-            collision = error
-            occupied = row['path']
-            claim = {'sample': row['sample'], 'exposure': row['exposure']}
-            row = _collision_row(self._report['image_layout'], row)
-
-            self._publish(row, image, claim=claim)
-            self._report['path_collisions'][row['path']] = occupied
+        except OutputCollision as collision:
+            try:
+                row = self._save_collision(row, image, collision)
+            except Exception:
+                self._index_failed = True
+                raise
 
         counts = self._report['cameras'][row['camera']]
         counts['saved'] += 1
@@ -386,9 +462,9 @@ class DatasetWriter:
             self._index_failed = True
             raise
 
-        if collision is not None:
-            message = f'A file already occupies {occupied}.'
-            raise FileExistsError(message) from collision
+    def _check_directory(self):
+        if not os.path.samestat(self._directory_identity, self.folder.stat()):
+            raise OSError('The run directory changed before publication.')
 
     def finish(
         self,
@@ -410,7 +486,8 @@ class DatasetWriter:
         cause for other acquisition faults. A storage failure raises after
         reporting when possible. A report write failure requires recovery.
         If draining exceeds timeout seconds, retry finish after the writer
-        can progress. A timeout disqualifies success.
+        can progress. The first drain request retains its controller evidence
+        and a timeout disqualifies success.
         """
         if outcome not in ('success', 'failed', 'aborted'):
             raise ValueError('Unknown final run outcome.')
@@ -433,6 +510,17 @@ class DatasetWriter:
             if self._state == 'closed':
                 raise RuntimeError('The dataset writer is closed.')
             if self._state == 'open':
+                self._requested_outcome = outcome
+                self._report.update(
+                    started_at=started_at,
+                    first_device_state=first_device_state,
+                    last_device_state=last_device_state,
+                )
+                if cause:
+                    self._report['causes'].append(cause)
+                for alias, record in evidence.items():
+                    self._report['cameras'][alias].update(record)
+
                 self._state = 'draining'
                 self._queue.put_nowait(None)
 
@@ -448,17 +536,15 @@ class DatasetWriter:
             self._state = 'closed'
 
         try:
+            self._check_directory()
             report = self._report
-            for alias, record in evidence.items():
-                report['cameras'][alias].update(record)
             if self._index_failed:
-                _rebuild_index(self.folder, report)
+                _rebuild_index(self.folder, report, self._directory_identity)
 
             causes = report['causes']
-            if cause:
-                causes.append(cause)
-            if self._error is not None:
-                causes.append(str(self._error))
+            for error in (self._collision_error, self._error):
+                if error is not None:
+                    causes.append(str(error))
 
             for alias, camera in report['cameras'].items():
                 complete = camera['received'] == camera['saved'] == camera['expected']
@@ -469,30 +555,30 @@ class DatasetWriter:
                 if camera['events'].get('overtrigger', 0):
                     causes.append(f'{alias} reported overtrigger.')
 
-            if outcome == 'success' and (not started_at or last_device_state != 'IDLE'):
+            outcome = self._requested_outcome
+            start_confirmed = report['started_at'] and report['last_device_state'] == 'IDLE'
+            if outcome == 'success' and not start_confirmed:
                 causes.append('Successful capture requires start evidence and terminal IDLE.')
 
             report.update(
                 outcome='failed' if outcome == 'success' and causes else outcome,
                 received_exact=True,
-                started_at=started_at,
-                first_device_state=first_device_state,
-                last_device_state=last_device_state,
                 finished_at=_now(),
             )
-            _write_yaml(self.folder / 'run.yaml', report)
+            _write_yaml(self.folder / 'run.yaml', report, self._directory_identity)
 
-            self._check_error()
+            self.check()
             return report
         finally:
             self._ownership.release()
 
 
-def _published_row(path, folder, report):
+def _read_frame(path, folder, report, *, staged):
     if not stat.S_ISREG(path.stat().st_mode):
         raise ValueError('Expected a regular TIFF file.')
 
     with Image.open(path, formats=('TIFF',)) as image:
+        _check_image_size(image)
         if image.tag_v2.get(259) != 1:
             raise ValueError('Expected an uncompressed TIFF.')
 
@@ -524,12 +610,15 @@ def _published_row(path, folder, report):
             if identity != (expected['sample'], expected['exposure']):
                 raise ValueError('Invalid identity for the occupied path.')
 
-            occupied = expected['path']
-            expected = _collision_row(report['image_layout'], expected)
+            occupied = expected
+            expected = _collision_row(report['image_layout'], expected, claim.get('attempt', 0))
 
         if any(row[key] != value for key, value in expected.items()):
             raise ValueError('Inconsistent camera or frame identity.')
-        if row['path'] != path.relative_to(folder).as_posix():
+        relative = path.relative_to(folder)
+        intended = Path(row['path'])
+        different_name = not staged and relative.as_posix() != row['path']
+        if relative.parent != intended.parent or different_name:
             raise ValueError('The frame path differs from its metadata.')
 
         pixel_format = row['pixel_format']
@@ -545,7 +634,22 @@ def _published_row(path, folder, report):
         return row, occupied
 
 
-def _rebuild_index(folder, report):
+def _staged_dispute(path, row, occupied):
+    if occupied is not None:
+        return occupied
+
+    # On POSIX a crash can leave a hard link to the published TIFF.
+    # Only a different file occupying the intended path challenges its role.
+    intended = path.with_name(Path(row['path']).name)
+    try:
+        occupant = intended.lstat()
+    except FileNotFoundError:
+        return None
+
+    return None if os.path.samestat(path.stat(), occupant) else row
+
+
+def _scan_run_images(folder, report):
     cameras = report['cameras']
     if not cameras or not cameras.keys() <= set(CAMERA_SLOTS):
         raise ValueError('Unknown run camera aliases.')
@@ -557,10 +661,7 @@ def _rebuild_index(folder, report):
     elif report['image_layout'] != 'Single folder':
         raise ValueError('Unknown run image layout.')
 
-    orders = {alias: set() for alias in cameras}
-    for camera in cameras.values():
-        camera.update(saved=0, unpaired=0)
-
+    by_order = {}
     issues = []
     collisions = {}
     temporary_files = []
@@ -568,52 +669,82 @@ def _rebuild_index(folder, report):
         if entry.name.startswith('.write-'):
             temporary_files.append(entry.name)
 
-    with atomic_output(contained_path(folder, 'frames.csv')) as index:
-        index.write(_csv_line(FRAME_FIELDS))
-        for directory in directories:
-            if not directory.exists():
+    for directory in directories:
+        if report['schema_version'] < 3 and not directory.exists():
+            continue
+
+        for path in directory.iterdir():
+            relative = path.relative_to(folder).as_posix()
+            staged = path.name.startswith('.frame-')
+            if staged:
+                temporary_files.append(relative)
+            elif path.suffix != '.tif':
                 continue
-            for path in directory.iterdir():
-                relative = path.relative_to(folder).as_posix()
-                if path.name.startswith('.frame-'):
-                    temporary_files.append(relative)
-                    continue
-                if path.suffix != '.tif':
+
+            try:
+                path = contained_path(directory, path.name)
+                row, occupied = _read_frame(path, folder, report, staged=staged)
+                if staged:
+                    camera = cameras[row['camera']]
+                    camera['received'] = max(camera['received'], row['acquisition_order'])
+                    dispute = _staged_dispute(path, row, occupied)
+                    if dispute is not None:
+                        _record_dispute(report, dispute)
                     continue
 
-                try:
-                    path = contained_path(directory, path.name)
-                    row, occupied = _published_row(path, folder, report)
-                    alias = row['camera']
-                    order = row['acquisition_order']
-                    if order in orders[alias]:
-                        raise ValueError('Duplicate acquisition order.')
-                except (
-                    OSError,
-                    ValueError,
-                    KeyError,
-                    TypeError,
-                    Image.DecompressionBombError,
-                ) as error:
-                    if isinstance(error, OSError) and error.errno is not None:
-                        raise
+                line = _csv_line(row[key] for key in FRAME_FIELDS)
+            except (
+                OSError,
+                ValueError,
+                KeyError,
+                TypeError,
+                Image.DecompressionBombError,
+                Image.DecompressionBombWarning,
+            ) as error:
+                if isinstance(error, OSError) and error.errno is not None:
+                    raise
+                if not staged:
                     issues.append(f'{relative}: {error}')
-                    continue
+                continue
 
-                index.write(_csv_line(row[key] for key in FRAME_FIELDS))
-                if occupied is not None:
-                    collisions[relative] = occupied
+            if occupied is not None:
+                collisions[relative] = occupied['path']
+                _record_dispute(report, occupied)
 
-                orders[alias].add(order)
-                camera = cameras[alias]
-                camera['received'] = max(camera['received'], order)
-                camera['saved'] += 1
-                camera['unpaired'] += int(row['pairing'] == 'unpaired')
+            key = (row['camera'], row['acquisition_order'])
+            by_order.setdefault(key, []).append((relative, row['pairing'], line))
 
-    report['index_issues'] = issues
     report['temporary_files'] = sorted(temporary_files)
     if report['schema_version'] >= 2:
         report['path_collisions'] = collisions
+
+    return by_order, issues
+
+
+def _rebuild_index(folder, report, directory_identity):
+    by_order, issues = _scan_run_images(folder, report)
+    cameras = report['cameras']
+    for camera in cameras.values():
+        camera.update(saved=0, unpaired=0)
+
+    index_path = contained_path(folder, 'frames.csv')
+    with atomic_output(index_path, directory_identity=directory_identity) as index:
+        index.write(_csv_line(FRAME_FIELDS))
+        for (alias, order), entries in sorted(by_order.items()):
+            camera = cameras[alias]
+            camera['received'] = max(camera['received'], order)
+            if len(entries) > 1:
+                conflict = f'Duplicate acquisition order {order} for {alias}.'
+                for relative, _, _ in entries:
+                    issues.append(f'{relative}: {conflict}')
+                continue
+
+            _, pairing, line = entries[0]
+            index.write(line)
+            camera['saved'] += 1
+            camera['unpaired'] += int(pairing == 'unpaired')
+
+    report['index_issues'] = sorted(issues)
 
 
 def recover_run(folder):
@@ -626,19 +757,20 @@ def recover_run(folder):
     unreadable images stay in place. A live writer holds an exclusive lock.
     """
     folder = Path(folder).resolve(strict=True)
+    directory_identity = folder.stat()
     with _run_lock(folder):
         path = contained_path(folder, 'run.yaml')
         report = yaml.safe_load(path.read_text(encoding='utf-8'))
-        if report['schema_version'] not in (1, 2):
+        if report['schema_version'] not in (1, 2, 3):
             raise ValueError('Unsupported dataset report schema.')
         if report['outcome'] in ('success', 'aborted', 'failed', 'interrupted'):
             return report
         if report['outcome'] != 'in_progress':
             raise ValueError('Unknown dataset outcome.')
 
-        _rebuild_index(folder, report)
+        _rebuild_index(folder, report, directory_identity)
         report['outcome'] = 'interrupted'
         report['causes'].append('The writer stopped before publishing a final report.')
         report['finished_at'] = _now()
-        _write_yaml(path, report)
+        _write_yaml(path, report, directory_identity)
         return report

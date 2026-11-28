@@ -8,7 +8,7 @@ uses forward slashes and is relative to the run directory.
 | --- | --- |
 | `experiment.yaml` | Frozen, resolved plan with embedded equipment profiles, camera formats, trigger routing, expected frames and programmed sequence timing. The destination keeps the root ID and relative folder. |
 | `frames.csv` | One UTF-8 CSV row per indexed, published image. |
-| `run.yaml` | Version 2 report with the run ID, layout, timestamps, first and last known device states, counts, path collisions and outcome. |
+| `run.yaml` | Version 3 report with the run ID, layout, timestamps, first and last known device states, counts, path collisions and outcome. |
 | `images/` | Uncompressed grayscale TIFFs. Mono8 uses an 8-bit sample. Mono10, Mono12 and Mono16 keep their original values in unsigned 16-bit samples. |
 
 ## Layout and frame identity
@@ -37,14 +37,19 @@ If a frame's intended filename is occupied, the first file stays in place.
 A duplicate verified A/B role gets an `unpaired_000003.tif` name based on
 its acquisition order. Other collisions use `received_000003.tif`. Both
 names take the camera prefix in the Single folder layout. The incoming
-frame's index row leaves sample and exposure blank. The collision fails
-the run even if all received images were saved.
+frame's index row leaves sample and exposure blank. If the alternate name is
+also occupied, the writer adds a numeric suffix, such as
+`unpaired_000003_1.tif`, and retries exclusive publication. A collision
+disqualifies success. The writer can still accept frames from draining cameras.
 
 The report's `path_collisions` mapping gives the occupied path for each
 frame saved under an alternate name. For example, a mapping from
 `images/cam0/unpaired_000003.tif` to `images/cam0/pair_000001_a.tif`
-marks sample 1 of cam0 as disputed. Exclude that sample from pair processing
-even when both A and B filenames exist.
+marks sample 1 of cam0 as disputed. The `disputed_claims` mapping records
+the camera, sample and role by occupied path. The writer checkpoints a new
+dispute in the in-progress report before attempting the alternate TIFF.
+Exclude every disputed sample from pair processing, even when both A and B
+filenames exist.
 
 `device_timestamp_ticks` uses the camera clock. `host_timestamp_ns` is Unix
 time in nanoseconds from the host. A blank device field means unavailable.
@@ -78,23 +83,32 @@ writer.submit(
 ```
 
 `submit` copies the Pillow image, so acquisition can immediately reuse its
-buffer. The queue holds up to eight waiting images by default and accepts a
+buffer. The writer and recovery both enforce Pillow's configured
+`MAX_IMAGE_PIXELS` limit. Pairing evidence must be UTF-8 encodable.
+The queue holds up to eight waiting images by default and accepts a
 positive `queue_size`. One background thread encodes the images. It flushes
 each temporary sibling to disk, publishes the TIFF exclusively, then appends
 and flushes its CSV row. Windows uses a non-replacing rename. POSIX requires
-hard-link support on the destination filesystem.
+hard-link support on the destination filesystem. If publication fails
+after flushing the TIFF, its temporary sibling retains the encoded pixels.
+The report lists it under `temporary_files`. Only published TIFFs count
+toward the saved total.
 
 The acquisition service polls `writer.check()` between frames. A full queue
 or a write failure raises `DatasetWriteError` with the underlying exception.
 Stop acquisition on failure and call `finish` to drain accepted frames.
-The report records the first writer error. A failure to publish the report
-propagates to the caller.
+A filename collision is also observable through `check`. Subsequent
+submissions remain available for draining while storage is healthy. The
+report records the first collision and the first storage or queue failure.
+A failure to publish the report propagates to the caller.
 
 `finish` allows 30 seconds for the image queue to drain by default. Pass
 `timeout` in seconds to use the controller's drain deadline. A timeout
 raises `TimeoutError` and leaves the report in progress with the run lock
-held. Call `finish` again when storage can proceed. Accepted frames can
-still be saved and the timeout is recorded as a failure.
+held. The first call that begins draining freezes the controller's outcome,
+start time, device states, cause and camera events. Retry `finish` with the
+same outcome when storage can proceed. Accepted frames can still be saved,
+and the report records the timeout.
 
 ```python
 report = writer.finish(
@@ -112,8 +126,10 @@ camera has independent expected, received, saved and unpaired counts.
 Event support can be true, false or unknown (null). A supported event with
 a count of zero records an observation. Omitted support remains unknown.
 
-The initial outcome is `in_progress`. After the writer drains, it atomically
-replaces the report. Success requires start evidence, terminal `IDLE`,
+The writer publishes the frozen plan, empty index and image directories
+before the first `in_progress` report. After draining, it checks the
+original directory's identity and atomically replaces that run's report.
+Success requires start evidence, terminal `IDLE`,
 exact counts from every camera, verified A/B roles where applicable, and
 no reported overtrigger or failure. Inspect `causes` in unsuccessful runs.
 
@@ -127,22 +143,25 @@ the following steps.
 1. Read the published TIFFs. Check the embedded run and camera identity,
    path and format, and decode the pixels.
 2. Rebuild `frames.csv` from those TIFFs through a temporary file. This
-   restores omitted or torn rows, including their timestamps. Each camera
-   acquisition order enters the index at most once. Use the order column
-   to sort a recovered index.
+   restores omitted or torn rows, including their timestamps. When multiple
+   published files claim one camera acquisition order, recovery lists every
+   conflicting path in `index_issues` and omits all of them from the index.
+   The recovered rows are sorted by camera and acquisition order.
 3. Record unreadable or inconsistent TIFFs in `index_issues`. List orphaned
    `.frame-*` and `.write-*` siblings in `temporary_files`. They remain
-   available for inspection and contribute zero saved frames.
+   available for inspection and contribute zero saved frames. A complete
+   temporary TIFF with a competing claim supplies evidence for
+   `disputed_claims` if alternate publication was interrupted.
 4. Atomically publish the `interrupted` outcome. Received counts reflect
-   the highest recoverable order per camera. `received_exact: false`
-   identifies this lower bound. Buffered frames and controller observations
-   that existed only in memory may be lost.
+   the highest recoverable order per camera, including complete staged TIFFs.
+   The field `received_exact: false` identifies this lower bound. Buffered
+   frames and controller observations held only in memory may be lost.
 
 Running recovery again returns the published report. A crash during index
 reconstruction or before report replacement can be recovered by the same
 operation. If allocation stopped before the first `run.yaml` was published,
 the directory has no initialized writer or accepted frames.
 
-Recovery also reads version 1 reports and TIFFs. Those datasets can lack
+Recovery also reads version 1 and 2 reports and TIFFs. Older datasets can lack
 the original claim for a duplicate role. When a version 1 report records a
 collision, review the acquisition evidence before selecting pairs.

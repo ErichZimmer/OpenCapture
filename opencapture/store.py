@@ -11,6 +11,10 @@ from copy import deepcopy
 from itertools import chain
 from pathlib import Path
 
+if os.name == 'nt':
+    import _winapi
+    import msvcrt
+
 from filelock import Timeout
 
 from .profiles import PROFILE_TYPES
@@ -148,15 +152,76 @@ def _write_bytes(path, encoded, staging_dir, prefix):
         target.write(encoded)
 
 
+class OutputCollision(FileExistsError):
+    """
+    Identify the complete staged file retained after exclusive publication.
+    """
+
+    def __init__(self, path, staged):
+        super().__init__(f'A file already occupies {path}.')
+        self.staged = staged
+
+
+def _replace_owned_sibling(staged, path, identity):
+    if os.name == 'nt':
+        # Open the directory for attributes, sharing reads and writes only.
+        # The handle prevents directory replacement during the Windows rename.
+        handle = _winapi.CreateFile(
+            str(path.parent),
+            0x80,  # FILE_READ_ATTRIBUTES
+            3,  # FILE_SHARE_READ | FILE_SHARE_WRITE
+            0,
+            _winapi.OPEN_EXISTING,
+            0x02000000,  # FILE_FLAG_BACKUP_SEMANTICS permits a directory
+            0,
+        )
+        try:
+            descriptor = msvcrt.open_osfhandle(handle, os.O_RDONLY)
+        except OSError:
+            _winapi.CloseHandle(handle)
+            raise
+    else:
+        descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+
+    try:
+        if not os.path.samestat(identity, os.fstat(descriptor)):
+            raise OSError('The run directory changed before publication.')
+
+        if os.name == 'nt':
+            contained_path(path.parent, path.name)
+            os.replace(staged, path)
+        else:
+            os.replace(
+                Path(staged.name),
+                Path(path.name),
+                src_dir_fd=descriptor,
+                dst_dir_fd=descriptor,
+            )
+    finally:
+        os.close(descriptor)
+
+
 @contextmanager
-def atomic_output(path, *, replace=True, staging_dir=None, prefix='.write-'):
+def atomic_output(
+    path,
+    *,
+    replace=True,
+    staging_dir=None,
+    prefix='.write-',
+    directory_identity=None,
+):
     """
     Yield a binary file and publish its flushed contents on normal exit.
 
     By default the temporary file is a sibling of the destination.
     With replace=False, publication raises FileExistsError on collision.
+    Failed exclusive publication retains the flushed sibling. A supplied
+    directory identity binds replacement to the original parent directory.
     POSIX filesystems must support hard links for exclusive publication.
     """
+    if directory_identity is not None and (not replace or staging_dir not in (None, path.parent)):
+        raise ValueError('Directory-bound replacement requires a temporary sibling.')
+
     staged = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -170,12 +235,22 @@ def atomic_output(path, *, replace=True, staging_dir=None, prefix='.write-'):
             target.flush()
             os.fsync(target.fileno())
 
-        if replace:
+        if directory_identity is not None:
+            _replace_owned_sibling(staged, path, directory_identity)
+        elif replace:
             os.replace(staged, path)
-        elif os.name == 'nt':
-            os.rename(staged, path)
         else:
-            os.link(staged, path)
+            complete = staged
+            staged = None
+            try:
+                if os.name == 'nt':
+                    os.rename(complete, path)
+                else:
+                    os.link(complete, path)
+            except FileExistsError as error:
+                raise OutputCollision(path, complete) from error
+
+            staged = complete
     finally:
         if staged is not None:
             staged.unlink(missing_ok=True)
