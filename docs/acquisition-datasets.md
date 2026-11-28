@@ -73,8 +73,9 @@ its final name, then appends the row. An encoding or publication failure
 leaves earlier images and index rows intact. A filename collision raises
 `FileExistsError`. An index I/O failure propagates to the controller and
 leaves the published TIFF available. After a partial append, the writer
-truncates the index to the last committed row. If that repair fails, the
-next append must restore the boundary before it can publish a row.
+truncates the index to the last committed row. If that repair fails,
+the next append restores the boundary. After any failed frame write,
+the controller also reconciles the final index before reporting counts.
 
 ## Run metadata and partial samples
 
@@ -83,6 +84,10 @@ the programmed sequence, camera serials and the expected frame counts.
 `run.yaml` initially records Preparing. The controller replaces it after
 draining and closing the devices. The final report records the run ID,
 state timestamps in UTC, device observations, faults and the outcome.
+The writer allocates the dataset and publishes both initial YAML files
+under separate five-second I/O deadlines before the controller opens a
+device. A setup timeout finalizes the run as failed and releases the host.
+The snapshot includes the directory once allocation has been acknowledged.
 For each slot, `received` counts delivered images and `saved` counts
 successful TIFF and index writes, including unpaired images.
 
@@ -134,6 +139,10 @@ One writer process publishes TIFFs and index rows in order. When at least
 exposes pending overtrigger and overflow events through `read_event()` so
 the controller can still observe faults and stop the device. Time spent
 waiting for writer capacity is excluded from the camera drain window.
+After a terminal status, a camera delivering more than its planned count
+gets at most five more seconds to confirm its end. Writer backpressure
+does not extend that camera's extra-frame deadline. Other cameras can
+finish draining their planned frames.
 
 Five seconds without a completed write records a failure and requests a
 device stop. The controller terminates a stalled writer before publishing
@@ -142,9 +151,13 @@ the final report or releasing the host. It counts the complete rows in
 acknowledgement. Index reconciliation and final report publication each
 have a five-second I/O deadline. If reconciliation fails, the saved
 counts reflect acknowledged writes and the report records the fault.
-If final report publication fails, the CLI and run snapshot expose the
-failure and the host is released. A TIFF published before an interrupted
-index append stays in the dataset.
+If final report publication loses its acknowledgement, the controller
+reads back the intended report under the same I/O deadline. An exact
+match confirms publication. If the report differs or is absent, the
+controller attempts to publish a failure report and exposes the failure
+through the CLI and snapshot. Unavailable storage can leave the previous
+report on disk. A TIFF published before an interrupted index append
+stays in the dataset.
 
 Each new run checks for a fresh quiescent device before programming.
 Only observed execution, a confirmed idle finish and exact valid frame

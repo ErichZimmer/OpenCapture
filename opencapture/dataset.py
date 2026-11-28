@@ -247,12 +247,13 @@ class _Directory:
 
     def open_output(self, path, mode, **options):
         if os.name == 'nt':
-            access = _winapi.FILE_GENERIC_WRITE
+            access = _winapi.FILE_GENERIC_READ if mode == 'rb' else _winapi.FILE_GENERIC_WRITE
             if mode == 'xb':
                 access |= 0x10000  # DELETE permits renaming the staged TIFF.
             if mode == 'r+b':
                 access |= _winapi.FILE_GENERIC_READ
-            disposition = 1 if mode in ('a', 'r+b') else 2  # FILE_OPEN or FILE_CREATE
+            existing = mode in ('a', 'rb', 'r+b')
+            disposition = 1 if existing else 2  # FILE_OPEN or FILE_CREATE
             descriptor = _windows_open_at(
                 self.fileno(),
                 path,
@@ -261,7 +262,9 @@ class _Directory:
                 0x40,  # FILE_NON_DIRECTORY_FILE
             )
         else:
-            if mode == 'r+b':
+            if mode == 'rb':
+                flags = os.O_RDONLY
+            elif mode == 'r+b':
                 flags = os.O_RDWR
             elif mode == 'a':
                 flags = os.O_WRONLY | os.O_APPEND
@@ -415,6 +418,11 @@ def _staged_output(directory, relative, replace=False):
             raise
 
 
+def _yaml_bytes(document):
+    text = yaml.safe_dump(document, sort_keys=False, allow_unicode=True)
+    return text.encode('utf-8')
+
+
 def _publish_tiff(directory, relative, pixels):
     with _staged_output(directory, relative) as stream:
         iio.imwrite(
@@ -535,14 +543,30 @@ class RunDataset:
         if name not in ('experiment.yaml', 'run.yaml'):
             raise ValueError('Unknown acquisition metadata file.')
 
-        contents = yaml.safe_dump(document, sort_keys=False, allow_unicode=True)
+        contents = _yaml_bytes(document)
         self._run.verify_path(self.folder)
         with _staged_output(self._run, Path(name), replace=name == 'run.yaml') as stream:
-            stream.write(contents.encode('utf-8'))
+            stream.write(contents)
+
+    def report_matches(self, report):
+        """
+        Check the pinned run.yaml against the intended publication.
+
+        An absent or different report returns False. Read errors propagate
+        so the controller can distinguish a mismatch from an unknown result.
+        """
+        expected = _yaml_bytes(report)
+        self._run.verify_path(self.folder)
+
+        try:
+            with self._run.open_output('run.yaml', 'rb') as stream:
+                return stream.read(len(expected) + 1) == expected
+        except FileNotFoundError:
+            return False
 
     def counts_after_writer_stop(self):
         """
-        Read committed index rows after terminating the sole frame writer.
+        Read committed rows once all frame writes have stopped.
 
         A write can reach the index before the controller receives its
         acknowledgement. Trim an interrupted last row and leave published

@@ -24,7 +24,7 @@ from opencapture.adapter_registry import AdapterRegistry
 from opencapture.dataset import read_frame
 from opencapture.simulated_acquisition import SimulatedDevices
 from opencapture.user_state import UserState
-from tests.test_acquisition import InstrumentedDataset
+from tests.test_acquisition import LostReportAcknowledgement, instrument_writer
 from tests.test_experiment import experiment_document, redirected_app_data
 
 
@@ -50,7 +50,6 @@ def interrupt_first_write(cli_pid, stopped, identity):
 def run_interrupt_fixture():
     stopped = multiprocessing.get_context('spawn').Event()
     interrupt = partial(interrupt_first_write, os.getpid(), stopped)
-    dataset = partial(InstrumentedDataset, before=interrupt)
 
     class ObservableDevices(SimulatedDevices):
         def stop(self):
@@ -58,7 +57,7 @@ def run_interrupt_fixture():
             stopped.set()
 
     with (
-        patch('opencapture.acquisition.RunDataset', dataset),
+        instrument_writer(before=interrupt),
         patch('opencapture.__main__.SimulatedDevices', ObservableDevices),
     ):
         return main(sys.argv[1:])
@@ -139,6 +138,21 @@ class CommandTests(unittest.TestCase):
                         pixels = read_frame(folder / row['path'])
                         peak = 4095 if index == 2 else 255
                         self.assertEqual(pixels.tolist(), [[index, sample], [order, peak]])
+
+    def test_cli_exit_agrees_with_report_after_lost_acknowledgement(self):
+        self.path.write_text(yaml.safe_dump(experiment_document()), encoding='utf-8')
+        args = ['run', str(self.path), '--simulate', '--projects', str(self.root)]
+        with (
+            instrument_writer(LostReportAcknowledgement),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(main(args), 0)
+
+        (folder,) = self.destination.iterdir()
+        report = yaml.safe_load((folder / 'run.yaml').read_bytes())
+        self.assertIn(f"Run {report['run_id']}", output.getvalue())
+        self.assertIn('Finalized success', output.getvalue())
+        self.assertEqual(report['outcome'], 'success')
 
     def test_finalized_failure_returns_nonzero_and_reports_the_cause(self):
         self.path.write_text(yaml.safe_dump(experiment_document()), encoding='utf-8')

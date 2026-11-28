@@ -13,7 +13,8 @@ from uuid import uuid4
 
 import yaml
 
-from opencapture.acquisition import AcquisitionController, Frame, StreamEvent
+from opencapture import acquisition
+from opencapture.acquisition import AcquisitionController, Frame, StreamEvent, _bind_writer
 from opencapture.calibration import CalibrationService
 from opencapture.dataset import RunDataset, read_frame
 from opencapture.experiment import load_experiment
@@ -23,10 +24,8 @@ from tests.test_experiment import experiment_document
 
 
 class InstrumentedDataset(RunDataset):
-    def __init__(self, *args, before=None, after=None):
-        super().__init__(*args)
-        self.before = before
-        self.after = after
+    before = None
+    after = None
 
     def save_frame(self, pixels, **identity):
         if self.before:
@@ -39,8 +38,10 @@ class InstrumentedDataset(RunDataset):
 
 
 class PartialIndexDataset(RunDataset):
+    failed_identity = ('cam7', 3)
+
     def save_frame(self, pixels, **identity):
-        if identity['camera_slot'] != 'cam7' or identity['acquisition_order'] != 3:
+        if (identity['camera_slot'], identity['acquisition_order']) != self.failed_identity:
             return super().save_frame(pixels, **identity)
 
         open_output = self._run.open_output
@@ -66,11 +67,12 @@ class PartialIndexDataset(RunDataset):
 
 
 class StalledMetadataDataset(InstrumentedDataset):
-    def __init__(self, *args, operation, entered, release, **actions):
-        super().__init__(*args, **actions)
-        self.operation = operation
-        self.entered = entered
-        self.release = release
+    def __init__(self, *args):
+        if self.operation == 'allocation':
+            self.entered.set()
+            self.release.acquire()
+
+        super().__init__(*args)
 
     def counts_after_writer_stop(self):
         if self.operation == 'index':
@@ -80,11 +82,43 @@ class StalledMetadataDataset(InstrumentedDataset):
         return super().counts_after_writer_stop()
 
     def write_yaml(self, name, document):
-        if self.operation == 'report' and document.get('state') == 'Finalized':
+        final = document.get('state') == 'Finalized'
+        stall_report = self.operation == 'report' and final
+        if stall_report or (self.operation == name and not final):
             self.entered.set()
             self.release.acquire()
 
         super().write_yaml(name, document)
+        if final and self.operation == 'published':
+            self.entered.set()
+            self.release.acquire()
+
+
+class LostReportAcknowledgement(RunDataset):
+    stale_report = False
+
+    def write_yaml(self, name, document):
+        if self.stale_report and document.get('outcome') == 'success':
+            document = {**document, 'completed_samples': 0}
+
+        super().write_yaml(name, document)
+        if document.get('state') == 'Finalized':
+            raise OSError('Final publication acknowledgement lost.')
+
+
+def bind_test_writer(dataset, ready, dataset_type, settings):
+    # Install process-local fault injection in every writer, including one
+    # restarted to reconcile a terminated write. The handle stays picklable.
+    acquisition.RunDataset = dataset_type
+    for name, value in settings.items():
+        setattr(dataset_type, name, staticmethod(value) if callable(value) else value)
+
+    _bind_writer(dataset, ready)
+
+
+def instrument_writer(dataset_type=InstrumentedDataset, **settings):
+    initializer = partial(bind_test_writer, dataset_type=dataset_type, settings=settings)
+    return patch.object(acquisition, '_bind_writer', initializer)
 
 
 def gated_write(entered, release, identity):
@@ -163,10 +197,6 @@ class AcquisitionTests(unittest.TestCase):
         self.elapsed += interval
         if self.on_tick:
             self.on_tick()
-
-    def instrument_writer(self, **actions):
-        factory = partial(InstrumentedDataset, **actions)
-        return patch('opencapture.acquisition.RunDataset', factory)
 
     def plan(self):
         path = self.root / 'experiment.yaml'
@@ -438,6 +468,47 @@ class AcquisitionTests(unittest.TestCase):
         self.sync.stop()
         self.assertEqual(self.sync.edges, 2)
 
+    def test_simulator_finishes_after_the_last_light_pulse(self):
+        self.document['capture'].update(
+            mode='autocorrelation',
+            samples=2,
+            repetition_frequency_hz=1,
+            interframe_us=500_000,
+        )
+        for camera in self.document['cameras']:
+            camera['exposure_us'] = 750_000
+        self.document['opensync']['laser_profile']['minDurationUs'] = 10_000
+
+        for timing in ('free_run', 'hardware'):
+            with self.subTest(timing=timing):
+                self.elapsed = 0
+                if timing == 'hardware':
+                    self.document['capture'].update(timing=timing, repetition_frequency_hz=None)
+                    self.document['opensync']['trigger'] = ['rising']
+
+                self.sync.program(self.plan().as_dict())
+                self.sync.start()
+                self.assertEqual(self.sync.status(), 'ARMING')
+                self.assertEqual(self.sync.status(), 'RUNNING')
+                self.assertEqual(self.sync.edges, 1)
+
+                self.elapsed = 0.505
+                self.assertEqual(self.sync.status(), 'RUNNING')
+                self.assertEqual(self.sync.edges, 1)
+                self.elapsed = 0.52
+                self.sync.status()
+                self.elapsed = 1
+                self.assertEqual(self.sync.status(), 'RUNNING')
+                self.assertEqual(self.sync.edges, 2)
+
+                self.elapsed = 1.505
+                self.assertEqual(self.sync.status(), 'RUNNING')
+                self.assertEqual(self.sync.status(), 'RUNNING')
+                self.elapsed = 1.52
+                self.assertEqual(self.sync.status(), 'RUNNING')
+                self.assertEqual(self.sync.status(), 'DISARMING')
+                self.assertEqual(self.sync.status(), 'IDLE')
+
     def test_physical_start_deadline(self):
         self.document['capture']['start'] = 'physical'
         self.devices.status.return_value = 'IDLE'
@@ -588,23 +659,23 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(rows[0]['exposure_role'], '')
 
     def test_interrupted_launch_keeps_host_until_worker_cleanup(self):
-        preparing = threading.Event()
-        resume = threading.Event()
+        preparing = self.processes.Event()
+        resume = self.processes.Semaphore(0)
         launch = threading.Thread.start
 
         def interrupt_after_launch(worker):
             launch(worker)
-            raise KeyboardInterrupt
-
-        def hold_dataset(*args):
-            preparing.set()
-            if not resume.wait(5):
-                raise RuntimeError('Test did not release the writer.')
-            return RunDataset(*args)
+            if threading.current_thread() is threading.main_thread():
+                raise KeyboardInterrupt
 
         plan = self.plan()
         other = AcquisitionController(self.roots, self.factory, self.lock)
-        with patch('opencapture.acquisition.RunDataset', hold_dataset):
+        with instrument_writer(
+            StalledMetadataDataset,
+            operation='allocation',
+            entered=preparing,
+            release=resume,
+        ):
             try:
                 with (
                     patch.object(threading.Thread, 'start', interrupt_after_launch),
@@ -617,7 +688,7 @@ class AcquisitionTests(unittest.TestCase):
                     other.start('other', plan)
                 self.assertEqual(busy.exception.status, 409)
             finally:
-                resume.set()
+                resume.release()
 
             final = self.controller.wait(self.run_id)
 
@@ -947,7 +1018,7 @@ class AcquisitionTests(unittest.TestCase):
 
         self.on_tick = stop_when_b_is_queued
         self.devices.stop.side_effect = stop
-        with self.instrument_writer(before=partial(require_stop, stopped)):
+        with instrument_writer(before=partial(require_stop, stopped)):
             report, rows = self.capture()
 
         self.assertEqual(report['outcome'], 'abort')
@@ -973,7 +1044,7 @@ class AcquisitionTests(unittest.TestCase):
         self.devices.status.side_effect = status
         self.controller.pause = wait_at_first_pair
         self.controller.drain_timeout = 5
-        with self.instrument_writer(before=hold_write):
+        with instrument_writer(before=hold_write):
             self.controller.start(self.run_id, self.plan())
             try:
                 self.assertTrue(writing.wait(5))
@@ -1022,7 +1093,7 @@ class AcquisitionTests(unittest.TestCase):
         self.controller.pause = hold_at_pair
         with (
             patch('opencapture.acquisition.MAX_QUEUED_WRITES', 4),
-            self.instrument_writer(before=partial(gated_write, writing, release)),
+            instrument_writer(before=partial(gated_write, writing, release)),
         ):
             self.controller.start(self.run_id, self.plan())
             try:
@@ -1044,7 +1115,7 @@ class AcquisitionTests(unittest.TestCase):
         stall = partial(stall_after_first_sample, writing, release)
         self.controller.write_timeout = 1
 
-        with self.instrument_writer(after=stall):
+        with instrument_writer(after=stall):
             self.controller.start(self.run_id, self.plan())
             try:
                 self.assertTrue(writing.wait(8))
@@ -1108,7 +1179,7 @@ class AcquisitionTests(unittest.TestCase):
         self.controller.pause = tick
         with (
             patch('opencapture.acquisition.MAX_QUEUED_WRITES', 4),
-            self.instrument_writer(before=partial(gated_write, writing, idle)),
+            instrument_writer(before=partial(gated_write, writing, idle)),
         ):
             report, rows = self.capture()
 
@@ -1144,7 +1215,7 @@ class AcquisitionTests(unittest.TestCase):
         self.controller.pause = wait_for_capacity
         with (
             patch('opencapture.acquisition.MAX_QUEUED_WRITES', 1),
-            self.instrument_writer(
+            instrument_writer(
                 before=partial(wait_for_permit, permit),
                 after=partial(acknowledge_write, written),
             ),
@@ -1156,8 +1227,55 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(report['completed_samples'], 12)
         self.assertEqual(len(rows), 12)
 
+    def test_terminal_extra_frames_have_a_deadline_under_backpressure(self):
+        self.document['cameras'].pop()
+        self.document['opensync']['outputs'][2] = 'unassigned'
+        self.document['capture'].update(mode='single_exposure', samples=1)
+        permit = self.processes.Semaphore(0)
+        written = self.processes.Semaphore(0)
+        permitted = 0
+
+        def unsolicited(camera, read):
+            if not camera.finishing:
+                return None
+            if camera.order >= 20:
+                raise RuntimeError('Test watchdog reached twenty extra frames.')
+
+            self.sync.edges = camera.order + 1
+            return read()
+
+        def slow_writer(interval):
+            nonlocal permitted
+            if self.streams['cam7'].order > permitted:
+                permit.release()
+                if not written.acquire(timeout=3):
+                    raise RuntimeError('Writer did not publish the permitted frame.')
+
+                permitted += 1
+                self.elapsed += self.controller.drain_timeout / 3
+            self.tick(interval)
+
+        self.reads['cam7'] = unsolicited
+        self.controller.pause = slow_writer
+        with (
+            patch('opencapture.acquisition.MAX_QUEUED_WRITES', 1),
+            instrument_writer(
+                before=partial(wait_for_permit, permit),
+                after=partial(acknowledge_write, written),
+            ),
+        ):
+            report, rows = self.capture()
+
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertIn('cam7 exceeded the extra-frame drain deadline.', report['faults'])
+        self.assertLess(len(rows), 20)
+        self.assertGreater(len(rows), 1)
+        self.assertEqual(report['completed_samples'], 1)
+        self.assertEqual(report['cameras']['cam7']['saved'], len(rows))
+        self.assertTrue(all(row['sample'] == '' for row in rows[1:]))
+
     def test_writer_error_preserves_successful_tiffs_and_counts(self):
-        with self.instrument_writer(before=fail_third_frame):
+        with instrument_writer(before=fail_third_frame):
             report, rows = self.capture()
 
         self.assertEqual(report['outcome'], 'failure')
@@ -1167,7 +1285,7 @@ class AcquisitionTests(unittest.TestCase):
         self.assertIn('cam7 write failed at frame 3: disk full', report['faults'])
 
     def test_failed_index_append_preserves_subsequent_rows(self):
-        with patch('opencapture.acquisition.RunDataset', PartialIndexDataset):
+        with instrument_writer(PartialIndexDataset):
             report, rows = self.capture()
 
         self.assertEqual(report['outcome'], 'failure')
@@ -1186,13 +1304,102 @@ class AcquisitionTests(unittest.TestCase):
         folder = Path(self.controller.snapshot(self.run_id).output_directory)
         self.assertEqual(len(list(folder.rglob('*.tif'))), 8)
 
+    def test_final_incomplete_index_row_is_repaired_without_another_append(self):
+        last_slot = self.document['cameras'][-1]['alias']
+        with instrument_writer(PartialIndexDataset, failed_identity=(last_slot, 4)):
+            report, rows = self.capture()
+
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertIn('Could not roll back the index', ' '.join(report['faults']))
+        self.assertEqual(report['cameras'][last_slot]['saved'], 3)
+        self.assertEqual(report['completed_samples'], 1)
+        self.assertEqual(len(rows), 7)
+
+        folder = Path(self.controller.snapshot(self.run_id).output_directory)
+        self.assertTrue((folder / 'frames.csv').read_bytes().endswith(b'\n'))
+        self.assertEqual(len(list(folder.rglob('*.tif'))), 8)
+
+    def test_setup_io_deadlines_release_the_host_before_any_device_opens(self):
+        self.controller.write_timeout = 1
+        for operation in ('allocation', 'experiment.yaml', 'run.yaml'):
+            with self.subTest(operation=operation):
+                entered = self.processes.Event()
+                release = self.processes.Semaphore(0)
+                with instrument_writer(
+                    StalledMetadataDataset,
+                    operation=operation,
+                    entered=entered,
+                    release=release,
+                ):
+                    self.controller.start(operation, self.plan())
+                    try:
+                        self.assertTrue(entered.wait(8))
+                        self.assertEqual(self.controller.snapshot(operation).state, 'Preparing')
+                        with self.controller.condition:
+                            finished = self.controller.condition.wait_for(
+                                lambda: self.controller.snapshot(operation).state == 'Finalized',
+                                timeout=8,
+                            )
+                        self.assertTrue(finished)
+                    finally:
+                        release.release()
+                        final = self.controller.wait(operation)
+
+                self.assertEqual(final.outcome, 'failure')
+                self.assertIn('Dataset I/O deadline expired', ' '.join(final.faults))
+                self.factory.assert_not_called()
+                self.assertFalse(self.processes.active_children())
+                with CalibrationService(Mock(), lock_path=self.lock).host:
+                    self.assertFalse(self.controller.host.is_locked)
+
+                if operation == 'allocation':
+                    self.assertIsNone(final.output_directory)
+                else:
+                    folder = Path(final.output_directory)
+                    report = yaml.safe_load((folder / 'run.yaml').read_bytes())
+                    self.assertEqual(report['outcome'], final.outcome)
+                    self.assertFalse(report['started'])
+                    self.assertEqual(list(folder.rglob('*.tif')), [])
+
+    def test_committed_final_report_survives_timeout_waiting_for_reply(self):
+        self.controller.write_timeout = 1
+        entered = self.processes.Event()
+        release = self.processes.Semaphore(0)
+        with instrument_writer(
+            StalledMetadataDataset,
+            operation='published',
+            entered=entered,
+            release=release,
+        ):
+            try:
+                report, rows = self.capture()
+            finally:
+                release.release()
+
+        self.assertTrue(entered.is_set())
+        self.assertEqual(report['outcome'], 'success')
+        self.assertEqual(report['faults'], [])
+        self.assertEqual(len(rows), 8)
+        self.assertFalse(self.processes.active_children())
+
+    def test_revises_mismatched_final_report_after_uncertain_publication(self):
+        with instrument_writer(LostReportAcknowledgement, stale_report=True):
+            report, rows = self.capture()
+
+        final = self.controller.snapshot(self.run_id)
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertEqual(report['completed_samples'], 2)
+        self.assertEqual(report['faults'], list(final.faults))
+        self.assertIn('acknowledgement lost', ' '.join(final.faults))
+        self.assertEqual(len(rows), 8)
+
     def check_stalled_metadata(self, operation):
         writing = self.processes.Event()
         release_write = self.processes.Semaphore(0)
         metadata = self.processes.Event()
         release_metadata = self.processes.Semaphore(0)
         self.controller.write_timeout = 1
-        factory = partial(
+        fixture = instrument_writer(
             StalledMetadataDataset,
             after=partial(stall_after_first_sample, writing, release_write),
             operation=operation,
@@ -1209,7 +1416,7 @@ class AcquisitionTests(unittest.TestCase):
             responsive.set()
             snapshots.append(self.controller.wait(self.run_id))
 
-        with patch('opencapture.acquisition.RunDataset', factory):
+        with fixture:
             self.controller.start(self.run_id, self.plan())
             observer = threading.Thread(target=observe)
             try:
@@ -1217,7 +1424,8 @@ class AcquisitionTests(unittest.TestCase):
                 self.assertTrue(metadata.wait(8))
                 observer.start()
                 self.assertTrue(responsive.wait(0.8))
-                observer.join(8)
+                # A lost report can require two fresh writers for readback.
+                observer.join(20)
                 self.assertFalse(observer.is_alive())
             finally:
                 release_metadata.release()

@@ -129,6 +129,7 @@ class _Camera:
     saved: int = 0
     overtriggers: int = 0
     drained: bool = True
+    excess_deadline: float | None = None
     pending: deque[tuple[int, Frame]] = field(default_factory=deque)
 
     def counts(self):
@@ -155,6 +156,13 @@ def _bind_writer(dataset, ready):
     ready.set()
 
 
+def _allocate_dataset(plan, roots, image_layout):
+    global _writer_dataset
+
+    _writer_dataset = RunDataset(plan, roots, image_layout)
+    return _writer_dataset
+
+
 def _write_frame(pixels, **identity):
     _writer_dataset.save_frame(pixels, **identity)
 
@@ -163,8 +171,12 @@ def _recover_index():
     return _writer_dataset.counts_after_writer_stop()
 
 
-def _write_report(report):
-    _writer_dataset.write_yaml('run.yaml', report)
+def _write_metadata(name, document):
+    _writer_dataset.write_yaml(name, document)
+
+
+def _report_matches(report):
+    return _writer_dataset.report_matches(report)
 
 
 class _Run:
@@ -203,6 +215,7 @@ class _Run:
 
         self.writer = None
         self.writer_expired = False
+        self.write_failed = False
         self.writes = deque()
         self.last_write_progress = None
         self.sample_write_failed = False
@@ -289,6 +302,7 @@ class _Run:
                 future.get()
             except Exception as error:
                 self.fault(f'{camera.slot} write failed at frame {order}: {error}')
+                self.write_failed = True
                 self.sample_write_failed = True
             else:
                 camera.saved += 1
@@ -371,6 +385,15 @@ class _Run:
         for camera in self.cameras:
             if camera.drained or camera.stream is None:
                 continue
+
+            if self.terminal and camera.received > camera.expected:
+                now = self.controller.clock()
+                if camera.excess_deadline is None:
+                    camera.excess_deadline = now + self.controller.drain_timeout
+                elif now >= camera.excess_deadline:
+                    self.fault(f'{camera.slot} exceeded the extra-frame drain deadline.')
+                    camera.drained = True
+                    continue
 
             # Keep buffered identities until a peer supplies its matching
             # frames. An overflow stops capture and limits further read-ahead.
@@ -649,16 +672,25 @@ class _Run:
         except multiprocessing.TimeoutError as error:
             self.close_writer(terminate=True)
             raise RuntimeError('Dataset I/O deadline expired.') from error
+        except Exception:
+            # Recovery uses a fresh writer bound to the acknowledged dataset.
+            self.close_writer(terminate=True)
+            raise
 
     def acquire(self, image_layout):
-        self.dataset = RunDataset(self.plan, self.controller.roots, image_layout)
-        self.dataset.write_yaml('experiment.yaml', self.document)
+        self.dataset = self.run_metadata_io(
+            _allocate_dataset,
+            self.plan,
+            self.controller.roots,
+            image_layout,
+        )
+        self.controller._publish(self.snapshot())
+
+        self.run_metadata_io(_write_metadata, 'experiment.yaml', self.document)
         if self.stop_requested.is_set():
             return
 
-        self.dataset.write_yaml('run.yaml', self.report())
-
-        self.open_writer()
+        self.run_metadata_io(_write_metadata, 'run.yaml', self.report())
         if self.stop_requested.is_set():
             return
 
@@ -707,8 +739,9 @@ class _Run:
             if self.writes or self.writer_expired:
                 self.close_writer(terminate=True)
 
-        if self.writer_expired:
-            # The last index append may have committed before its reply.
+        if self.writer_expired or self.write_failed:
+            # A failed final append can leave a partial row even when the
+            # writer reports the error and no further frames arrive.
             self.writes.clear()
             try:
                 saved, self.completed = self.run_metadata_io(_recover_index)
@@ -743,14 +776,36 @@ class _Run:
         self.timestamps[self.state] = _timestamp()
 
     def persist_report(self):
-        if self.dataset is None:
-            return
-
         try:
-            self.run_metadata_io(_write_report, self.report())
+            if self.dataset is None:
+                return
+
+            # A rename can succeed even if its acknowledgement is lost.
+            # Only publish a revised failure after observing a mismatch.
+            for attempt in range(2):
+                report = self.report()
+                try:
+                    self.run_metadata_io(_write_metadata, 'run.yaml', report)
+                    return
+                except Exception as error:
+                    write_error = error
+
+                try:
+                    if self.run_metadata_io(_report_matches, report):
+                        return
+                except Exception as read_error:
+                    message = f'{write_error}. Could not verify run.yaml: {read_error}'
+                    raise RuntimeError(message) from read_error
+
+                if attempt:
+                    raise write_error
+
+                self.fault(f'Could not finalize dataset: {write_error}')
+                self.outcome = 'failure'
         finally:
             self.close_writer(terminate=False)
-            self.dataset.close()
+            if self.dataset is not None:
+                self.dataset.close()
 
 
 class AcquisitionController:

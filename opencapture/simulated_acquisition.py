@@ -63,14 +63,25 @@ class SimulatedDevices:
         self.physical_wait = None
 
     def program(self, plan):
-        self.roles = tuple(plan['sequence']['frame_roles'])
+        sequence = plan['sequence']
+        self.roles = tuple(sequence['frame_roles'])
+        events = sequence['events_per_sample']
+        self.offsets = [
+            event['offset_us'] / 1_000_000 for event in events if event['camera_outputs']
+        ]
+        last_event_end_us = max(
+            event['offset_us'] + (event['illumination_duration_us'] or 0) for event in events
+        )
+        self.sample_duration = last_event_end_us / 1_000_000
+
         capture = plan['capture']
         self.total = capture['samples'] * len(self.roles)
         self.frequency = capture['repetition_frequency_hz']
         self.warm_up = capture['warm_up_triggers'] or 0
-        self.offsets = [0.0]
-        if len(self.roles) == 2:
-            self.offsets.append(capture['interframe_us'] / 1_000_000)
+        self.sequence_end = None
+        if self.frequency is not None:
+            final_period = self.warm_up + capture['samples'] - 1
+            self.sequence_end = final_period / self.frequency + self.sample_duration
 
         self.delay = (capture['trigger_delay_us'] or 0) / 1_000_000
         self.skips = capture['trigger_skips'] or 0
@@ -86,8 +97,8 @@ class SimulatedDevices:
     def open_camera(self, camera):
         return SimulatedCamera(self, camera)
 
-    def _update_timed_edges(self):
-        elapsed = self.clock() - self.running_since
+    def _update_timed_edges(self, now):
+        elapsed = now - self.running_since
         due = 0
         for offset in self.offsets:
             periods = math.floor((elapsed - offset) * self.frequency)
@@ -114,7 +125,7 @@ class SimulatedDevices:
 
         due = sum(now >= self.first_edge_at + offset for offset in self.offsets)
         self.edges = self.sample_base + due
-        if due == len(self.roles):
+        if now >= self.first_edge_at + self.sample_duration:
             self.first_edge_at = None
 
     def status(self):
@@ -130,15 +141,17 @@ class SimulatedDevices:
             self.running_since = self.clock()
             self.state = 'RUNNING'
         elif observed == 'RUNNING':
+            now = self.clock()
             if self.frequency is None:
-                now = self.clock()
                 if self.first_edge_at is None:
                     self._external_input(now)
                 self._update_external_edges(now)
+                finished = self.first_edge_at is None
             else:
-                self._update_timed_edges()
+                self._update_timed_edges(now)
+                finished = now - self.running_since >= self.sequence_end
 
-            if self.edges == self.total:
+            if self.edges == self.total and finished:
                 self.state = 'DISARMING'
         elif observed == 'DISARMING':
             self.state = 'IDLE'
@@ -154,10 +167,11 @@ class SimulatedDevices:
 
     def stop(self):
         if self.state == 'RUNNING':
+            now = self.clock()
             if self.frequency is None:
-                self._update_external_edges(self.clock())
+                self._update_external_edges(now)
             else:
-                self._update_timed_edges()
+                self._update_timed_edges(now)
 
         self.physical_wait = None
         self.state = 'ABORT_REQUESTED'
