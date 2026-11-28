@@ -14,10 +14,17 @@ from .project_folders import (
     folder_part,
     outside_state,
     resolve_selection,
+    windows_extended_path,
 )
 from .sequence import SEQUENCE_PROFILE, plan_sequence
 from .setup_catalog import DEVICE_TYPES, with_saved_records
-from .store import MAX_RECORD_BYTES, SAMPLES, contained_path, finite_number
+from .store import (
+    MAX_RECORD_BYTES,
+    SAMPLES,
+    contained_path,
+    finite_number,
+    valid_folder_id,
+)
 from .validation import (
     ACQUISITION_DEFAULTS,
     CAMERA_SLOTS,
@@ -134,13 +141,7 @@ def _read_input_bytes(path, limit):
     with ExitStack() as files:
         if os.name == 'nt':
             source = files.enter_context(path.open('rb'))
-            expected = str(path)
-            if not expected.startswith('\\\\?\\'):
-                if expected.startswith('\\\\'):
-                    expected = 'UNC\\' + expected[2:]
-                expected = '\\\\?\\' + expected
-
-            if _windows_handle_path(source) != expected:
+            if _windows_handle_path(source) != windows_extended_path(path):
                 raise ProjectError(f'The opened path for {path.name} changed.')
         else:
             # Open each component relative to its pinned parent descriptor.
@@ -613,6 +614,17 @@ def load_project_plan(
             or setup_version not in (1, 2)
         ):
             raise ProjectError('Unsupported saved project version.')
+
+        project_id = project.get('id')
+        revision = project.get('revision')
+        if (
+            not isinstance(project_id, str)
+            or not valid_folder_id(project_id)
+            or type(revision) is not int
+            or revision < 1
+            or type(project.get('sampleFrames')) is not bool
+        ):
+            raise ProjectError('Unsupported or inconsistent project.json.', 409)
 
         categories = (*DEVICE_TYPES, *PROFILE_CATEGORIES.values())
         legacy = contained_path(folder, 'opensync.json')

@@ -20,6 +20,27 @@ def _check_range(label, value, minimum, maximum):
         raise ProjectError(f'{label} exceeds the equipment profile maximum.')
 
 
+def _validation_period(capture, cameras, laser):
+    frequency = capture['repetition_frequency_hz']
+    minimum = laser['minFrequencyHz']
+    maximum = laser.get('maxFrequencyHz', laser.get('fundamentalFrequencyHz'))
+    if frequency is not None:
+        _check_range('Sample frequency', frequency, minimum, maximum)
+    elif capture['samples'] > 1:
+        frame_rates = [row['profile']['maxFrameRateHz'] for row in cameras]
+        if maximum == 0 or 0 in frame_rates:
+            message = 'Repeated samples require a positive equipment rate.'
+            raise ProjectError(message)
+
+        # All recovery and between-sample spacing constraints ease as
+        # the period grows. Test the longest period the laser permits.
+        frequency = minimum
+
+    if frequency is None or frequency == 0:
+        return None
+    return Fraction(1_000_000) / _exact_number(frequency)
+
+
 def _exposure_window(camera, capture, period):
     profile = camera['profile']
     exposure = camera['exposure_us']
@@ -141,13 +162,6 @@ def _validate_light_timing(capture, laser, outputs, durations, period):
             message = 'The flashlamp output must go low before its next pulse.'
             raise ProjectError(message)
 
-    if period is None:
-        return
-
-    frequency = capture['repetition_frequency_hz']
-    maximum = laser.get('maxFrequencyHz', laser.get('fundamentalFrequencyHz'))
-    _check_range('Sample frequency', frequency, laser['minFrequencyHz'], maximum)
-
     if repeated:
         gap = period - spacing if len(outputs) == 2 else period
         _check_range('Between-sample pulse spacing', gap, minimum, None)
@@ -224,12 +238,8 @@ def plan_sequence(capture, cameras, opensync):
     pulses = 1 if mode == 'single_exposure' else 2
     light_outputs = _output_routes(cameras, opensync, pulses)
 
-    frequency = capture['repetition_frequency_hz']
-    period = None
-    if frequency is not None:
-        period = Fraction(1_000_000) / _exact_number(frequency)
-
     laser = opensync['laser_profile']
+    period = _validation_period(capture, cameras, laser)
     durations = _pulse_durations(laser, pulses)
     _validate_light_timing(capture, laser, light_outputs, durations, period)
 

@@ -15,14 +15,35 @@ def default_project_root(state_root):
     return state_root.parent / 'OpenCapture Projects'
 
 
+def windows_extended_path(path):
+    name = str(path)
+    if name.startswith('\\\\?\\'):
+        return name
+
+    if name.startswith('\\\\'):
+        name = 'UNC\\' + name[2:]
+    return '\\\\?\\' + name
+
+
 def outside_state(path, state_root):
-    folder = Path(path).expanduser().resolve()
+    try:
+        folder = Path(path).expanduser().resolve()
+    except RuntimeError as error:
+        raise ProjectError('Cannot resolve the selected path.', 403) from error
+
     _check_outside_state(folder, state_root)
     return folder
 
 
 def _check_outside_state(folder, state_root):
-    if state_root is not None and folder.is_relative_to(state_root):
+    if state_root is None:
+        return
+
+    if os.name == 'nt':
+        folder = PureWindowsPath(windows_extended_path(folder))
+        state_root = PureWindowsPath(windows_extended_path(state_root))
+
+    if folder.is_relative_to(state_root):
         raise ProjectError(
             'Choose a project directory outside the OpenCapture app-data folder.',
             403,

@@ -146,6 +146,31 @@ class CommandTests(unittest.TestCase):
         else:
             self.assert_validation_error(args)
 
+    def test_validate_reports_a_loop_in_the_capture_root(self):
+        self.path.write_text(
+            yaml.safe_dump(experiment_document()),
+            encoding='utf-8',
+        )
+
+        loop = self.root / 'loop'
+        try:
+            loop.symlink_to(loop, target_is_directory=True)
+        except OSError:
+            # Exercise the 3.11/3.12 failure without link privileges.
+            resolve = Path.resolve
+
+            def resolve_path(path, strict=False):
+                if path == loop:
+                    raise RuntimeError('Symlink loop')
+                return resolve(path, strict=strict)
+
+            self.enterContext(patch.object(Path, 'resolve', resolve_path))
+
+        args = ['validate', str(self.path)]
+        with patch.dict(os.environ, OPENCAPTURE_PROJECT_ROOT=str(loop)):
+            self.assert_validation_error(args)
+            self.assert_validation_error([*args, '--projects', str(loop)])
+
     def test_validate_rejects_invalid_unicode_escapes(self):
         document = yaml.safe_dump(experiment_document())
         for escape in (r'\UFFFFFFFF', r'\uD800', r'\uDC00'):

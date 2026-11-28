@@ -111,7 +111,13 @@ offsets must preserve the programmed spacing between light pulses.
   a whole number of skipped input triggers. Free run uses disabled trigger
   inputs. Each gate input takes `disabled`, `active-high` or `active-low`.
   With hardware timing, the external source determines the interval
-  between samples.
+  between samples. For repeated samples, the equipment must support a
+  common positive sample rate. For example, a diode requiring at least
+  20 Hz and a camera limited to 10 frames/s cannot record repeated single
+  exposures together. The laser’s minimum frequency sets the longest
+  interval between samples. If the profile specifies a positive minimum,
+  validation checks camera recovery, trigger spacing and illumination
+  timing at that interval.
 - `start` independently selects `software` (default) or `physical` run
   start. `on_overtrigger` accepts `stop` (default) or `continue`.
 - `pulse_energy_percent` defaults to 25 and accepts whole percentages from
@@ -171,8 +177,10 @@ Python callers use `load_experiment(path, roots)` or
 Both return a frozen `CapturePlan`. Call `as_dict()` to obtain a detached
 copy for the acquisition service or reporting.
 
-The project resolver reads `project.json`, giving its `setupRecords`
-precedence over the local `opensync.json` catalog. Within each source, an
+The project resolver checks the workspace project ID, positive integer
+revision and boolean `sampleFrames` field in `project.json` before using
+the saved equipment. Definitions in `setupRecords` take precedence over
+those in the local `opensync.json` catalog. Within each source, an
 equipment ID must be unique in its category. V2 projects can supply all
 assigned equipment in `setupRecords` alone. Existing projects supply
 the exposure, sample timing, slot and output assignments. V2 has no stored

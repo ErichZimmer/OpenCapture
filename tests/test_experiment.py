@@ -171,6 +171,55 @@ class ExperimentTests(unittest.TestCase):
                 with self.assertRaisesRegex(ProjectError, 'Camera frame rate'):
                     self.resolve()
 
+    def test_hardware_timing_requires_a_feasible_sample_rate(self):
+        capture = self.document['capture']
+        capture.update(mode='single_exposure', timing='hardware', samples=2)
+        self.document['opensync']['trigger'] = ['rising']
+        laser = self.document['opensync']['laser_profile']
+        laser['minFrequencyHz'] = 20
+        camera = self.document['cameras'][0]['profile']
+        camera['maxFrameRateHz'] = 10
+
+        with self.assertRaises(ProjectError):
+            self.resolve()
+
+        capture['samples'] = 1
+        plan = self.resolve().as_dict()
+        self.assertEqual(plan['cameras'][0]['expected_frames'], 1)
+
+        capture['samples'] = 2
+        camera['maxFrameRateHz'] = 20
+        plan = self.resolve().as_dict()
+        self.assertEqual(plan['cameras'][0]['expected_frames'], 2)
+        self.assertIsNone(plan['capture']['repetition_frequency_hz'])
+
+        laser['minFrequencyHz'] = None
+        rate_limits = ((camera, 'maxFrameRateHz'), (laser, 'maxFrequencyHz'))
+        for profile, field in rate_limits:
+            with (
+                self.subTest(field=field),
+                patch.dict(profile, {field: 0}),
+                self.assertRaises(ProjectError),
+            ):
+                self.resolve()
+
+    def test_hardware_cadence_accounts_for_b_to_next_a(self):
+        capture = self.document['capture']
+        capture.update(timing='hardware', interframe_us=600, samples=2)
+        self.document['opensync']['trigger'] = ['falling']
+        laser = self.document['opensync']['laser_profile']
+        laser['minFrequencyHz'] = 1000
+        camera = self.document['cameras'][0]['profile']
+        camera['minInterframeUs'] = 401
+
+        with self.assertRaises(ProjectError):
+            self.resolve()
+
+        camera['minInterframeUs'] = 400
+        plan = self.resolve().as_dict()
+        self.assertEqual(plan['sequence']['frame_roles'], ['A', 'B'])
+        self.assertEqual(plan['cameras'][0]['expected_frames'], 4)
+
     def test_one_pair_only_requires_the_a_to_b_frame_rate(self):
         capture = self.document['capture']
         capture.update(
@@ -496,6 +545,38 @@ class ExperimentTests(unittest.TestCase):
         )
         manifest = self.root / 'project.json'
         manifest.write_text(json.dumps(project), encoding='utf-8')
+
+    def test_saved_project_requires_a_valid_workspace_header(self):
+        catalog = self.root / 'opensync.json'
+        catalog.write_bytes((SAMPLES / catalog.name).read_bytes())
+        self.write_v2_project({})
+
+        manifest = self.root / 'project.json'
+        project = read_record(manifest)
+        destination = self.document['destination']
+        plan = load_project_plan(self.root, self.roots, destination)
+        self.assertEqual(plan.as_dict()['name'], project['name'])
+
+        invalid = (
+            ('id', None),
+            ('id', 'con'),
+            ('revision', None),
+            ('revision', 0),
+            ('revision', True),
+            ('sampleFrames', None),
+            ('sampleFrames', 1),
+        )
+        for field, value in invalid:
+            with self.subTest(field=field, value=value):
+                header = project.copy()
+                if value is None:
+                    del header[field]
+                else:
+                    header[field] = value
+                manifest.write_text(json.dumps(header), encoding='utf-8')
+
+                with self.assertRaises(ProjectError):
+                    load_project_plan(self.root, self.roots, destination)
 
     def test_zero_channel_profile_requires_disabled_legacy_inputs(self):
         catalog = read_record(SAMPLES / 'opensync.json')
@@ -864,6 +945,35 @@ class ExperimentTests(unittest.TestCase):
 
             selected = capture_destination(self.roots, 'projects', 'runs')
             self.assertEqual(selected, (self.root / 'runs').resolve())
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows extended-length paths')
+    def test_extended_path_excludes_app_data_and_its_children(self):
+        state = self.root / 'app-state'
+        (state / 'files').mkdir(parents=True)
+
+        root = str(self.root.resolve())
+        if root.startswith('\\\\'):
+            root = 'UNC\\' + root[2:]
+        extended = Path('\\\\?\\' + root)
+
+        with redirected_app_data(self.root, state):
+            selections = (
+                (extended / 'app-state', ''),
+                (extended / 'app-state' / 'files', ''),
+                (extended, 'app-state'),
+                (extended, 'app-state/files'),
+            )
+            for base, folder in selections:
+                roots = {'projects': base}
+                with (
+                    self.subTest(base=base, folder=folder),
+                    self.assertRaises(ProjectError),
+                ):
+                    capture_destination(roots, 'projects', folder)
+
+            roots = {'projects': extended}
+            selected = capture_destination(roots, 'projects', 'runs')
+            self.assertTrue(selected.samefile(self.root / 'runs'))
 
     @unittest.skipUnless(os.name == 'nt', 'Windows directory creation right')
     def test_browsable_directory_can_deny_child_creation(self):
