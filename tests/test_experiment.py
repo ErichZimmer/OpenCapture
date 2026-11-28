@@ -8,11 +8,12 @@ from contextlib import contextmanager
 from dataclasses import FrozenInstanceError
 from fractions import Fraction
 from pathlib import Path
-from unittest.mock import call, patch
+from unittest.mock import mock_open, patch
 
 import yaml
 
 from opencapture import experiment
+from opencapture import project_folders
 from opencapture.app import create_app
 from opencapture.experiment import MAX_YAML_BYTES, load_experiment, load_project_plan
 from opencapture.project_folders import capture_destination
@@ -516,7 +517,10 @@ class ExperimentTests(unittest.TestCase):
             'profiles': catalog['profiles'][:1],
             'laserProfiles': catalog['laserProfiles'][1:],
         }
-        saved['cameraProfiles'][0]['triggerJitterUs'] = 1e-6
+        saved['cameraProfiles'][0].update(
+            triggerJitterUs=1e-6,
+            maxExposureUs=2**53 + 1,
+        )
         saved['profiles'][0].update(triggerChannels=2, gateChannels=0)
         self.document['name'] = ' Jet\u00a0A '
         project.update(
@@ -545,7 +549,7 @@ class ExperimentTests(unittest.TestCase):
         self.document['capture'].update(
             timing='hardware',
             start='physical',
-            trigger_delay_us=10,
+            trigger_delay_us=10.0,
             trigger_skips=1,
         )
         opensync = self.document['opensync']
@@ -553,7 +557,7 @@ class ExperimentTests(unittest.TestCase):
         opensync['profile'].update(triggerChannels=2, gateChannels=0)
         profile = self.root / 'camera.json'
         camera = self.document['cameras'][0]
-        camera['profile']['triggerJitterUs'] = 1e-6
+        camera['profile'].update(triggerJitterUs=1e-6, maxExposureUs=2**53 + 1)
         contents = json.dumps({'type': 'camera', **camera['profile']})
         profile.write_text(contents, encoding='utf-8')
         camera['profile'] = profile.name
@@ -566,8 +570,30 @@ class ExperimentTests(unittest.TestCase):
             start='physical',
         )
         self.assertEqual(project_plan, yaml_plan)
+        self.assertEqual(hash(project_plan), hash(yaml_plan))
+        camera_profile = yaml_plan.as_dict()['cameras'][0]['profile']
+        self.assertEqual(camera_profile['maxExposureUs'], 2**53 + 1)
         self.assertEqual(project_plan.as_dict()['name'], 'Jet\u00a0A')
         self.assertEqual(project_plan.as_dict()['capture']['on_overtrigger'], 'stop')
+
+        project['acquisition'].update(triggerMode='free', repetitionFrequencyHz=5)
+        project['synchronizer']['trigger'] = 'disabled'
+        manifest.write_text(json.dumps(project), encoding='utf-8')
+        self.document['capture'].update(
+            timing='free_run',
+            trigger_delay_us=None,
+            trigger_skips=None,
+            repetition_frequency_hz=5.0,
+        )
+        opensync['trigger'] = ['disabled', 'disabled']
+        free_run = load_project_plan(
+            self.root,
+            self.roots,
+            self.document['destination'],
+            start='physical',
+        )
+        self.assertEqual(self.resolve(), free_run)
+        self.assertNotEqual(project_plan, free_run)
 
         saved['cameraProfiles'][0]['minExposureUs'] = 9999
         manifest.write_text(json.dumps(project), encoding='utf-8')
@@ -841,6 +867,15 @@ class ExperimentTests(unittest.TestCase):
         directory.mkdir()
         profile = directory / 'camera.yaml'
         profile.write_text(yaml.safe_dump(first['profile']), encoding='utf-8')
+        alternate = directory / 'shared.yaml'
+        try:
+            alternate.hardlink_to(profile)
+        except PermissionError:
+            # Some Windows sandboxes prohibit hard links. Use a second
+            # spelling that opens the same file on a case-insensitive volume.
+            alternate = directory / 'Camera.yaml'
+            if not alternate.exists() or not alternate.samefile(profile):
+                self.skipTest('No hard link or case alias available.')
 
         first['profile'] = 'profiles/camera.yaml'
         second = {
@@ -849,23 +884,33 @@ class ExperimentTests(unittest.TestCase):
             'serial': '42',
             'profile': './profiles/./camera.yaml',
         }
-        self.document['cameras'].append(second)
+        third = {
+            **first,
+            'alias': 'cam5',
+            'serial': '43',
+            'profile': f'profiles/{alternate.name}',
+        }
+        self.document['cameras'].extend([second, third])
         self.document['opensync']['outputs'][5] = 'camera-6'
+        self.document['opensync']['outputs'][6] = 'camera-5'
 
-        with patch.object(
-            experiment,
-            '_read_input_bytes',
-            wraps=experiment._read_input_bytes,
-        ) as reads:
-            self.resolve()
+        read_input = experiment._read_input_bytes
+        read_paths = []
 
-        self.assertCountEqual(
-            reads.call_args_list,
-            [
-                call(self.path.resolve(), MAX_YAML_BYTES),
-                call(profile.resolve(), MAX_YAML_BYTES),
-            ],
-        )
+        def read_then_edit(source, path, limit):
+            contents = read_input(source, path, limit)
+            read_paths.append(path)
+            if path == profile.resolve():
+                alternate.write_text('name: Edited', encoding='utf-8')
+            return contents
+
+        with patch.object(experiment, '_read_input_bytes', read_then_edit):
+            cameras = self.resolve().as_dict()['cameras']
+
+        self.assertCountEqual(read_paths, [self.path.resolve(), profile.resolve()])
+        for camera in cameras:
+            self.assertEqual(camera['profile'], cameras[0]['profile'])
+            self.assertEqual(camera['profile']['name'], 'a2a1920-160um')
 
     @unittest.skipUnless(
         hasattr(os, 'O_SEARCH') or hasattr(os, 'O_PATH'),
@@ -912,7 +957,7 @@ class ExperimentTests(unittest.TestCase):
             patch.object(source, 'read') as read,
             self.assertRaises(ProjectError),
         ):
-            experiment._read_input_bytes(expected, MAX_YAML_BYTES)
+            load_experiment(expected, self.roots)
 
         read.assert_not_called()
 
@@ -1058,6 +1103,53 @@ class ExperimentTests(unittest.TestCase):
             sibling = capture_destination(self.roots, 'projects', 'runs')
             self.assertEqual(sibling, (self.root / 'runs').resolve())
 
+    def test_destination_excludes_a_bind_mount_of_a_state_descendant(self):
+        state = self.root / '.opencapture'
+        profiles = state / 'equipment records' / 'profiles'
+        (profiles / 'cameras').mkdir(parents=True)
+        alias = self.root / 'mounted'
+        (alias / 'cameras').mkdir(parents=True)
+        stat = Path.stat
+
+        # A bind mount preserves the source inode and changes its visible
+        # parents. Model the kernel identities without mounting a filesystem.
+        def mounted_stat(path, *, follow_symlinks=True):
+            if path.is_relative_to(alias):
+                path = profiles / path.relative_to(alias)
+            return stat(path, follow_symlinks=follow_symlinks)
+
+        def mount_field(path):
+            return path.as_posix().replace(' ', r'\040')
+
+        backing = mount_field(Path('/') / profiles.relative_to(self.root))
+        rows = (
+            f'10 1 8:1 / {mount_field(self.root)} rw - ext4 /dev/sda rw',
+            f'11 10 8:1 {backing} {mount_field(alias)} rw - ext4 /dev/sda rw',
+        )
+        table = mock_open(read_data=os.fsencode('\n'.join(rows) + '\n'))
+        with (
+            patch.object(Path, 'home', return_value=self.root),
+            patch.object(Path, 'stat', mounted_stat),
+            patch.object(project_folders.sys, 'platform', 'linux'),
+            patch.object(project_folders, '_kernel_path', side_effect=Path),
+            patch.object(project_folders, 'open', table, create=True),
+        ):
+            for relative in ('mounted', 'mounted/cameras'):
+                with self.subTest(relative=relative), self.assertRaises(ProjectError):
+                    capture_destination(self.roots, 'projects', relative)
+
+            with self.assertRaises(ProjectError):
+                capture_destination({'projects': alias}, 'projects', '')
+
+            sibling = capture_destination(self.roots, 'projects', 'runs')
+            self.assertEqual(sibling, (self.root / 'runs').resolve())
+
+            with patch.object(table, 'side_effect', FileNotFoundError):
+                with self.assertRaises(ProjectError):
+                    capture_destination(self.roots, 'projects', 'mounted/cameras')
+                selected = capture_destination(self.roots, 'projects', 'runs')
+                self.assertEqual(selected, sibling)
+
     @unittest.skipUnless(os.name == 'nt', 'Windows extended-length paths')
     def test_extended_path_excludes_app_data_and_its_children(self):
         state = self.root / 'app-state'
@@ -1147,7 +1239,8 @@ class ExperimentTests(unittest.TestCase):
             contents = yaml.safe_dump(self.document['opensync']['profile'])
             profile.write_text(contents, encoding='utf-8')
             with self.assertRaises((OSError, ProjectError)):
-                experiment._read_input_bytes(link / profile.name, MAX_YAML_BYTES)
+                with experiment._open_input(link / profile.name):
+                    self.fail('Opened an input outside the experiment directory')
 
             self.document['destination']['folder'] = 'external'
             with self.assertRaises(ProjectError):

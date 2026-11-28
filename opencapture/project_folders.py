@@ -3,6 +3,7 @@ import json
 import os
 import re
 import stat
+import sys
 import tempfile
 from pathlib import Path, PureWindowsPath
 
@@ -43,6 +44,92 @@ def outside_state(path, state_root):
     return folder
 
 
+def _kernel_path(path):
+    descriptor = os.open(path, getattr(os, 'O_PATH', os.O_RDONLY))
+    try:
+        return Path(os.readlink(f'/proc/self/fd/{descriptor}'))
+    finally:
+        os.close(descriptor)
+
+
+def _mount_path(field):
+    name = re.sub(rb'\\([0-7]{3})', lambda m: bytes([int(m[1], 8)]), field)
+    return Path(os.fsdecode(name))
+
+
+def _contains_directory(state_root, identities):
+    # A bind mount of a descendant has no visible parent pointing back to
+    # app-data. Compare its identity from within the managed directory tree.
+    pending = [state_root]
+    while pending:
+        folder = pending.pop()
+        metadata = folder.lstat()
+        if not stat.S_ISDIR(metadata.st_mode):
+            continue
+
+        identity = (metadata.st_dev, metadata.st_ino)
+        if identity in identities:
+            return True
+
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(Path(entry.path))
+
+    return False
+
+
+def _mounted_state_alias(folder, state_root, identities):
+    if sys.platform != 'linux':
+        return False
+
+    try:
+        selected = _kernel_path(folder)
+        state = _kernel_path(state_root)
+        with open('/proc/self/mountinfo', 'rb') as table:
+            mounts = []
+            for line in table:
+                fields = line.split(b' ', 5)
+                mounts.append((_mount_path(fields[3]), _mount_path(fields[4])))
+    except OSError:
+        # Without procfs, compare directory identities in the managed tree.
+        return _contains_directory(state_root, identities)
+
+    # The root field names a directory within the backing filesystem.
+    # App-data may itself contain mounted directories.
+    selections = []
+    protected = []
+    for root, point in mounts:
+        if selected.is_relative_to(point):
+            selections.append((point, root / selected.relative_to(point)))
+        if state.is_relative_to(point):
+            protected.append((point, root / state.relative_to(point), state))
+        elif point.is_relative_to(state):
+            protected.append((point, root, point))
+
+    if not selections or not any(base == state for _, _, base in protected):
+        return _contains_directory(state_root, identities)
+
+    for point, backing in selections:
+        for state_point, state_backing, directory in protected:
+            if state_point == point:
+                continue
+            depth = len(state_backing.parts)
+            if len(backing.parts) < depth:
+                continue
+
+            # Test the possible descendant by identity. Bind aliases on a
+            # case-insensitive volume can have different path spellings.
+            counterpart = directory.joinpath(*backing.parts[depth:])
+            try:
+                if counterpart.samefile(folder):
+                    return True
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+
+    return False
+
+
 def _check_outside_state(folder, state_root):
     if state_root is None:
         return
@@ -60,6 +147,8 @@ def _check_outside_state(folder, state_root):
         return
 
     accessible_child = None
+    nearest = None
+    identities = set()
     for ancestor in (folder, *folder.parents):
         try:
             selected = ancestor.stat()
@@ -82,9 +171,15 @@ def _check_outside_state(folder, state_root):
         else:
             matches = os.path.samestat(state, selected)
             accessible_child = ancestor, selected
+            identities.add((selected.st_dev, selected.st_ino))
+            if nearest is None:
+                nearest = ancestor
 
         if matches:
             raise ProjectError(message, 403)
+
+    if _mounted_state_alias(nearest, state_root, identities):
+        raise ProjectError(message, 403)
 
 
 def folder_part(name):

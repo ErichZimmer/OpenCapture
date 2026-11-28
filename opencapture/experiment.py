@@ -2,8 +2,9 @@ import json
 import os
 import re
 import stat
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 
 import yaml
@@ -134,7 +135,8 @@ def _windows_handle_path(source):
     return buffer.value
 
 
-def _read_input_bytes(path, limit):
+@contextmanager
+def _open_input(path):
     selected = path.lstat()
     attributes = getattr(selected, 'st_file_attributes', 0)
     is_link = attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
@@ -151,13 +153,17 @@ def _read_input_bytes(path, limit):
             search = getattr(os, 'O_SEARCH', getattr(os, 'O_PATH', os.O_RDONLY))
             flags = search | os.O_DIRECTORY | os.O_NOFOLLOW
             parent = os.open(path.anchor, flags)
-            files.callback(os.close, parent)
-            for part in path.parent.parts[1:]:
-                parent = os.open(part, flags, dir_fd=parent)
-                files.callback(os.close, parent)
+            try:
+                for part in path.parent.parts[1:]:
+                    child = os.open(part, flags, dir_fd=parent)
+                    os.close(parent)
+                    parent = child
 
-            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-            descriptor = os.open(path.name, flags, dir_fd=parent)
+                flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                descriptor = os.open(path.name, flags, dir_fd=parent)
+            finally:
+                os.close(parent)
+
             files.callback(os.close, descriptor)
             source = files.enter_context(os.fdopen(descriptor, 'rb', closefd=False))
 
@@ -166,8 +172,11 @@ def _read_input_bytes(path, limit):
         if not stat.S_ISREG(opened.st_mode) or not same_file:
             raise ProjectError(f'The selected file for {path.name} changed.')
 
-        contents = source.read(limit + 1)
+        yield source, opened
 
+
+def _read_input_bytes(source, path, limit):
+    contents = source.read(limit + 1)
     if len(contents) > limit:
         message = f'{path.name} exceeds the {limit:,}-byte size limit.'
         raise ProjectError(message)
@@ -197,6 +206,17 @@ class CapturePlan:
         return json.loads(self.snapshot)
 
 
+def _canonical_numbers(value):
+    if isinstance(value, dict):
+        return {key: _canonical_numbers(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_canonical_numbers(item) for item in value]
+    if isinstance(value, float) and value.is_integer():
+        # Use the same decimal value as the sequence timing calculations.
+        return int(Decimal(str(value)))
+    return value
+
+
 def _text(value, label):
     if (
         not isinstance(value, str)
@@ -209,24 +229,42 @@ def _text(value, label):
     return value.strip()
 
 
-def _profile(source, kind, directory, cache):
-    if isinstance(source, str):
-        if directory is None:
+class _ProfileFiles(ExitStack):
+    def __init__(self, directory):
+        super().__init__()
+        self.directory = directory
+        self.references = {}
+        self.records = {}
+
+    def read(self, reference):
+        if self.directory is None:
             raise ProjectError('Saved project profiles must be embedded.')
 
-        *parents, filename = source.split('/')
+        *parents, filename = reference.split('/')
         parts = [folder_part(part) for part in parents if part != '.']
-        path = directory.joinpath(*parts, folder_part(filename))
+        path = self.directory.joinpath(*parts, folder_part(filename))
+        spelling = str(path)
+        if spelling in self.references:
+            return self.references[spelling]
 
-        key = str(path)
-        if key not in cache:
-            canonical = resolve_selection(directory, path)
-            target = str(canonical)
-            if target not in cache:
-                contents = _read_input_bytes(canonical, MAX_YAML_BYTES)
-                cache[target] = _parse_yaml(canonical, contents)
-            cache[key] = cache[target]
-        source = cache[key]
+        # Keep each verified handle open so its identifier cannot be reused.
+        canonical = resolve_selection(self.directory, path)
+        source, metadata = self.enter_context(_open_input(canonical))
+        if not metadata.st_ino:
+            raise ProjectError('Cannot identify the referenced profile file.')
+
+        identity = (metadata.st_dev, metadata.st_ino)
+        if identity not in self.records:
+            contents = _read_input_bytes(source, canonical, MAX_YAML_BYTES)
+            self.records[identity] = _parse_yaml(canonical, contents)
+
+        self.references[spelling] = self.records[identity]
+        return self.records[identity]
+
+
+def _profile(source, kind, files):
+    if isinstance(source, str):
+        source = files.read(source)
 
     if not isinstance(source, dict):
         raise ProjectError(f'Expected a {kind} profile record.')
@@ -293,7 +331,7 @@ def _channels(value, count, choices):
     return value
 
 
-def _opensync(value, capture, directory, cache):
+def _opensync(value, capture, files):
     fields = ('device', 'profile', 'laser_profile', 'outputs', 'trigger', 'gate')
     object_fields(value, (*fields, 'sequence_profile'), fields)
     if value.get('sequence_profile', SEQUENCE_PROFILE) != SEQUENCE_PROFILE:
@@ -304,7 +342,7 @@ def _opensync(value, capture, directory, cache):
         serial = _text(device.removeprefix('opensync:'), 'OpenSync serial')
         device = f'opensync:{serial}'
 
-    profile = _profile(value['profile'], 'synchronizer', directory, cache)
+    profile = _profile(value['profile'], 'synchronizer', files)
     trigger = _channels(
         value['trigger'],
         profile['triggerChannels'],
@@ -323,7 +361,7 @@ def _opensync(value, capture, directory, cache):
         )
         raise ProjectError(message)
 
-    laser = _profile(value['laser_profile'], 'laser', directory, cache)
+    laser = _profile(value['laser_profile'], 'laser', files)
 
     return {
         'device': device,
@@ -336,7 +374,7 @@ def _opensync(value, capture, directory, cache):
     }
 
 
-def _cameras(rows, directory, cache):
+def _cameras(rows, files):
     if not isinstance(rows, list) or not 1 <= len(rows) <= len(CAMERA_SLOTS):
         raise ProjectError('Assign one to eight cameras.')
 
@@ -376,7 +414,7 @@ def _cameras(rows, directory, cache):
             **row,
             'serial': serial,
             'trigger_input': line,
-            'profile': _profile(row['profile'], 'camera', directory, cache),
+            'profile': _profile(row['profile'], 'camera', files),
         }
         cameras.append(camera)
 
@@ -406,10 +444,11 @@ def _resolve(document, roots, directory=None):
         destination['folder'],
     )
 
-    cache = {}
     capture = _capture(document['capture'])
-    opensync = _opensync(document['opensync'], capture, directory, cache)
-    cameras = _cameras(document['cameras'], directory, cache)
+    with _ProfileFiles(directory) as files:
+        opensync = _opensync(document['opensync'], capture, files)
+        cameras = _cameras(document['cameras'], files)
+
     sequence = plan_sequence(capture, cameras, opensync)
 
     snapshot = {
@@ -421,7 +460,8 @@ def _resolve(document, roots, directory=None):
         'cameras': cameras,
         'sequence': sequence,
     }
-    return CapturePlan(json.dumps(snapshot, sort_keys=True, allow_nan=False))
+    canonical = _canonical_numbers(snapshot)
+    return CapturePlan(json.dumps(canonical, sort_keys=True, allow_nan=False))
 
 
 def load_experiment(path, roots):
@@ -441,7 +481,8 @@ def load_experiment(path, roots):
 
     path = resolve_selection(directory, directory / path.name)
 
-    contents = _read_input_bytes(path, MAX_YAML_BYTES)
+    with _open_input(path) as (source, _):
+        contents = _read_input_bytes(source, path, MAX_YAML_BYTES)
     document = _parse_yaml(path, contents)
     return _resolve(document, roots, directory)
 
@@ -560,7 +601,8 @@ def _unique_fields(pairs):
 
 def _saved_record(path):
     canonical = resolve_selection(path.parent, path)
-    contents = _read_input_bytes(canonical, MAX_RECORD_BYTES)
+    with _open_input(canonical) as (source, _):
+        contents = _read_input_bytes(source, canonical, MAX_RECORD_BYTES)
 
     try:
         return json.loads(

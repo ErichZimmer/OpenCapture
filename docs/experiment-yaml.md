@@ -149,10 +149,11 @@ relative file name, for example `profile: profiles/camera-ace2.json`.
 Place referenced YAML or JSON files under the experiment directory. Both
 `profiles/camera.json` and `./profiles/camera.json` select the same file.
 The existing library JSON format includes an optional matching `type`
-(`camera`, `laser` or `synchronizer`). Each file is read once during
-resolution. The snapshot contains the validated values. Camera exposure,
-minimum A/B spacing, frame rate, light pulse separation and sample frequency
-are checked against applicable supplied limits.
+(`camera`, `laser` or `synchronizer`). During resolution, references to the
+same file share its first read, including hard links and alternate spellings
+on case-insensitive filesystems. The snapshot contains the validated values.
+Camera exposure, minimum A/B spacing, frame rate, light pulse separation and
+sample frequency are checked against applicable supplied limits.
 
 PyYAML's SafeLoader reads one UTF-8 document of up to 256 KiB per file.
 The schema permits ordinary mappings, lists and scalar values. Field
@@ -171,15 +172,17 @@ for the root itself or a slash-separated relative path to an existing,
 writable directory. The planner checks each component for traversal,
 links and unsafe folder names. It checks directory identities to exclude
 `~/.opencapture` and its children even on filesystems with alternate
-spellings for the same directory. A future writer must recheck access
-before creation.
+spellings for the same directory. On Linux this also excludes bind mounts
+of directories within app-data. A future writer must recheck access before
+creation.
 
 Python callers use `load_experiment(path, roots)` or
 `load_project_plan(folder, roots, destination)` from
 `opencapture.experiment`. Supply a trusted mapping such as
 `{'projects': capture_root}` and the same destination selection as in YAML.
-Both return a frozen `CapturePlan`. Call `as_dict()` to obtain a detached
-copy for the acquisition service or reporting.
+Both return a frozen `CapturePlan`. Whole-valued settings such as 5 Hz and
+5.0 Hz have the same numeric representation in the snapshot. Call `as_dict()`
+to obtain a detached copy for the acquisition service or reporting.
 
 The project resolver checks the workspace project ID, positive integer
 revision, boolean `sampleFrames` field and all required workspace settings
