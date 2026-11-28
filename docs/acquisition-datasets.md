@@ -7,20 +7,27 @@ To open an indexed TIFF, join the run directory with the row's `path`.
 ## Saving and reading a frame
 
 Create one `RunDataset` with the same trusted roots used to validate the
-plan. For a saved project, pass its `imageLayout` setting. YAML callers
+plan. The writer opens that destination to allocate the run and holds
+a directory handle for subsequent TIFF and index writes. Keep the run
+at its original path while capturing. Call `close()` when writing ends.
+
+For a saved project, pass its `imageLayout` setting. YAML callers
 can omit the layout to use `Per camera`.
 
 ```python
+from contextlib import closing
+
 from opencapture.dataset import RunDataset, read_frame
 
-dataset = RunDataset(plan, roots, image_layout='Single folder')
-path = dataset.save_frame(
-    pixels,
-    camera_slot='cam2',
-    acquisition_order=5,
-    sample=3,
-    exposure_role='A',
-)
+with closing(RunDataset(plan, roots, image_layout='Single folder')) as dataset:
+    path = dataset.save_frame(
+        pixels,
+        camera_slot='cam2',
+        acquisition_order=5,
+        sample=3,
+        exposure_role='A',
+    )
+
 restored = read_frame(path)
 ```
 

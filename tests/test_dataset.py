@@ -2,6 +2,7 @@ import copy
 import csv
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -9,6 +10,7 @@ import numpy as np
 import yaml
 from PIL import Image
 
+from opencapture import dataset as storage
 from opencapture.dataset import RunDataset, read_frame
 from opencapture.experiment import load_experiment
 from opencapture.validation import ProjectError
@@ -194,15 +196,15 @@ class DatasetTests(unittest.TestCase):
         }
         target = dataset.folder / 'images' / 'cam7' / 'pair_000001_a.tif'
 
-        def deny_rename(staged, destination):
-            self.assertEqual(destination, target)
-            np.testing.assert_array_equal(read_frame(staged), pixels)
+        def deny_rename(parent, stream, staged, destination):
+            self.assertEqual(dataset.folder / destination, target)
+            self.assertGreater((dataset.folder / staged).stat().st_size, 0)
             self.assertFalse(target.exists())
             self.assertEqual(self.rows(dataset), [])
             raise PermissionError('injected publication failure')
 
         with (
-            patch.object(Path, 'rename', deny_rename),
+            patch.object(storage, '_rename_frame', deny_rename),
             self.assertRaisesRegex(PermissionError, 'publication failure'),
         ):
             dataset.save_frame(pixels, **identity)
@@ -210,6 +212,7 @@ class DatasetTests(unittest.TestCase):
         self.assertEqual(list(target.parent.iterdir()), [])
         self.assertEqual(self.rows(dataset), [])
         self.assertEqual(dataset.save_frame(pixels, **identity), target)
+        np.testing.assert_array_equal(read_frame(target), pixels)
         self.assertEqual(len(self.rows(dataset)), 1)
 
     def test_run_allocation_rechecks_destination_and_is_unique(self):
@@ -225,6 +228,84 @@ class DatasetTests(unittest.TestCase):
         with self.assertRaises(ProjectError):
             RunDataset(plan, {'projects': other})
         self.assertEqual(list((other / 'runs').iterdir()), [])
+
+    def test_case_only_change_to_canonical_destination(self):
+        plan = self.plan()
+        selected = self.destination.resolve()
+        different_case = selected.with_name(selected.name.upper())
+
+        # Case-insensitive test volumes cannot hold both spellings.
+        with (
+            patch.object(
+                storage,
+                'capture_destination',
+                return_value=different_case,
+            ),
+            self.assertRaisesRegex(ProjectError, 'changed after validation'),
+        ):
+            RunDataset(plan, self.roots)
+
+        self.assertEqual(list(selected.iterdir()), [])
+
+    def test_allocation_rejects_a_different_directory_identity(self):
+        plan = self.plan()
+        replacement = self.root / 'replacement'
+        replacement.mkdir()
+
+        with (
+            closing(storage._open_destination(replacement)) as other,
+            patch.object(storage, '_open_destination', return_value=other),
+            self.assertRaisesRegex(ProjectError, 'changed after validation'),
+        ):
+            RunDataset(plan, self.roots)
+
+        self.assertEqual(list(replacement.iterdir()), [])
+        self.assertEqual(list(self.destination.iterdir()), [])
+
+    def test_directory_allocation_uses_the_open_parent(self):
+        previous = self.root / 'previous'
+        with closing(storage._open_destination(self.destination)) as parent:
+            self.destination.rename(previous)
+            self.destination.mkdir()
+            parent.create_directory('run_test').close()
+
+        self.assertTrue((previous / 'run_test').is_dir())
+        self.assertEqual(list(self.destination.iterdir()), [])
+
+    def test_frame_write_rejects_a_replaced_run_directory(self):
+        dataset = RunDataset(self.plan(), self.roots)
+        self.addCleanup(dataset.close)
+        previous = self.destination / 'previous_run'
+        dataset.folder.rename(previous)
+        dataset.folder.mkdir()
+
+        with self.assertRaises(ProjectError):
+            dataset.save_frame(
+                np.zeros((2, 3), dtype=np.uint8),
+                camera_slot='cam7',
+                acquisition_order=1,
+                sample=1,
+                exposure_role='A',
+            )
+
+        self.assertEqual(list(dataset.folder.iterdir()), [])
+        self.assertEqual(list(previous.rglob('*.tif')), [])
+        with (previous / 'frames.csv').open(newline='') as index:
+            self.assertEqual(list(csv.DictReader(index)), [])
+
+    def test_closed_dataset_preserves_the_saved_frame(self):
+        dataset = RunDataset(self.plan(), self.roots)
+        pixels = np.array([[1, 2]], dtype=np.uint8)
+        identity = dict(camera_slot='cam7', acquisition_order=1, sample=1)
+        path = dataset.save_frame(pixels, **identity, exposure_role='A')
+        dataset.close()
+
+        with self.assertRaisesRegex(ValueError, 'closed'):
+            dataset.save_frame(pixels, **identity, exposure_role='B')
+
+        np.testing.assert_array_equal(read_frame(path), pixels)
+        self.assertEqual(len(self.rows(dataset)), 1)
+        self.assertEqual(list(path.parent.iterdir()), [path])
 
     def test_rejects_invalid_frame_before_publication(self):
         dataset = RunDataset(self.plan(), self.roots)

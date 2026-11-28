@@ -7,14 +7,155 @@ the capture controller in acquisition order. Use read_frame for readback.
 
 import csv
 import os
+from contextlib import closing
 from pathlib import Path
-from tempfile import NamedTemporaryFile, mkdtemp
+from uuid import uuid4
+from weakref import finalize
 
 import imageio.v3 as iio
 import numpy as np
 
-from .project_folders import capture_destination
+from .project_folders import capture_destination, windows_extended_path
 from .validation import ProjectError, settings_changes
+
+if os.name == 'nt':
+    import _winapi
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    from .experiment import _windows_handle_path
+
+    class _UnicodeString(ctypes.Structure):
+        _fields_ = (
+            ('length', wintypes.USHORT),
+            ('maximum_length', wintypes.USHORT),
+            ('buffer', wintypes.LPWSTR),
+        )
+
+    class _ObjectAttributes(ctypes.Structure):
+        _fields_ = (
+            ('length', wintypes.ULONG),
+            ('root', wintypes.HANDLE),
+            ('name', ctypes.POINTER(_UnicodeString)),
+            ('attributes', wintypes.ULONG),
+            ('security_descriptor', wintypes.LPVOID),
+            ('security_qos', wintypes.LPVOID),
+        )
+
+    class _RenameInfo(ctypes.Structure):
+        _fields_ = (
+            ('replace', ctypes.c_ubyte),
+            ('root', wintypes.HANDLE),
+            ('length', wintypes.ULONG),
+            ('name', wintypes.WCHAR * 1),
+        )
+
+    _ntdll = ctypes.WinDLL('ntdll')
+    # IO_STATUS_BLOCK contains a pointer-sized status and byte count.
+    _IoStatus = ctypes.c_size_t * 2
+
+    def _take_windows_handle(handle):
+        try:
+            return msvcrt.open_osfhandle(handle, os.O_BINARY)
+        except BaseException:
+            _winapi.CloseHandle(handle)
+            raise
+
+    def _check_ntstatus(status):
+        if status < 0:
+            raise ctypes.WinError(_ntdll.RtlNtStatusToDosError(status))
+
+    def _private_run_security():
+        # Match the protected owner, administrator and system ACL used by
+        # Windows mkdir(mode=0o700) for a private temporary directory.
+        sddl = 'D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)'
+        security = wintypes.LPVOID()
+        length = wintypes.ULONG()
+        advapi = ctypes.WinDLL('advapi32', use_last_error=True)
+        converted = advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl,
+            1,
+            ctypes.byref(security),
+            ctypes.byref(length),
+        )
+        if not converted:
+            raise ctypes.WinError(ctypes.get_last_error())
+
+        try:
+            return (ctypes.c_ubyte * length.value).from_buffer_copy(
+                ctypes.string_at(security, length.value),
+            )
+        finally:
+            ctypes.windll.kernel32.LocalFree(security)
+
+    def _windows_open_at(
+        parent,
+        path,
+        access,
+        disposition,
+        options,
+        security=None,
+    ):
+        # NtCreateFile accepts a name relative to a directory handle.
+        name = str(path)
+        size = len(name.encode('utf-16-le'))
+        buffer = ctypes.create_unicode_buffer(name)
+        pointer = ctypes.cast(buffer, wintypes.LPWSTR)
+        string = _UnicodeString(size, size, pointer)
+        attributes = _ObjectAttributes(
+            ctypes.sizeof(_ObjectAttributes),
+            msvcrt.get_osfhandle(parent),
+            ctypes.pointer(string),
+            0x1000,  # OBJ_DONT_REPARSE
+            ctypes.cast(security, wintypes.LPVOID),
+            None,
+        )
+
+        handle = wintypes.HANDLE()
+        status = _ntdll.NtCreateFile(
+            ctypes.byref(handle),
+            access | 0x100000,  # SYNCHRONIZE
+            ctypes.byref(attributes),
+            ctypes.byref(_IoStatus()),
+            None,
+            0,
+            7,  # FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+            disposition,
+            options | 0x20,  # FILE_SYNCHRONOUS_IO_NONALERT
+            None,
+            0,
+        )
+        _check_ntstatus(status)
+
+        return _take_windows_handle(handle.value)
+
+    def _windows_finish_frame(stream, target):
+        handle = wintypes.HANDLE(msvcrt.get_osfhandle(stream.fileno()))
+        if target is None:
+            # FileDispositionInformation deletes the staging file on close.
+            info = ctypes.c_ubyte(1)
+            length = ctypes.sizeof(info)
+            kind = 13
+        else:
+            name = target.name.encode('utf-16-le')
+            length = _RenameInfo.name.offset + len(name)
+            size = max(length, ctypes.sizeof(_RenameInfo))
+            info = ctypes.create_string_buffer(size)
+            rename = _RenameInfo.from_buffer(info)
+            rename.length = len(name)
+            info[_RenameInfo.name.offset : length] = name
+            kind = 10  # FileRenameInformation, ReplaceIfExists is false.
+
+        status = _ntdll.NtSetInformationFile(
+            handle,
+            ctypes.byref(_IoStatus()),
+            ctypes.byref(info),
+            length,
+            kind,
+        )
+        _check_ntstatus(status)
+
 
 _INDEX_FIELDS = (
     'path',
@@ -23,6 +164,140 @@ _INDEX_FIELDS = (
     'sample',
     'exposure_role',
 )
+
+
+class _Directory:
+    """
+    Own a directory descriptor for operations relative to that directory.
+
+    fileno() stays bound to the opened directory across path changes.
+    close() releases the descriptor and is idempotent.
+    """
+
+    def __init__(self, descriptor):
+        self._descriptor = descriptor
+        self.close = finalize(self, os.close, descriptor)
+
+    def fileno(self):
+        if not self.close.alive:
+            raise ValueError('The dataset is closed.')
+        return self._descriptor
+
+    def verify_path(self, path):
+        opened = os.fstat(self.fileno())
+        message = 'The capture directory changed after validation.'
+        try:
+            selected = path.stat()
+        except (FileNotFoundError, NotADirectoryError) as error:
+            raise ProjectError(message) from error
+
+        if not opened.st_ino or not os.path.samestat(selected, opened):
+            raise ProjectError(message)
+
+    def create_directory(self, name, private=False):
+        if os.name == 'nt':
+            descriptor = _windows_open_at(
+                self.fileno(),
+                name,
+                0xA0,  # FILE_TRAVERSE | FILE_READ_ATTRIBUTES
+                2,  # FILE_CREATE
+                1,  # FILE_DIRECTORY_FILE
+                _private_run_security() if private else None,
+            )
+        else:
+            mode = 0o700 if private else 0o777
+            os.mkdir(name, mode=mode, dir_fd=self.fileno())
+            descriptor = os.open(
+                name,
+                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                dir_fd=self.fileno(),
+            )
+
+        return _Directory(descriptor)
+
+    def open_output(self, path, mode, **options):
+        if os.name == 'nt':
+            access = _winapi.FILE_GENERIC_WRITE
+            if mode == 'xb':
+                access |= 0x10000  # DELETE permits renaming the staged TIFF.
+            disposition = 1 if mode == 'a' else 2  # FILE_OPEN or FILE_CREATE
+            descriptor = _windows_open_at(
+                self.fileno(),
+                path,
+                access,
+                disposition,
+                0x40,  # FILE_NON_DIRECTORY_FILE
+            )
+        else:
+            flags = os.O_APPEND if mode == 'a' else os.O_CREAT | os.O_EXCL
+            descriptor = os.open(
+                path,
+                flags | os.O_WRONLY | os.O_NOFOLLOW,
+                0o600 if mode == 'xb' else 0o666,
+                dir_fd=self.fileno(),
+            )
+
+        return open(descriptor, mode, **options)
+
+
+def _open_destination(path):
+    if os.name == 'nt':
+        expected = windows_extended_path(path)
+        handle = _winapi.CreateFile(
+            expected,
+            0x80,  # FILE_READ_ATTRIBUTES
+            7,
+            0,
+            _winapi.OPEN_EXISTING,
+            0x02000000,  # FILE_FLAG_BACKUP_SEMANTICS
+            0,
+        )
+        directory = _Directory(_take_windows_handle(handle))
+        try:
+            if _windows_handle_path(directory) != expected:
+                message = 'The capture destination changed after validation.'
+                raise ProjectError(message)
+        except BaseException:
+            directory.close()
+            raise
+
+        return directory
+
+    search = getattr(os, 'O_SEARCH', getattr(os, 'O_PATH', os.O_RDONLY))
+    flags = search | os.O_DIRECTORY | os.O_NOFOLLOW
+    descriptor = os.open(path.anchor, flags)
+    try:
+        for component in path.parts[1:]:
+            child = os.open(component, flags, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = child
+    except BaseException:
+        os.close(descriptor)
+        raise
+
+    return _Directory(descriptor)
+
+
+def _allocate_run(roots, selection):
+    expected = Path(selection['path'])
+    with closing(_open_destination(expected)) as parent:
+        destination = capture_destination(
+            roots,
+            selection['root'],
+            selection['folder'],
+        )
+        if destination.parts != expected.parts:
+            message = 'The capture destination changed after validation.'
+            raise ProjectError(message)
+        parent.verify_path(destination)
+
+        while True:
+            name = f'run_{uuid4().hex}'
+            try:
+                run = parent.create_directory(name, private=True)
+            except FileExistsError:
+                continue
+            return destination / name, run
 
 
 def read_frame(path):
@@ -35,31 +310,55 @@ def read_frame(path):
     return iio.imread(path, plugin='pillow', index=0)
 
 
-def _publish_tiff(path, pixels):
-    temporary = NamedTemporaryFile(
-        dir=path.parent,
-        suffix='.tmp',
-        delete=False,
-    )
-    staged = Path(temporary.name)
+def _rename_frame(parent, stream, staged, target):
+    if os.name == 'nt':
+        # A bare target name is relative to the open staging file's parent.
+        _windows_finish_frame(stream, target)
+        return
 
+    # POSIX rename can replace an entry. The controller is the sole
+    # writer inside the run, including on volumes without hard links.
     try:
-        with temporary:
+        os.stat(target, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        pass
+    else:
+        raise FileExistsError(target)
+
+    os.rename(staged, target, src_dir_fd=parent, dst_dir_fd=parent)
+
+
+def _publish_tiff(directory, relative, pixels):
+    staged = relative.with_name(f'{uuid4().hex}.tmp')
+    parent = directory.fileno()
+    with directory.open_output(staged, 'xb') as stream:
+        try:
             iio.imwrite(
-                temporary,
+                stream,
                 pixels,
                 plugin='pillow',
                 extension='.tif',
                 compression='raw',
             )
+            stream.flush()
 
-        # The controller is the sole writer. POSIX rename replaces an
-        # existing entry, including a dangling symlink, unless checked.
-        if os.path.lexists(path):
-            raise FileExistsError(path)
-        staged.rename(path)
-    finally:
-        staged.unlink(missing_ok=True)
+            _rename_frame(parent, stream, staged, relative)
+        except BaseException:
+            if os.name == 'nt':
+                _windows_finish_frame(stream, None)
+            else:
+                os.unlink(staged, dir_fd=parent)
+            raise
+
+
+def _write_index_row(directory, row, mode='a'):
+    with directory.open_output(
+        'frames.csv',
+        mode,
+        encoding='utf-8',
+        newline='',
+    ) as index:
+        csv.writer(index).writerow(row)
 
 
 def _frame_name(roles, acquisition_order, sample, exposure_role):
@@ -88,7 +387,8 @@ class RunDataset:
     attribute gives the new run directory. Initialization raises
     ProjectError if the selected destination or layout is invalid, or
     OSError if the directory or its initial contents cannot be created.
-    One controller calls save_frame synchronously for this run.
+    One controller calls save_frame synchronously for this run and
+    calls close() to release its handle when writing finishes.
     """
 
     def __init__(self, plan, roots, image_layout='Per camera'):
@@ -102,25 +402,26 @@ class RunDataset:
             self._formats[camera['alias']] = camera['pixel_format']
 
         selection = snapshot['destination']
-        destination = capture_destination(
-            roots,
-            selection['root'],
-            selection['folder'],
-        )
-        if destination != Path(selection['path']):
-            message = 'The capture destination changed after validation.'
-            raise ProjectError(message)
+        self.folder, self._run = _allocate_run(roots, selection)
+        try:
+            with closing(self._run.create_directory('images')) as images:
+                if self._per_camera:
+                    for slot in self._formats:
+                        images.create_directory(slot).close()
 
-        self.folder = Path(mkdtemp(prefix='run_', dir=destination))
-        images = self.folder / 'images'
-        images.mkdir()
-        if self._per_camera:
-            for slot in self._formats:
-                (images / slot).mkdir()
+            _write_index_row(self._run, _INDEX_FIELDS, mode='x')
+            self._run.verify_path(self.folder)
+        except BaseException:
+            self.close()
+            raise
 
-        self._index = self.folder / 'frames.csv'
-        with self._index.open('x', encoding='utf-8', newline='') as index:
-            csv.writer(index).writerow(_INDEX_FIELDS)
+    def close(self):
+        """
+        Release the directory handle when the controller finishes writing.
+
+        Saved files remain readable. Later save_frame calls raise ValueError.
+        """
+        self._run.close()
 
     def save_frame(
         self,
@@ -141,7 +442,8 @@ class RunDataset:
 
         Returns the published TIFF path. Invalid pixels or identities
         raise ValueError. Filename collisions raise FileExistsError.
-        Encoder, publication and index I/O errors propagate to the caller.
+        A changed run directory raises ProjectError. Encoder, publication
+        and index I/O errors propagate to the caller.
         """
         if camera_slot not in self._formats:
             raise ValueError('Choose an assigned camera slot.')
@@ -167,8 +469,8 @@ class RunDataset:
         else:
             relative = Path('images', f'{camera_slot}_{name}')
 
-        path = self.folder / relative
-        _publish_tiff(path, pixels)
+        self._run.verify_path(self.folder)
+        _publish_tiff(self._run, relative, pixels)
 
         row = (
             relative.as_posix(),
@@ -177,7 +479,6 @@ class RunDataset:
             sample,
             exposure_role,
         )
-        with self._index.open('a', encoding='utf-8', newline='') as index:
-            csv.writer(index).writerow(row)
+        _write_index_row(self._run, row)
 
-        return path
+        return self.folder / relative
