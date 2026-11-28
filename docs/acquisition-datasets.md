@@ -6,9 +6,9 @@ uses forward slashes and is relative to the run directory.
 
 | File | Contents |
 | --- | --- |
-| `experiment.yaml` | Frozen, resolved plan with embedded equipment profiles, camera formats, trigger routing, expected frames and programmed sequence timing. The destination keeps the root ID and relative folder. |
+| `experiment.yaml` | Frozen, resolved plan with embedded equipment profiles, camera formats, trigger routing, expected frames and programmed sequence timing. The destination records the root ID, relative folder and selected image layout. |
 | `frames.csv` | One UTF-8 CSV row per indexed, published image. |
-| `run.yaml` | Version 3 report with the run ID, layout, timestamps, first and last known device states, counts, path collisions and outcome. |
+| `run.yaml` | Version 4 report with the run ID, layout, timestamps, first and last known device states, counts, path collisions and outcome. |
 | `images/` | Uncompressed grayscale TIFFs. Mono8 uses an 8-bit sample. Mono10, Mono12 and Mono16 keep their original values in unsigned 16-bit samples. |
 
 ## Layout and frame identity
@@ -35,14 +35,15 @@ report for acquisition faults.
 
 If a frame's intended filename is occupied, the first file stays in place.
 A duplicate verified A/B role gets an `unpaired_000003.tif` name based on
-its acquisition order. Other collisions use `received_000003.tif`. Both
+its acquisition order, even if the queue rejected the first receipt and the
+pair filename is still available. Other collisions use `received_000003.tif`. Both
 names take the camera prefix in the Single folder layout. The incoming
 frame's index row leaves sample and exposure blank. If the alternate name is
 also occupied, the writer adds a numeric suffix, such as
 `unpaired_000003_1.tif`, and retries exclusive publication. A collision
 disqualifies success. The writer can still accept frames from draining cameras.
 
-The report's `path_collisions` mapping gives the occupied path for each
+The report's `path_collisions` mapping gives the originally claimed path for each
 frame saved under an alternate name. For example, a mapping from
 `images/cam0/unpaired_000003.tif` to `images/cam0/pair_000001_a.tif`
 marks sample 1 of cam0 as disputed. The `disputed_claims` mapping records
@@ -58,7 +59,7 @@ time in nanoseconds from the host. A blank device field means unavailable.
 A zero counter or timestamp is preserved. The TIFF ImageDescription tag
 contains the run ID and the frame's full CSV metadata as JSON. A frame
 saved after a collision also carries the originally claimed sample and
-exposure so recovery can reconstruct the occupied path.
+exposure so recovery can reconstruct the original claim.
 
 ## Using the writer
 
@@ -90,7 +91,9 @@ buffer. The writer and recovery both enforce Pillow's configured
 The queue holds up to eight waiting images by default and accepts a
 positive `queue_size`. One background thread encodes the images. It flushes
 each temporary sibling to disk, publishes the TIFF exclusively, then appends
-and flushes its CSV row. Index creation checks the run directory identity.
+and flushes its CSV row. Staging, publication and temporary-file cleanup
+use the image directory allocated for that camera. Index creation checks
+the run directory identity.
 Each append verifies that the opened file is the index created for this run.
 Windows uses a non-replacing rename. POSIX requires hard-link support on
 the destination filesystem. If publication fails
@@ -104,9 +107,10 @@ Stop acquisition on failure and call `finish` to drain accepted frames.
 A frame rejected by a full queue leaves a gap in acquisition order. When
 capacity returns, the writer can accept subsequent frames from stopping
 cameras. The overflow remains visible through `check` and `finish`.
-A filename collision is also observable through `check`. Subsequent
-submissions remain available for draining while storage is healthy. The
-report records the first occurrence of each type of writer failure.
+If one camera supplies invalid metadata or its pixels fail to encode,
+the controller can still submit valid frames from draining cameras.
+The rejected frame and any filename collision keep the run unsuccessful.
+The report records the first occurrence of each type of writer failure.
 A failure to publish the report propagates to the caller.
 
 `finish` allows 30 seconds for the image queue to drain by default. Pass
@@ -137,7 +141,9 @@ a count of zero records an observation. Omitted support remains unknown.
 
 The writer publishes the frozen plan, empty index and image directories
 before the first `in_progress` report. After draining, it checks the
-original directory's identity and atomically replaces that run's report.
+identities of the run and its image directories before publishing the
+final report. A displaced image directory leaves the run in progress for
+recovery.
 Success requires start evidence, terminal `IDLE`,
 exact counts from every camera, verified A/B roles where applicable, and
 no reported overtrigger or failure. Inspect `causes` in unsuccessful runs.
@@ -160,7 +166,9 @@ the following steps.
    `.frame-*` and `.write-*` siblings in `temporary_files`. They remain
    available for inspection and contribute zero saved frames. A complete
    temporary TIFF with a competing claim supplies evidence for
-   `disputed_claims` if alternate publication was interrupted.
+   `disputed_claims` if alternate publication was interrupted. A temporary
+   and published TIFF with identical contents represent the same receipt
+   even when copying the dataset gave them distinct file identities.
 4. Atomically publish the `interrupted` outcome. Received counts reflect
    the highest recoverable order per camera, including complete staged TIFFs.
    The field `received_exact: false` identifies this lower bound. Buffered
@@ -169,10 +177,15 @@ the following steps.
 Running recovery again returns the published report. A crash during index
 reconstruction or before report replacement can be recovered by the same
 operation. If allocation stopped before the first `run.yaml` was published,
-recovery recognizes a frozen experiment, header-only index and empty image
-layout. It preserves those files and lists any staged report sibling.
-The interrupted report records zero frames and an unknown creation time.
+recovery reads `destination.image_layout` from the frozen experiment.
+It creates a missing CSV header and any missing image directories after
+checking that the existing index and layout contain no frames. The report
+records zero frames, an unknown creation time and any staged siblings.
 
-Recovery also reads version 1 and 2 reports and TIFFs. Older datasets can lack
-the original claim for a duplicate role. When a version 1 report records a
-collision, review the acquisition evidence before selecting pairs.
+Recovery also reads version 1 through 3 reports and TIFFs. For an older
+snapshot missing its initial report and layout setting, an existing camera
+directory identifies the per-camera layout. With no surviving layout
+evidence, the version 4 interrupted report records `image_layout: null`.
+Older datasets can lack the original claim for a duplicate role. When a
+version 1 report records a collision, review the acquisition evidence before
+selecting pairs.
