@@ -151,7 +151,9 @@ Place referenced YAML or JSON files under the experiment directory. Both
 The existing library JSON format includes an optional matching `type`
 (`camera`, `laser` or `synchronizer`). During resolution, references to the
 same file share its first read, including hard links and alternate spellings
-on case-insensitive filesystems. The snapshot contains the validated values.
+on case-insensitive filesystems. If a reference points to a different file
+when the planner finishes reading profiles, validation fails. The snapshot
+contains the validated values.
 Camera exposure, minimum A/B spacing, frame rate, light pulse separation and
 sample frequency are checked against applicable supplied limits.
 
@@ -172,9 +174,9 @@ for the root itself or a slash-separated relative path to an existing,
 writable directory. The planner checks each component for traversal,
 links and unsafe folder names. It checks directory identities to exclude
 `~/.opencapture` and its children even on filesystems with alternate
-spellings for the same directory. On Linux this also excludes bind mounts
-of directories within app-data. A future writer must recheck access before
-creation.
+spellings for the same directory. This includes Linux bind mounts and Windows
+network shares rooted inside app-data. A future writer must recheck access
+before creation.
 
 Python callers use `load_experiment(path, roots)` or
 `load_project_plan(folder, roots, destination)` from

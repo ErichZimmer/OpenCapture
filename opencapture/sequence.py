@@ -7,8 +7,10 @@ SEQUENCE_PROFILE = 'piv-v1'
 
 
 def _exact_number(value):
-    # Compare decimal profile values and derived trigger intervals exactly.
     if isinstance(value, float):
+        # Whole settings retain all their integer bits, including above 2⁵³.
+        if value.is_integer():
+            return int(value)
         return Fraction(str(value))
     return value or 0
 

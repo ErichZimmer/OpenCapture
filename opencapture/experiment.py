@@ -4,7 +4,6 @@ import re
 import stat
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
-from decimal import Decimal
 from pathlib import Path
 
 import yaml
@@ -212,8 +211,7 @@ def _canonical_numbers(value):
     if isinstance(value, list):
         return [_canonical_numbers(item) for item in value]
     if isinstance(value, float) and value.is_integer():
-        # Use the same decimal value as the sequence timing calculations.
-        return int(Decimal(str(value)))
+        return int(value)
     return value
 
 
@@ -245,7 +243,7 @@ class _ProfileFiles(ExitStack):
         path = self.directory.joinpath(*parts, folder_part(filename))
         spelling = str(path)
         if spelling in self.references:
-            return self.references[spelling]
+            return self.records[self.references[spelling]]
 
         # Keep each verified handle open so its identifier cannot be reused.
         canonical = resolve_selection(self.directory, path)
@@ -258,8 +256,18 @@ class _ProfileFiles(ExitStack):
             contents = _read_input_bytes(source, canonical, MAX_YAML_BYTES)
             self.records[identity] = _parse_yaml(canonical, contents)
 
-        self.references[spelling] = self.records[identity]
+        self.references[spelling] = identity
         return self.records[identity]
+
+    def verify_references(self):
+        # An atomic save can replace a directory entry between two
+        # differently spelled references, even with the old handle pinned.
+        for spelling, identity in self.references.items():
+            path = Path(spelling)
+            current = path.lstat()
+            if (current.st_dev, current.st_ino) != identity:
+                message = f'The referenced profile {path.name} changed.'
+                raise ProjectError(message)
 
 
 def _profile(source, kind, files):
@@ -448,6 +456,7 @@ def _resolve(document, roots, directory=None):
     with _ProfileFiles(directory) as files:
         opensync = _opensync(document['opensync'], capture, files)
         cameras = _cameras(document['cameras'], files)
+        files.verify_references()
 
     sequence = plan_sequence(capture, cameras, opensync)
 

@@ -44,12 +44,19 @@ def outside_state(path, state_root):
     return folder
 
 
-def _kernel_path(path):
+def _kernel_mount(path):
     descriptor = os.open(path, getattr(os, 'O_PATH', os.O_RDONLY))
     try:
-        return Path(os.readlink(f'/proc/self/fd/{descriptor}'))
+        folder = Path(os.readlink(f'/proc/self/fd/{descriptor}'))
+        with open(f'/proc/self/fdinfo/{descriptor}', 'rb') as info:
+            for line in info:
+                key, _, value = line.partition(b':')
+                if key == b'mnt_id':
+                    return folder, value.strip()
     finally:
         os.close(descriptor)
+
+    raise OSError('The kernel did not report a mount ID.')
 
 
 def _mount_path(field):
@@ -58,18 +65,23 @@ def _mount_path(field):
 
 
 def _contains_directory(state_root, identities):
-    # A bind mount of a descendant has no visible parent pointing back to
-    # app-data. Compare its identity from within the managed directory tree.
+    # A share or bind mount can hide a managed directory's ancestors.
     pending = [state_root]
+    visited = set()
     while pending:
         folder = pending.pop()
         metadata = folder.lstat()
-        if not stat.S_ISDIR(metadata.st_mode):
+        attributes = getattr(metadata, 'st_file_attributes', 0)
+        reparse_point = attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        if not stat.S_ISDIR(metadata.st_mode) or reparse_point:
             continue
 
         identity = (metadata.st_dev, metadata.st_ino)
         if identity in identities:
             return True
+        if identity in visited:
+            continue
+        visited.add(identity)
 
         with os.scandir(folder) as entries:
             for entry in entries:
@@ -80,52 +92,60 @@ def _contains_directory(state_root, identities):
 
 
 def _mounted_state_alias(folder, state_root, identities):
+    if sys.platform == 'win32':
+        paths = (windows_extended_path(path) for path in (folder, state_root))
+        if any(name.casefold().startswith('\\\\?\\unc\\') for name in paths):
+            return _contains_directory(state_root, identities)
+        return False
+
     if sys.platform != 'linux':
         return False
 
     try:
-        selected = _kernel_path(folder)
-        state = _kernel_path(state_root)
+        selected, selected_id = _kernel_mount(folder)
+        state, state_id = _kernel_mount(state_root)
+
+        mounts = {}
         with open('/proc/self/mountinfo', 'rb') as table:
-            mounts = []
             for line in table:
-                fields = line.split(b' ', 5)
-                mounts.append((_mount_path(fields[3]), _mount_path(fields[4])))
-    except OSError:
-        # Without procfs, compare directory identities in the managed tree.
+                mount_id, _, device, root, point, _ = line.split(b' ', 5)
+                mounts[mount_id] = (
+                    device,
+                    _mount_path(root),
+                    _mount_path(point),
+                )
+
+        selected_device, root, point = mounts[selected_id]
+        backing = root / selected.relative_to(point)
+        _, root, point = mounts[state_id]
+        state_backing = root / state.relative_to(point)
+    except (OSError, KeyError, ValueError):
+        # Procfs may be unavailable or a mount may have moved.
         return _contains_directory(state_root, identities)
 
-    # The root field names a directory within the backing filesystem.
-    # App-data may itself contain mounted directories.
-    selections = []
-    protected = []
-    for root, point in mounts:
-        if selected.is_relative_to(point):
-            selections.append((point, root / selected.relative_to(point)))
-        if state.is_relative_to(point):
-            protected.append((point, root / state.relative_to(point), state))
+    # The backing paths are comparable only on the same major:minor device.
+    for mount_id, (device, root, point) in mounts.items():
+        if device != selected_device or mount_id == selected_id:
+            continue
+
+        if mount_id == state_id:
+            protected, directory = state_backing, state
         elif point.is_relative_to(state):
-            protected.append((point, root, point))
+            protected, directory = root, point
+        else:
+            continue
 
-    if not selections or not any(base == state for _, _, base in protected):
-        return _contains_directory(state_root, identities)
+        depth = len(protected.parts)
+        if len(backing.parts) < depth:
+            continue
 
-    for point, backing in selections:
-        for state_point, state_backing, directory in protected:
-            if state_point == point:
-                continue
-            depth = len(state_backing.parts)
-            if len(backing.parts) < depth:
-                continue
-
-            # Test the possible descendant by identity. Bind aliases on a
-            # case-insensitive volume can have different path spellings.
-            counterpart = directory.joinpath(*backing.parts[depth:])
-            try:
-                if counterpart.samefile(folder):
-                    return True
-            except (FileNotFoundError, NotADirectoryError):
-                continue
+        # Bind aliases on a case-insensitive volume may differ in spelling.
+        counterpart = directory.joinpath(*backing.parts[depth:])
+        try:
+            if counterpart.samefile(folder):
+                return True
+        except (FileNotFoundError, NotADirectoryError):
+            continue
 
     return False
 
@@ -178,7 +198,7 @@ def _check_outside_state(folder, state_root):
         if matches:
             raise ProjectError(message, 403)
 
-    if _mounted_state_alias(nearest, state_root, identities):
+    if identities and _mounted_state_alias(nearest, state_root, identities):
         raise ProjectError(message, 403)
 
 

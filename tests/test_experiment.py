@@ -7,7 +7,7 @@ import unittest
 from contextlib import contextmanager
 from dataclasses import FrozenInstanceError
 from fractions import Fraction
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest.mock import mock_open, patch
 
 import yaml
@@ -377,6 +377,71 @@ class ExperimentTests(unittest.TestCase):
                 profile.update(triggerDelayUs=2**53, triggerJitterUs=jitter)
                 camera['exposure_us'] = exposure
                 self.resolve()
+
+    def test_exact_whole_profile_limits_and_offsets_in_both_resolvers(self):
+        profile = self.document['cameras'][0]['profile']
+        self.document['capture'].update(
+            mode='autocorrelation',
+            timing='hardware',
+            interframe_us=60,
+        )
+        self.document['opensync']['trigger'] = ['rising']
+
+        catalog = self.root / 'opensync.json'
+        catalog.write_bytes((SAMPLES / catalog.name).read_bytes())
+        project = read_record(SAMPLES / 'project.json')
+        project.update(
+            setupVersion=2,
+            setupRecords={'cameraProfiles': [profile]},
+            acquisition={
+                **ACQUISITION_DEFAULTS,
+                'mode': 'autocorrelation',
+                'triggerMode': 'triggered',
+                'sampleCount': 3,
+            },
+        )
+        project['cameras'][0]['slot'] = 'cam7'
+        project['synchronizer'].update(
+            trigger='rising',
+            laserProfileId='laser-openlds',
+            outputs=self.document['opensync']['outputs'],
+        )
+
+        manifest = self.root / 'project.json'
+        destination = self.document['destination']
+        for whole in (2**60, 1_000_000_000_000_000_128):
+            plans = set()
+            for setting in (whole, float(whole)):
+                with self.subTest(whole=whole, spelling=type(setting)):
+                    profile.update(
+                        maxExposureUs=setting,
+                        triggerDelayUs=setting,
+                    )
+                    manifest.write_text(json.dumps(project), encoding='utf-8')
+
+                    saved = load_project_plan(
+                        self.root,
+                        self.roots,
+                        destination,
+                    )
+                    yaml_plan = self.resolve()
+                    self.assertEqual(saved, yaml_plan)
+                    plans.add(yaml_plan)
+
+                    snapshot = yaml_plan.as_dict()
+                    limit = snapshot['cameras'][0]['profile']['maxExposureUs']
+                    self.assertIs(type(limit), int)
+                    self.assertEqual(limit, whole)
+
+                    events = snapshot['sequence']['events_per_sample']
+                    offsets = [
+                        event['offset_us']
+                        for event in events
+                        if event['illumination_output'] is not None
+                    ]
+                    self.assertEqual(offsets, [whole, whole + 60])
+
+            self.assertEqual(len(plans), 1)
 
     def test_aligned_autocorrelation_pulses_with_a_fractional_opening(self):
         capture = self.document['capture']
@@ -912,6 +977,65 @@ class ExperimentTests(unittest.TestCase):
             self.assertEqual(camera['profile'], cameras[0]['profile'])
             self.assertEqual(camera['profile']['name'], 'a2a1920-160um')
 
+    def test_profile_replacement_across_case_aliases(self):
+        camera = self.document['cameras'][0]
+        original = self.root / 'original.yaml'
+        other = self.root / 'other.yaml'
+        replacement = self.root / 'replacement.yaml'
+        profile = camera['profile']
+        original.write_text(yaml.safe_dump(profile), encoding='utf-8')
+        contents = yaml.safe_dump({**profile, 'name': 'Second profile'})
+        for path in (other, replacement):
+            path.write_text(contents, encoding='utf-8')
+
+        camera['profile'] = 'camera.yaml'
+        second = {
+            **camera,
+            'alias': 'cam6',
+            'serial': '42',
+            'profile': 'Camera.yaml',
+        }
+        self.document['cameras'].append(second)
+        self.document['opensync']['outputs'][5] = 'camera-6'
+
+        # Model the two volume lookup rules using real files and inodes.
+        entries = {'camera.yaml': original, 'Camera.yaml': original}
+        resolve_selection = experiment.resolve_selection
+        lstat = Path.lstat
+        read_input = experiment._read_input_bytes
+
+        def resolve_entry(directory, path):
+            return resolve_selection(directory, entries.get(path.name, path))
+
+        def entry_stat(path):
+            return lstat(entries.get(path.name, path))
+
+        def read_then_replace(source, path, limit):
+            contents = read_input(source, path, limit)
+            if path == original and replacement.exists():
+                # On POSIX the original handle can stay open across rename.
+                if os.name == 'nt':
+                    source.close()
+                replacement.replace(original)
+            return contents
+
+        with (
+            patch.object(experiment, 'resolve_selection', resolve_entry),
+            patch.object(Path, 'lstat', entry_stat),
+        ):
+            with (
+                patch.object(experiment, '_read_input_bytes', read_then_replace),
+                self.assertRaises(ProjectError),
+            ):
+                self.resolve()
+
+            original.write_text(yaml.safe_dump(profile), encoding='utf-8')
+            entries['Camera.yaml'] = other
+            cameras = self.resolve().as_dict()['cameras']
+            names = {row['alias']: row['profile']['name'] for row in cameras}
+            expected = {'cam6': 'Second profile', 'cam7': profile['name']}
+            self.assertEqual(names, expected)
+
     @unittest.skipUnless(
         hasattr(os, 'O_SEARCH') or hasattr(os, 'O_PATH'),
         'Search-only directory descriptors required',
@@ -1121,6 +1245,9 @@ class ExperimentTests(unittest.TestCase):
         def mount_field(path):
             return path.as_posix().replace(' ', r'\040')
 
+        def kernel_mount(path):
+            return path, b'11' if path.is_relative_to(alias) else b'10'
+
         backing = mount_field(Path('/') / profiles.relative_to(self.root))
         rows = (
             f'10 1 8:1 / {mount_field(self.root)} rw - ext4 /dev/sda rw',
@@ -1131,7 +1258,7 @@ class ExperimentTests(unittest.TestCase):
             patch.object(Path, 'home', return_value=self.root),
             patch.object(Path, 'stat', mounted_stat),
             patch.object(project_folders.sys, 'platform', 'linux'),
-            patch.object(project_folders, '_kernel_path', side_effect=Path),
+            patch.object(project_folders, '_kernel_mount', kernel_mount),
             patch.object(project_folders, 'open', table, create=True),
         ):
             for relative in ('mounted', 'mounted/cameras'):
@@ -1149,6 +1276,71 @@ class ExperimentTests(unittest.TestCase):
                     capture_destination(self.roots, 'projects', 'mounted/cameras')
                 selected = capture_destination(self.roots, 'projects', 'runs')
                 self.assertEqual(selected, sibling)
+
+    def test_unrelated_volume_does_not_probe_protected_mount_paths(self):
+        state = self.root / '.opencapture'
+        state.mkdir()
+        collection = self.root / 'collection'
+        volume = collection / 'instrument'
+        (volume / 'runs').mkdir(parents=True)
+        stat = Path.stat
+        restricted = (state / 'instrument', state / 'runs')
+
+        def stat_path(path, *, follow_symlinks=True):
+            if any(path.is_relative_to(child) for child in restricted):
+                raise PermissionError('Managed child denies attribute access')
+            return stat(path, follow_symlinks=follow_symlinks)
+
+        def kernel_mount(path):
+            return path, b'4' if path.is_relative_to(volume) else b'1'
+
+        # The selected volume covers another mount at the same point.
+        # Both filesystems use the same backing path spelling.
+        rows = [
+            ('8:1', '/', self.root),
+            ('8:1', '/.opencapture', collection),
+            ('8:1', '/.opencapture', volume),
+            ('8:2', '/.opencapture', volume),
+        ]
+        lines = []
+        for index, (device, root, point) in enumerate(rows, 1):
+            name = point.as_posix().replace(' ', r'\040')
+            lines.append(f'{index} 0 {device} {root} {name} rw - ext4 disk rw\n')
+        table = mock_open(read_data=os.fsencode(''.join(lines)))
+
+        with (
+            patch.object(Path, 'home', return_value=self.root),
+            patch.object(Path, 'stat', stat_path),
+            patch.object(project_folders.sys, 'platform', 'linux'),
+            patch.object(project_folders, '_kernel_mount', kernel_mount),
+            patch.object(project_folders, 'open', table, create=True),
+        ):
+            roots = {'projects': volume}
+            selected = capture_destination(roots, 'projects', 'runs')
+            self.assertEqual(selected, (volume / 'runs').resolve())
+
+    def test_windows_share_root_can_be_a_managed_descendant(self):
+        state = self.root / '.opencapture'
+        managed = state / 'equipment' / 'profiles'
+        allowed = self.root / 'runs'
+        (managed / 'cameras').mkdir(parents=True)
+        (allowed / 'cameras').mkdir()
+
+        class SharePath(PureWindowsPath):
+            def stat(self):
+                is_managed = self.drive.endswith('profiles')
+                directory = managed if is_managed else allowed
+                return directory.joinpath(*self.parts[1:]).stat()
+
+        with patch.object(project_folders.sys, 'platform', 'win32'):
+            for prefix in (r'\\bench', r'\\?\UNC\bench'):
+                share = SharePath(prefix + r'\profiles')
+                for path in (share, share / 'cameras'):
+                    with self.subTest(path=path), self.assertRaises(ProjectError):
+                        project_folders._check_outside_state(path, state)
+
+                sibling = SharePath(prefix + r'\runs') / 'cameras'
+                project_folders._check_outside_state(sibling, state)
 
     @unittest.skipUnless(os.name == 'nt', 'Windows extended-length paths')
     def test_extended_path_excludes_app_data_and_its_children(self):
