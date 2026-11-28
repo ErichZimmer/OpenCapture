@@ -157,6 +157,14 @@ class _FrameWrite:
     ends_sample: bool
     future: Future | None = None
 
+    def identity(self):
+        return {
+            'camera_slot': self.camera.slot,
+            'acquisition_order': self.order,
+            'sample': self.frame.sample if self.verified else None,
+            'exposure_role': self.frame.role if self.verified else None,
+        }
+
 
 def _timestamp():
     return datetime.now(timezone.utc).isoformat()
@@ -197,6 +205,10 @@ def _serve_writer(connection, dataset):
                 connection.send((True, value))
 
 
+class _WriterDisconnected(ConnectionError):
+    pass
+
+
 class _DatasetWriter:
     """
     Serialize dataset requests over one connection to a killable process.
@@ -226,8 +238,12 @@ class _DatasetWriter:
         self.connection.recv()
 
     def exchange(self, operation, args, kwargs):
-        self.connection.send((operation, args, kwargs))
-        ok, value = self.connection.recv()
+        try:
+            self.connection.send((operation, args, kwargs))
+            ok, value = self.connection.recv()
+        except (EOFError, OSError) as error:
+            raise _WriterDisconnected('Lost the dataset writer connection.') from error
+
         if not ok:
             raise RuntimeError(value)
 
@@ -237,6 +253,9 @@ class _DatasetWriter:
         return self.transport.submit(self.exchange, operation, args, kwargs)
 
     def close(self, terminate, timeout):
+        if self.process is None:
+            return
+
         if not terminate and self.process.is_alive():
             # With all exchanges acknowledged, EOF asks the child to exit.
             self.connection.close()
@@ -254,6 +273,7 @@ class _DatasetWriter:
         self.transport.shutdown(wait=False, cancel_futures=True)
         self.connection.close()
         self.process.close()
+        self.process = None
 
 
 def _allocate_dataset(plan, roots, image_layout):
@@ -267,8 +287,8 @@ def _write_frame(pixels, **identity):
     _writer_dataset.save_frame(pixels, **identity)
 
 
-def _recover_index():
-    return _writer_dataset.counts_after_writer_stop()
+def _recover_index(outstanding):
+    return _writer_dataset.reconcile_writes(outstanding)
 
 
 def _write_metadata(name, document):
@@ -302,6 +322,8 @@ class _Run:
         self.devices: CaptureDevices | None = None
         self.unclosed_devices = []
         self.dataset = None
+        self.dataset_closed = False
+        self.report_pending = False
 
         self.state = 'Preparing'
         self.timestamps = {'Preparing': _timestamp()}
@@ -321,6 +343,7 @@ class _Run:
         self.completed = 0
 
         self.writer = None
+        self.writer_closing = False
         self.writer_expired = False
         self.writer_restarted = False
         self.write_failed = False
@@ -391,10 +414,7 @@ class _Run:
         write.future = self.writer.submit(
             _write_frame,
             write.frame.pixels,
-            camera_slot=write.camera.slot,
-            acquisition_order=write.order,
-            sample=write.frame.sample if write.verified else None,
-            exposure_role=write.frame.role if write.verified else None,
+            **write.identity(),
         )
 
         if not self.writes:
@@ -402,10 +422,17 @@ class _Run:
         self.writes.append(write)
 
     def collect_writes(self):
+        if self.writer_expired:
+            return
+
         while self.writes and self.writes[0].future.done():
-            write = self.writes.popleft()
+            write = self.writes[0]
             try:
                 write.future.result()
+            except _WriterDisconnected as error:
+                self.fault(str(error))
+                self.writer_expired = True
+                return
             except Exception as error:
                 self.fault(f'{write.camera.slot} write failed at frame {write.order}: {error}')
                 self.write_failed = True
@@ -413,6 +440,7 @@ class _Run:
             else:
                 write.camera.saved += 1
 
+            self.writes.popleft()
             if write.ends_sample:
                 if not (self.sample_write_failed or self.writer_restarted):
                     self.completed += 1
@@ -496,8 +524,14 @@ class _Run:
     def writer_full(self):
         return not self.writer_expired and len(self.writes) >= MAX_QUEUED_WRITES
 
-    def poll_cameras(self):
-        received = False
+    def stream_failed(self, camera, error):
+        self.fault(f'{camera.slot} stream failed: {error}')
+        camera.drained = True
+        complete = camera.received // len(self.roles)
+        self.match_through = min(self.match_through, complete)
+
+    def poll_cameras(self, *, observe_device=False):
+        packets = []
         for camera in self.cameras:
             if camera.drained or camera.stream is None:
                 continue
@@ -514,21 +548,30 @@ class _Run:
             # Keep buffered identities until a peer supplies its matching
             # frames. An overflow stops capture and limits further read-ahead.
             at_limit = len(camera.pending) > MAX_PENDING_FRAMES_PER_CAMERA
-            try:
-                can_read = not (self.writer_expired or self.writer_full or at_limit)
-                packet = None
-                if can_read and not camera.frames_ended:
+            can_read = not (self.writer_expired or self.writer_full or at_limit)
+            packet = None
+            if can_read and not camera.frames_ended:
+                try:
                     packet = camera.stream.read()
+                except Exception as error:
+                    self.stream_failed(camera, error)
+                    continue
+            packets.append((camera, packet))
 
+        received = any(isinstance(packet, Frame) for _, packet in packets)
+        if observe_device:
+            self.observe_execution(received)
+
+        for camera, packet in packets:
+            try:
                 if packet is StreamEvent.DRAINED:
                     camera.frames_ended = True
-                    if not (self.terminal or self.stop_sent):
+                    if not (self.terminal or self.stop_sent or self.abort_source):
                         self.fault(f'{camera.slot} ended before the synchronizer stopped.')
                     complete = camera.received // len(self.roles)
                     self.match_through = min(self.match_through, complete)
                 elif isinstance(packet, Frame):
                     self.receive(camera, packet)
-                    received = True
                     if len(camera.pending) > MAX_PENDING_FRAMES_PER_CAMERA:
                         self.fault(f'{camera.slot} sample alignment buffer overflow.')
                 elif packet is not None:
@@ -540,10 +583,7 @@ class _Run:
                 elif camera.frames_ended:
                     camera.drained = True
             except Exception as error:
-                self.fault(f'{camera.slot} stream failed: {error}')
-                camera.drained = True
-                complete = camera.received // len(self.roles)
-                self.match_through = min(self.match_through, complete)
+                self.stream_failed(camera, error)
 
         return received
 
@@ -602,13 +642,14 @@ class _Run:
             self.fault(f'Unexpected synchronizer status: {status}')
 
     def request_stop(self):
+        deadline = monotonic() + self.controller.drain_timeout
         self.stop_sent = True
         try:
             self.devices.stop()
         except Exception as error:
             self.fault(f'Cannot confirm stop command: {error}')
 
-        return monotonic() + self.controller.drain_timeout
+        return deadline
 
     def drain_streams(self):
         if self.state != 'Draining':
@@ -638,25 +679,28 @@ class _Run:
             received = self.poll_cameras()
             self.started |= received
 
-            if self.terminal and all(camera.drained for camera in self.cameras):
-                if monotonic() > deadline:
-                    self.fault('Camera drain confirmed after the deadline.')
+            now = monotonic()
+            if self.terminal and paused_at is not None:
+                deadline += now - paused_at
+
+            drained = self.terminal and all(camera.drained for camera in self.cameras)
+            if now > deadline:
+                self.fault('Drain deadline expired before all cameras confirmed completion.')
+                self.match_through = self.matched
+                if recovering:
+                    break
+                recovering = True
+                deadline = now + self.controller.drain_timeout
+
+            if drained:
                 break
 
+            # Match only after charging the frame read against its deadline.
             capacity_wait = self.finish_poll(received)
             if self.terminal:
                 if paused_at is not None:
-                    capacity_wait = monotonic() - paused_at
+                    capacity_wait = monotonic() - now
                 deadline += capacity_wait
-
-            if monotonic() >= deadline:
-                self.fault('Drain deadline expired before all cameras confirmed completion.')
-                if recovering:
-                    break
-
-                self.match_through = self.matched
-                recovering = True
-                deadline = monotonic() + self.controller.drain_timeout
 
     def monitor(self):
         start_deadline = monotonic() + self.controller.start_timeout
@@ -673,10 +717,7 @@ class _Run:
             if (self.stop_needed or self.stop_requested.is_set()) and not self.stop_sent:
                 terminal_deadline = self.request_stop()
 
-            received = self.poll_cameras()
-            if self.stop_needed and not self.stop_sent:
-                terminal_deadline = self.request_stop()
-            self.observe_execution(received)
+            received = self.poll_cameras(observe_device=True)
 
             now = monotonic()
             if waiting_for_start and now >= start_deadline and not self.abort_source:
@@ -730,8 +771,13 @@ class _Run:
 
         self.devices.program(self.plan.as_dict())
         software = self.capture['start'] == 'software'
-        if software and not self.check_start_status():
-            return
+        if software:
+            if not self.check_start_status():
+                return
+        else:
+            self.observe_execution(False)
+            if self.abort_source or self.stop_needed:
+                return
 
         for camera, assignment in zip(self.cameras, self.document['cameras'], strict=True):
             if self.stop_requested.is_set():
@@ -754,6 +800,8 @@ class _Run:
             if self.stop_requested.is_set():
                 return
             self.transition('Armed')
+            if self.started:
+                self.transition('Acquiring')
 
         if software and self.check_start_status():
             # This decision orders start against stop. A later stop intent
@@ -788,10 +836,14 @@ class _Run:
 
     def close_writer(self, *, terminate):
         if self.writer is not None:
+            self.writer_closing = True
             self.writer.close(terminate, self.controller.write_timeout)
             self.writer = None
+            self.writer_closing = False
 
     def run_metadata_io(self, operation, *args):
+        if self.writer_closing:
+            raise RuntimeError('Dataset writer exit could not be confirmed.')
         if self.writer is None:
             self.open_writer()
 
@@ -853,36 +905,39 @@ class _Run:
 
         return errors
 
-    def reconcile_index(self):
+    def reconcile_index(self, outstanding=()):
+        identities = [write.identity() for write in outstanding]
         try:
-            saved, self.completed = self.run_metadata_io(_recover_index)
+            saved, self.completed, unpublished = self.run_metadata_io(
+                _recover_index,
+                identities,
+            )
         except Exception as error:
             self.fault(f'Could not reconcile frames.csv: {error}')
-            return False
+            return None
 
         for camera in self.cameras:
             camera.saved = saved[camera.slot]
 
-        return True
+        return unpublished
 
     def recover_writer(self):
-        # Only canceled requests are known never to have reached the child.
-        # Reconcile all other acknowledgements against the pinned index.
         self.writer_restarted = True
-        unsent = []
-        for write in self.writes:
-            if write.future.cancel():
-                unsent.append(write)
+        outstanding = list(self.writes)
+        for write in outstanding:
+            write.future.cancel()
 
         self.close_writer(terminate=True)
         self.writes.clear()
-        if not self.reconcile_index():
+        unpublished = self.reconcile_index(outstanding)
+        if unpublished is None:
             return
 
         self.writer_expired = False
         self.write_failed = True
-        for write in unsent:
-            self.submit_frame(write)
+        for write in outstanding:
+            if (write.camera.slot, write.order) in unpublished:
+                self.submit_frame(write)
 
     def finish_writes(self):
         if self.writer is None:
@@ -940,6 +995,11 @@ class _Run:
         self.state = 'Finalized'
         self.timestamps[self.state] = _timestamp()
 
+    def close_dataset(self):
+        if self.dataset is not None and not self.dataset_closed:
+            self.dataset.close()
+            self.dataset_closed = True
+
     def persist_report(self):
         try:
             if self.dataset is None:
@@ -953,6 +1013,8 @@ class _Run:
                     self.run_metadata_io(_write_metadata, 'run.yaml', report)
                     return
                 except Exception as error:
+                    if self.writer_closing:
+                        raise
                     write_error = error
 
                 try:
@@ -968,7 +1030,8 @@ class _Run:
                 self.fault(f'Could not finalize dataset: {write_error}')
                 self.outcome = 'failure'
         finally:
-            self.close_writer(terminate=False)
+            if not self.writer_closing:
+                self.close_writer(terminate=False)
 
 
 class AcquisitionController:
@@ -1075,13 +1138,19 @@ class AcquisitionController:
             except Exception as error:
                 run.fault(f'Could not drain writer: {error}')
 
+            try:
+                run.close_dataset()
+            except Exception as error:
+                run.fault(f'Could not close dataset: {error}')
+
             with self.condition:
                 run.finalize()
 
             self._save_final_report(run)
 
             released = False
-            if not run.unclosed_devices and run.writer is None:
+            dataset_released = run.dataset is None or run.dataset_closed
+            if not run.unclosed_devices and run.writer is None and dataset_released:
                 try:
                     self.host.release()
                     released = True
@@ -1089,13 +1158,6 @@ class AcquisitionController:
                     run.fault(f'Capture host release failed: {error}')
                     run.outcome = 'failure'
                     self._save_final_report(run)
-
-            try:
-                if run.dataset is not None:
-                    run.dataset.close()
-            except Exception as error:
-                run.fault(f'Could not close dataset: {error}')
-                run.outcome = 'failure'
 
             with self.condition:
                 if released:
@@ -1105,9 +1167,11 @@ class AcquisitionController:
     def _save_final_report(self, run):
         try:
             run.persist_report()
+            run.report_pending = False
         except Exception as error:
             run.fault(f'Could not finalize dataset: {error}')
             run.outcome = 'failure'
+            run.report_pending = True
 
     def retry_cleanup(self, run_id):
         """
@@ -1132,11 +1196,16 @@ class AcquisitionController:
 
             try:
                 run.close_writer(terminate=True)
+                if run.report_pending:
+                    run.persist_report()
+                    run.report_pending = False
+                run.close_dataset()
                 self.host.release()
             except Exception as error:
                 raise ProjectError(f'Capture host cleanup failed: {error}', 409) from error
 
             with self.condition:
+                self._publish(run.snapshot())
                 self._active = None
 
     def snapshot(self, run_id):

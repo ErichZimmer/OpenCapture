@@ -79,12 +79,12 @@ class StalledMetadataDataset(InstrumentedDataset):
 
         super().__init__(*args)
 
-    def counts_after_writer_stop(self):
+    def reconcile_writes(self, outstanding):
         if self.operation == 'index':
             self.entered.set()
             self.release.acquire()
 
-        return super().counts_after_writer_stop()
+        return super().reconcile_writes(outstanding)
 
     def write_yaml(self, name, document):
         final = document.get('state') == 'Finalized'
@@ -151,6 +151,17 @@ def require_stop(stopped, identity):
 def fail_third_frame(identity):
     if identity['camera_slot'] == 'cam7' and identity['acquisition_order'] == 3:
         raise OSError('disk full')
+
+
+def exit_after_committed_frame(identity):
+    if identity['camera_slot'] == 'cam7' and identity['acquisition_order'] == 2:
+        os._exit(23)
+
+
+def stall_first_attempt(entered, release, identity):
+    if identity['acquisition_order'] == 1 and not entered.is_set():
+        entered.set()
+        release.acquire()
 
 
 def stall_after_first_sample(entered, release, identity):
@@ -377,7 +388,7 @@ class AcquisitionTests(unittest.TestCase):
         states = []
 
         def short_status():
-            if hasattr(self.sync, 'total'):
+            if self.streams:
                 state = self.controller.snapshot(self.run_id).state
                 states.append(state)
                 if len(states) == 4:
@@ -583,7 +594,7 @@ class AcquisitionTests(unittest.TestCase):
         self.document['capture']['start'] = 'physical'
 
         def waiting():
-            if hasattr(self.sync, 'total') and self.sync.state == 'IDLE':
+            if self.streams and self.sync.state == 'IDLE':
                 self.controller.stop(self.run_id)
                 return 'IDLE'
             return self.sync.status()
@@ -838,7 +849,7 @@ class AcquisitionTests(unittest.TestCase):
             return read()
 
         def status():
-            if not hasattr(self.sync, 'total'):
+            if not self.streams:
                 return 'IDLE'
             if stop_time is not None:
                 self.elapsed = stop_time + self.controller.drain_timeout
@@ -1221,6 +1232,50 @@ class AcquisitionTests(unittest.TestCase):
 
         folder = Path(self.controller.snapshot(self.run_id).output_directory)
         self.assertEqual(len(list(folder.rglob('*.tif'))), len(rows))
+
+    def test_writer_exit_after_commit_recounts_and_saves_buffered_tail(self):
+        def hold_first_pair(interval):
+            if self.sync.edges < 2:
+                self.tick(interval)
+
+        def stop():
+            self.sync.stop()
+            self.sync.edges = 4
+
+        self.pause = hold_first_pair
+        self.devices.stop.side_effect = stop
+        with instrument_writer(after=exit_after_committed_frame):
+            report, rows = self.capture()
+
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertIn('Lost the dataset writer connection.', report['faults'])
+        self.assertEqual(report['completed_samples'], 2)
+        self.devices.stop.assert_called_once()
+        self.assertEqual(len({row['path'] for row in rows}), 8)
+        for slot, counts in report['cameras'].items():
+            orders = [row['acquisition_order'] for row in rows if row['camera_slot'] == slot]
+            self.assertEqual(orders, ['1', '2', '3', '4'])
+            self.assertEqual(counts['saved'], len(orders))
+
+    def test_stalled_unpublished_frame_is_retried_from_retained_pixels(self):
+        entered = self.processes.Event()
+        release = self.processes.Semaphore(0)
+        self.controller.write_timeout = 1
+
+        with instrument_writer(before=partial(stall_first_attempt, entered, release)):
+            try:
+                report, rows = self.capture()
+            finally:
+                release.release()
+
+        self.assertTrue(entered.is_set())
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertIn('Writer deadline expired', ' '.join(report['faults']))
+        self.assertEqual(len(rows), 8)
+        self.assertEqual(len({row['path'] for row in rows}), 8)
+        self.assertEqual(report['completed_samples'], 2)
+        for counts in report['cameras'].values():
+            self.assertEqual(counts['saved'], 4)
 
     def test_stop_retains_free_run_edges_due_since_last_status(self):
         requested = False
@@ -1696,7 +1751,7 @@ class AcquisitionTests(unittest.TestCase):
             self.sync.stop()
 
         def status():
-            if not hasattr(self.sync, 'total'):
+            if not self.streams:
                 return 'IDLE'
             if stopped_at is None:
                 self.sync.edges = 2
@@ -1773,22 +1828,138 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(len(rows), 4)
         self.assertTrue(all('unpaired_' in row['path'] for row in rows))
 
-    def test_new_abort_after_program_clears_old_latch(self):
-        self.sync.state = 'ABORTED'
+    def test_physical_abort_and_interrupted_frame_in_the_same_poll(self):
+        def interrupted(camera, read):
+            packet = read()
+            if isinstance(packet, Frame):
+                self.sync.state = 'ABORTED'
+                return replace(packet, sample=None, role=None)
+            return packet
 
+        self.document['capture']['start'] = 'physical'
+        self.reads['cam7'] = interrupted
+        report, rows = self.capture_streams()
+
+        self.devices.stop.assert_not_called()
+        self.assertEqual(report['outcome'], 'abort')
+        self.assertEqual(report['abort_source'], 'synchronizer')
+        self.assertEqual(report['faults'], [])
+        self.assertEqual(report['completed_samples'], 0)
+        self.assertTrue(rows)
+        self.assertTrue(all('unpaired_' in row['path'] for row in rows))
+
+    def test_stream_end_and_first_idle_in_the_same_poll(self):
+        ended = set()
+
+        def end_at_last_frame(camera, read):
+            if camera.order == self.sync.total:
+                ended.add(camera.slot)
+                return StreamEvent.DRAINED
+            return read()
+
+        def status():
+            if ended:
+                return 'IDLE'
+            if self.sync.state == 'DISARMING':
+                return 'RUNNING'
+            return self.sync.status()
+
+        self.reads = {'cam0': end_at_last_frame, 'cam7': end_at_last_frame}
+        self.devices.status.side_effect = status
+        report, rows = self.capture_streams()
+
+        self.devices.stop.assert_not_called()
+        self.assertEqual(ended, {'cam0', 'cam7'})
+        self.assertEqual(report['outcome'], 'success')
+        self.assertEqual(report['completed_samples'], 2)
+        self.assertEqual(len(rows), 8)
+
+    def test_final_b_read_crossing_drain_deadline_is_unpaired(self):
+        def delayed(camera, read):
+            if not camera.finishing:
+                return None
+
+            packet = read()
+            if isinstance(packet, Frame) and camera.order == 4:
+                self.elapsed += self.controller.drain_timeout + 0.001
+            return packet
+
+        self.reads['cam7'] = delayed
+        report, rows = self.capture_streams()
+
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertIn('Drain deadline', ' '.join(report['faults']))
+        self.assertEqual(report['completed_samples'], 1)
+        self.assertEqual(len(rows), 8)
+        for row in rows:
+            if int(row['acquisition_order']) > 2:
+                self.assertEqual((row['sample'], row['exposure_role']), ('', ''))
+
+    def test_stop_confirmation_includes_command_acknowledgement_time(self):
+        def stop():
+            self.sync.stop()
+            self.elapsed += self.controller.drain_timeout + 0.001
+            self.sync.state = 'ABORTED'
+
+        def after_pair():
+            if self.sync.edges == 2:
+                self.controller.stop(self.run_id)
+
+        def buffered(camera, read):
+            return read() if camera.finishing else None
+
+        self.devices.stop.side_effect = stop
+        self.on_tick = after_pair
+        self.reads = {'cam0': buffered, 'cam7': buffered}
+        report, rows = self.capture_streams()
+
+        self.devices.stop.assert_called_once()
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertIn('observed after the deadline', ' '.join(report['faults']))
+        self.assertEqual(report['completed_samples'], 0)
+        self.assertEqual(len(rows), 4)
+        self.assertTrue(all('unpaired_' in row['path'] for row in rows))
+
+    def test_active_physical_status_after_program_is_execution_evidence(self):
+        def status():
+            if not hasattr(self.sync, 'total'):
+                return 'IDLE'
+            if not self.streams:
+                self.sync.edges = self.sync.total
+                return 'RUNNING'
+            return 'IDLE'
+
+        self.document['capture']['start'] = 'physical'
+        self.devices.status.side_effect = status
+        report, rows = self.capture_streams()
+
+        self.devices.start.assert_not_called()
+        self.assertEqual(report['outcome'], 'success')
+        self.assertIn('Acquiring', report['timestamps'])
+        self.assertEqual(len(rows), 8)
+
+    def test_new_abort_after_program_clears_old_latch(self):
         def open_camera(assignment):
             stream = self.open_camera(assignment)
+            self.sync.physical_wait = None
             self.sync.state = 'ABORTED'
             return stream
 
         self.devices.open_camera.side_effect = open_camera
-        report, rows = self.capture_streams()
+        for start in ('software', 'physical'):
+            with self.subTest(start=start):
+                self.document['capture']['start'] = start
+                self.sync.state = 'ABORTED'
+                self.devices.reset_mock()
+                self.run_id = str(uuid4())
+                report, rows = self.capture_streams()
 
-        self.devices.start.assert_not_called()
-        self.assertEqual(report['first_device_status'], 'ABORTED')
-        self.assertEqual(report['abort_source'], 'synchronizer')
-        self.assertEqual(report['outcome'], 'abort')
-        self.assertEqual(rows, [])
+                self.devices.start.assert_not_called()
+                self.devices.stop.assert_not_called()
+                self.assertEqual(report['first_device_status'], 'ABORTED')
+                self.assertEqual(report['abort_source'], 'synchronizer')
+                self.assertEqual(report['outcome'], 'abort')
+                self.assertEqual(rows, [])
 
     def test_final_frame_read_can_queue_diagnostics(self):
         events = []
@@ -1938,6 +2109,33 @@ class AcquisitionTests(unittest.TestCase):
                 self.assertEqual(len(rows), 2)
                 self.assertTrue(all('unpaired_' in row['path'] for row in rows))
                 self.assertTrue(all(row['exposure_role'] == '' for row in rows))
+
+    def test_unconfirmed_writer_exit_revises_report_when_cleanup_succeeds(self):
+        close = acquisition._DatasetWriter.close
+
+        for exited in (False, True):
+            with self.subTest(exited=exited):
+                def uncertain_exit(writer, terminate, timeout):
+                    if exited:
+                        close(writer, terminate, timeout)
+                    raise OSError('writer exit not confirmed')
+
+                self.run_id = str(uuid4())
+                self.devices.reset_mock()
+                with patch.object(acquisition._DatasetWriter, 'close', uncertain_exit):
+                    self.controller.start(self.run_id, self.plan())
+                    final = self.controller.wait(self.run_id)
+
+                self.assertEqual(final.outcome, 'failure')
+                self.assertTrue(self.controller.host.is_locked)
+                self.assertIn('writer exit not confirmed', ' '.join(final.faults))
+                self.controller.retry_cleanup(self.run_id)
+
+                report, rows = self.results()
+                self.assertEqual(report['faults'], list(final.faults))
+                self.assertEqual(report['outcome'], 'failure')
+                self.assertEqual(len(rows), 8)
+                self.assertFalse(self.processes.active_children())
 
     def test_acknowledged_report_with_stalled_process_teardown(self):
         entered = self.processes.Event()

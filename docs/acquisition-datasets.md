@@ -115,9 +115,11 @@ device stop and `continue` keeps collecting. An explicit conflicting
 sample index or role still stops the sequence under either policy.
 A stop during preparation cancels the remaining setup. The controller
 also drains a camera whose arm acknowledgement was lost. It checks the
-device status after programming and again after arming. A fresh physical
-abort cancels the pending software start. The operator can read progress
-and request a stop while a start acknowledgement is pending.
+device status after programming for both start modes and again before a
+software start. A fresh physical abort cancels the pending start. The
+controller reads the current device status before classifying interrupted
+frames or stream ends received in the same poll. The operator can read
+progress and request a stop while a start acknowledgement is pending.
 
 After observing execution in free-run mode, the controller allows one
 programmed period per sample and warm-up trigger, plus five seconds for
@@ -125,15 +127,16 @@ completion. Hardware-timed samples follow the external trigger source.
 After all frames arrive, the controller allows time for any programmed
 illumination remaining after the last camera edge, then five seconds
 for terminal status. Observing disarming or aborting starts the terminal
-wait immediately. A stop command starts its own five-second confirmation
-window.
+wait immediately. The five-second stop confirmation window starts when
+the controller issues the command and includes acknowledgement time.
 
 After a terminal observation, each stream can deliver in-flight frames
 until it confirms the frame stream has ended and its diagnostic queue is
 empty. A failed finish signal is recorded and the controller continues
 reading recoverable frames as unpaired.
-If draining exceeds five seconds, the run fails and the controller allows
-another five seconds for unpaired frames. If the device stop could not be
+If a camera read crosses the five-second drain deadline, its frames are
+saved as unpaired. The run fails and the controller allows another five
+seconds to recover buffered frames. If the device stop could not be
 confirmed, the controller disarms the cameras, reads their buffered frames
 as unpaired and keeps polling the synchronizer during recovery.
 A late terminal status gives the cameras a fresh five seconds to release
@@ -150,14 +153,14 @@ gets at most five more seconds to confirm its end. Writer backpressure
 does not extend that camera's extra-frame deadline. Other cameras can
 finish draining their planned frames.
 
-Five seconds without a completed write records a failure and requests a
-device stop. The controller terminates a stalled writer before publishing
-the final report or releasing the host. It counts the complete rows in
-`frames.csv`, including a write that reached the index before its
-acknowledgement. One replacement writer can save frames released during
-drain and queued requests that had never reached the first writer. Shutdown
-allows five seconds each for graceful exit, termination and a hard kill,
-as needed. The controller verifies process exit before releasing the host.
+A lost writer connection or five seconds without a completed write
+records a failure and requests a device stop. After confirming writer
+exit, the controller recounts the complete rows in `frames.csv`,
+including any frame indexed before its acknowledgement was lost. It
+retains outstanding camera arrays. A replacement writer retries a frame
+only if both its row and its final TIFF are absent. It also saves frames
+released during drain. Writer shutdown allows five seconds each for
+graceful exit, termination and a hard kill, as needed.
 
 Index reconciliation and final report publication each have a five-second
 I/O deadline. If reconciliation fails, the saved
@@ -182,8 +185,9 @@ cleanup. The controller accepts stops through device and frame draining.
 Once it freezes the outcome for final report publication, repeated intents
 return the current snapshot.
 
-A device close or host release error finalizes the run with a failure.
-The controller keeps the reservation while cleanup is uncertain. After
-resolving the device or lock error, call `retry_cleanup(run_id)` on that
-controller. The call retries the outstanding closes and releases the host.
-The final report retains the original failure.
+A device, dataset, writer or host cleanup error finalizes the run with
+a failure. The controller keeps the reservation while cleanup is
+uncertain. Call `retry_cleanup(run_id)` on that controller after resolving
+the error. If the previous writer's exit was uncertain, cleanup confirms
+its exit before revising `run.yaml` and releasing the host. The final
+report retains the original failure.

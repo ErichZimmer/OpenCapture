@@ -521,6 +521,8 @@ class RunDataset:
 
             _write_index_row(self._run, _INDEX_FIELDS, header=True)
             self._run.verify_path(self.folder)
+            opened = os.fstat(self._run.fileno())
+            self._directory_id = (opened.st_dev, opened.st_ino)
         except BaseException:
             self.close()
             raise
@@ -531,7 +533,32 @@ class RunDataset:
 
         Saved files remain readable. Later save_frame calls raise ValueError.
         """
-        self._run.close()
+        if self._run is not None:
+            self._run.close()
+
+    def __getstate__(self):
+        state = vars(self).copy()
+        if self._run is None or not self._run.close.alive:
+            # A late cleanup fault may require a report-only writer.
+            state['_run'] = None
+        return state
+
+    @contextmanager
+    def _metadata_directory(self, name):
+        if self._run is not None and self._run.close.alive:
+            self._run.verify_path(self.folder)
+            yield self._run
+            return
+
+        if name != 'run.yaml':
+            raise ValueError('The dataset is closed.')
+
+        # After host or dataset teardown, only revise the original run.
+        with closing(_open_destination(self.folder)) as directory:
+            opened = os.fstat(directory.fileno())
+            if (opened.st_dev, opened.st_ino) != self._directory_id:
+                raise ProjectError('The capture directory changed after validation.')
+            yield directory
 
     def write_yaml(self, name, document):
         """
@@ -544,9 +571,9 @@ class RunDataset:
             raise ValueError('Unknown acquisition metadata file.')
 
         contents = _yaml_bytes(document)
-        self._run.verify_path(self.folder)
-        with _staged_output(self._run, Path(name), replace=name == 'run.yaml') as stream:
-            stream.write(contents)
+        with self._metadata_directory(name) as directory:
+            with _staged_output(directory, Path(name), replace=name == 'run.yaml') as stream:
+                stream.write(contents)
 
     def report_matches(self, report):
         """
@@ -556,13 +583,12 @@ class RunDataset:
         so the controller can distinguish a mismatch from an unknown result.
         """
         expected = _yaml_bytes(report)
-        self._run.verify_path(self.folder)
-
-        try:
-            with self._run.open_output('run.yaml', 'rb') as stream:
-                return stream.read(len(expected) + 1) == expected
-        except FileNotFoundError:
-            return False
+        with self._metadata_directory('run.yaml') as directory:
+            try:
+                with directory.open_output('run.yaml', 'rb') as stream:
+                    return stream.read(len(expected) + 1) == expected
+            except FileNotFoundError:
+                return False
 
     def counts_after_writer_stop(self):
         """
@@ -572,6 +598,19 @@ class RunDataset:
         acknowledgement. Trim an interrupted last row and leave published
         images in place. Return saved counts by slot and complete samples.
         """
+        saved, completed, _ = self.reconcile_writes(())
+        return saved, completed
+
+    def reconcile_writes(self, outstanding):
+        """
+        Recount the index and identify safe retries after writer exit.
+
+        Each outstanding identity belongs to a retained camera array.
+        Retry only when both its row and its final TIFF are absent.
+        """
+        unindexed = {
+            (item['camera_slot'], item['acquisition_order']): item for item in outstanding
+        }
         saved = dict.fromkeys(self._formats, 0)
         expected = {(slot, role) for slot in saved for role in self._roles}
         identities = set()
@@ -589,7 +628,8 @@ class RunDataset:
                     index.truncate(start)
                     break
 
-                _, slot, _, sample, role = next(csv.reader([line.decode('utf-8')]))
+                _, slot, order, sample, role = next(csv.reader([line.decode('utf-8')]))
+                unindexed.pop((slot, int(order)), None)
                 saved[slot] += 1
                 if sample != current_sample:
                     current_sample = sample
@@ -599,7 +639,22 @@ class RunDataset:
                     if identities == expected:
                         completed += 1
 
-        return saved, completed
+        unpublished = set()
+        for key, identity in unindexed.items():
+            relative = self._frame_path(**identity)
+            try:
+                with self._run.open_output(relative, 'rb'):
+                    pass
+            except FileNotFoundError:
+                unpublished.add(key)
+
+        return saved, completed, unpublished
+
+    def _frame_path(self, camera_slot, acquisition_order, sample, exposure_role):
+        name = _frame_name(self._roles, acquisition_order, sample, exposure_role)
+        if self._per_camera:
+            return Path('images', camera_slot, name)
+        return Path('images', f'{camera_slot}_{name}')
 
     def save_frame(
         self,
@@ -636,17 +691,7 @@ class RunDataset:
             message = f'{pixel_format} requires {sample_type.__name__} pixels.'
             raise ValueError(message)
 
-        name = _frame_name(
-            self._roles,
-            acquisition_order,
-            sample,
-            exposure_role,
-        )
-        if self._per_camera:
-            relative = Path('images', camera_slot, name)
-        else:
-            relative = Path('images', f'{camera_slot}_{name}')
-
+        relative = self._frame_path(camera_slot, acquisition_order, sample, exposure_role)
         self._run.verify_path(self.folder)
         _publish_tiff(self._run, relative, pixels)
 

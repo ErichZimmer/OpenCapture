@@ -20,8 +20,9 @@ from unittest.mock import patch
 import yaml
 
 from opencapture.__main__ import main
+from opencapture.acquisition import AcquisitionController
 from opencapture.adapter_registry import AdapterRegistry
-from opencapture.dataset import read_frame
+from opencapture.dataset import RunDataset, read_frame
 from opencapture.simulated_acquisition import SimulatedDevices
 from opencapture.user_state import UserState
 from tests.test_acquisition import LostReportAcknowledgement, instrument_writer
@@ -153,6 +154,39 @@ class CommandTests(unittest.TestCase):
         self.assertIn(f"Run {report['run_id']}", output.getvalue())
         self.assertIn('Finalized success', output.getvalue())
         self.assertEqual(report['outcome'], 'success')
+
+    def test_dataset_close_failure_agrees_with_cli_snapshot_and_report(self):
+        self.path.write_text(yaml.safe_dump(experiment_document()), encoding='utf-8')
+        args = ['run', str(self.path), '--simulate', '--projects', str(self.root)]
+        controller = AcquisitionController(
+            {'projects': self.root},
+            SimulatedDevices,
+            self.root / 'host.lock',
+        )
+        close = RunDataset.close
+
+        def lost_close_acknowledgement(dataset):
+            close(dataset)
+            raise OSError('dataset close acknowledgement lost')
+
+        with (
+            patch('opencapture.__main__.AcquisitionController', return_value=controller),
+            patch.object(RunDataset, 'close', lost_close_acknowledgement),
+            redirect_stdout(io.StringIO()) as output,
+            redirect_stderr(io.StringIO()) as errors,
+        ):
+            self.assertEqual(main(args), 1)
+
+        (folder,) = self.destination.iterdir()
+        report = yaml.safe_load((folder / 'run.yaml').read_bytes())
+        snapshot = controller.snapshot(report['run_id'])
+        self.assertIn('Finalized failure', output.getvalue())
+        self.assertIn('dataset close acknowledgement lost', errors.getvalue())
+        self.assertEqual(snapshot.outcome, 'failure')
+        self.assertEqual(report['outcome'], snapshot.outcome)
+        self.assertEqual(report['faults'], list(snapshot.faults))
+        controller.retry_cleanup(snapshot.run_id)
+        self.assertFalse(controller.host.is_locked)
 
     def test_finalized_failure_returns_nonzero_and_reports_the_cause(self):
         self.path.write_text(yaml.safe_dump(experiment_document()), encoding='utf-8')
