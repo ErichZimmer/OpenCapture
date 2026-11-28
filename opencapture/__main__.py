@@ -77,10 +77,10 @@ def main(argv=None):
 def _run_capture(plan, roots):
     controller = AcquisitionController(roots, SimulatedDevices)
     run_id = str(uuid4())
-    snapshot = controller.start(run_id, plan)
     print(f'Run {run_id}', flush=True)
 
     try:
+        snapshot = controller.start(run_id, plan)
         previous = None
         while snapshot.state != 'Finalized':
             progress = (snapshot.state, snapshot.completed_samples)
@@ -91,7 +91,14 @@ def _run_capture(plan, roots):
 
             snapshot = controller.wait_for_change(snapshot)
     except KeyboardInterrupt:
-        controller.stop(run_id)
+        try:
+            controller.stop(run_id)
+        except ProjectError as error:
+            if error.status != 404:
+                raise
+            print('Interrupted before capture started.', file=sys.stderr)
+            return 1
+
         snapshot = controller.wait(run_id)
 
     print(f'Finalized {snapshot.outcome} {snapshot.completed_samples}/{snapshot.samples}')

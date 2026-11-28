@@ -86,23 +86,34 @@ successful TIFF and index writes, including unpaired images.
 
 A completed sample has every required role from every assigned stream.
 In Double Exposure the controller waits for matching A and B frames
-on all cameras before publishing the sample. An index or role mismatch
-stops the sequence. Frames from the unresolved sample and later uncertain
-frames retain their per-camera acquisition order with empty sample and
-role fields. Completed TIFFs remain available after a stop or failure.
+on all cameras before publishing the sample. It keeps polling faster
+cameras for frames and faults while a peer catches up. Each camera can
+buffer up to 32 frames awaiting a match. Exceeding that limit or
+receiving an unexpected index or role stops the sequence. Frames from
+the unresolved sample and later uncertain frames retain their per-camera
+acquisition order with empty sample and role fields. Completed TIFFs
+remain available after a stop or failure.
 
 An operator or observed physical stop records an abort. An overtrigger
 marks the run failed under both policies. The `stop` policy requests a
 device stop and `continue` lets the sequence finish. Both retain
-recoverable frames. The controller allows five seconds for a terminal
-device observation and draining, checking the deadline between adapter
-polls and synchronous writes. If the device fails to finish, the controller
-requests a stop once and allows up to five seconds to confirm it.
+recoverable frames. A stop during preparation also cancels the remaining
+camera setup and drains the streams already armed.
 
-If the drain deadline expires, the run fails. A camera may still have
-queued frames because it was waiting for another camera to complete
-a sample. The controller saves those frames as unpaired until a poll
-finds no more data or a final five-second recovery window expires.
+After observing execution in free-run mode, the controller allows one
+programmed period per sample and warm-up trigger, plus five seconds for
+completion. Hardware-timed samples follow the external trigger source.
+Once all frames arrive or the device reports disarming or aborting,
+the controller allows five seconds for a terminal status. A stop command
+starts its own five-second confirmation window.
+
+After a terminal observation, each stream can deliver in-flight frames
+until it confirms the queue is drained. A failed finish signal is recorded
+and the controller continues reading recoverable frames as unpaired.
+If draining exceeds five seconds, the run fails and the controller allows
+another five seconds for unpaired frames. If the device stop could not be
+confirmed, the controller goes directly to that recovery window. These
+deadlines are checked between adapter polls and synchronous writes.
 
 Each new run checks for a fresh quiescent device before programming.
 Only observed execution, a confirmed idle finish and exact valid frame

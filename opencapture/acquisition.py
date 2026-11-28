@@ -8,6 +8,7 @@ the worker calls adapters or writes frames. Consumers read frozen snapshots.
 
 import threading
 import time
+from collections import deque
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from enum import Enum
@@ -22,6 +23,7 @@ from .validation import ProjectError
 
 
 QUIESCENT = ('IDLE', 'ABORTED')
+MAX_PENDING_FRAMES_PER_CAMERA = 32
 
 
 @dataclass(frozen=True)
@@ -116,7 +118,7 @@ class _Camera:
     saved: int = 0
     overtriggers: int = 0
     drained: bool = True
-    pending: list[tuple[int, Frame]] = field(default_factory=list)
+    pending: deque[tuple[int, Frame]] = field(default_factory=deque)
 
     def counts(self):
         return CameraCounts(
@@ -241,100 +243,101 @@ class _Run:
         camera.saved += 1
         return True
 
-    def flush_sample(self, verified):
-        complete = verified
+    def save_sample(self):
+        complete = True
         for camera in self.cameras:
-            for order, frame in camera.pending:
-                if not self.save(camera, order, frame, verified):
+            for _ in self.roles:
+                order, frame = camera.pending.popleft()
+                if not self.save(camera, order, frame, True):
                     complete = False
-            camera.pending.clear()
 
         if complete:
             self.completed += 1
-        elif verified:
+        else:
             self.aligned = False
 
-    def lose_alignment(self):
-        self.aligned = False
-        self.flush_sample(False)
+    def save_unpaired(self):
+        for camera in self.cameras:
+            while camera.pending:
+                order, frame = camera.pending.popleft()
+                self.save(camera, order, frame, False)
+
+    def match_pending(self):
+        required = len(self.roles)
+        if all(len(camera.pending) >= required for camera in self.cameras):
+            self.save_sample()
+
+        # A drained stream can still supply complete samples from its queue.
+        if any(camera.drained and len(camera.pending) < required for camera in self.cameras):
+            self.aligned = False
 
     def receive(self, camera, frame):
         camera.received += 1
+        camera.pending.append((camera.received, frame))
         if camera.received > camera.expected:
             self.fault(f'{camera.slot} supplied extra frames.')
-            self.lose_alignment()
+            self.aligned = False
 
         if not self.aligned:
-            self.save(camera, camera.received, frame, False)
             return
 
-        sample = self.completed + 1
-        role = self.roles[len(camera.pending)]
-        camera.pending.append((camera.received, frame))
+        sample_index, role_index = divmod(camera.received - 1, len(self.roles))
+        sample = sample_index + 1
+        role = self.roles[role_index]
         if type(frame.sample) is not int or (frame.sample, frame.role) != (sample, role):
             message = (
                 f'{camera.slot} frame {camera.received} supplied sample {frame.sample} '
                 f'role {frame.role}, expected sample {sample} role {role}.'
             )
             self.fault(message)
-            self.lose_alignment()
-        elif all(len(item.pending) == len(self.roles) for item in self.cameras):
-            self.flush_sample(True)
+            self.aligned = False
+            return
+
+        self.match_pending()
+        if len(camera.pending) > MAX_PENDING_FRAMES_PER_CAMERA:
+            self.fault(f'{camera.slot} sample alignment buffer overflow.')
+            self.aligned = False
 
     def poll_cameras(self):
         received = False
-        had_event = False
         for camera in self.cameras:
             if camera.drained or camera.stream is None:
-                continue
-            if self.aligned and len(camera.pending) == len(self.roles):
                 continue
 
             try:
                 packet = camera.stream.read()
-                if isinstance(packet, StreamEvent):
-                    had_event = True
-
                 if packet is StreamEvent.DRAINED:
                     camera.drained = True
                     if not self.terminal:
                         self.fault(f'{camera.slot} ended before the synchronizer stopped.')
-                    if camera.received < camera.expected:
-                        self.lose_alignment()
+                    if self.aligned:
+                        self.match_pending()
                 elif packet is StreamEvent.OVERTRIGGER:
                     camera.overtriggers += 1
                     stop = self.capture['on_overtrigger'] == 'stop'
                     self.fault(f'{camera.slot} reported an overtrigger.', stop=stop)
-                    self.lose_alignment()
+                    self.aligned = False
                 elif packet is StreamEvent.OVERFLOW:
                     self.fault(f'{camera.slot} reported buffer overflow.')
-                    self.lose_alignment()
+                    self.aligned = False
                 elif packet is not None:
                     self.receive(camera, packet)
                     received = True
             except Exception as error:
                 self.fault(f'{camera.slot} stream failed: {error}')
                 camera.drained = True
-                self.lose_alignment()
+                self.aligned = False
 
-        return received, had_event
+        return received
 
-    def preserve_available_frames(self):
-        # Resume streams whose next read was waiting on another camera.
-        if not any(len(camera.pending) == len(self.roles) for camera in self.cameras):
-            return
+    def finish_poll(self, received):
+        if not self.aligned:
+            self.save_unpaired()
 
-        deadline = self.controller.clock() + self.controller.drain_timeout
-        self.lose_alignment()
+        self.controller._publish(self.snapshot())
+        self.controller.pause(0 if received else 0.005)
 
-        while self.controller.clock() < deadline:
-            received, had_event = self.poll_cameras()
-            if not (received or had_event):
-                break
-            self.controller._publish(self.snapshot())
-
-    def confirm_terminal(self):
-        self.terminal = True
+    def finish_streams(self):
         for camera in self.cameras:
             if camera.stream is None or camera.drained:
                 continue
@@ -343,8 +346,7 @@ class _Run:
                 camera.stream.finish()
             except Exception as error:
                 self.fault(f'{camera.slot} drain failed: {error}')
-                camera.drained = True
-                self.lose_alignment()
+                self.aligned = False
 
     def observe_execution(self, received):
         previous = self.status
@@ -371,7 +373,7 @@ class _Run:
 
         execution_ended = self.started or self.stop_sent or self.abort_source == 'synchronizer'
         if status == 'ABORTED' or (status == 'IDLE' and execution_ended):
-            self.confirm_terminal()
+            self.terminal = True
         elif status not in (None, 'IDLE') and not (active or aborting):
             self.fault(f'Unexpected synchronizer status: {status}')
 
@@ -382,51 +384,121 @@ class _Run:
         except Exception as error:
             self.fault(f'Cannot confirm stop command: {error}')
 
+    def drain_streams(self):
+        if self.state != 'Draining':
+            self.transition('Draining')
+
+        clock = self.controller.clock
+        deadline = clock() + self.controller.drain_timeout
+        recovering = not self.terminal
+        if recovering:
+            self.aligned = False
+        else:
+            self.finish_streams()
+
+        while not all(camera.drained for camera in self.cameras):
+            received = self.poll_cameras()
+            self.started |= received
+
+            if clock() >= deadline:
+                self.fault('Drain deadline expired before all cameras confirmed completion.')
+                if recovering:
+                    break
+
+                self.aligned = False
+                recovering = True
+                deadline = clock() + self.controller.drain_timeout
+
+            self.finish_poll(received)
+
     def monitor(self):
         clock = self.controller.clock
         start_deadline = clock() + self.controller.start_timeout
-        drain_deadline = None
+        completion_deadline = None
+        terminal_deadline = None
 
-        while True:
+        while not self.terminal:
             waiting_for_start = self.state == 'Armed' and not self.started
             if self.stop_requested.is_set():
                 self.abort_source = self.abort_source or 'operator'
 
-            received, _ = self.poll_cameras()
-            if not self.terminal:
-                self.observe_execution(received)
-            elif received:
-                self.started = True
+            received = self.poll_cameras()
+            self.observe_execution(received)
 
             now = clock()
             if waiting_for_start and now >= start_deadline and not self.abort_source:
                 self.fault('Start deadline expired without timely execution evidence.')
 
+            if self.started and self.capture['timing'] == 'free_run':
+                if completion_deadline is None:
+                    periods = self.capture['samples'] + (self.capture['warm_up_triggers'] or 0)
+                    duration = periods / self.capture['repetition_frequency_hz']
+                    completion_deadline = now + duration + self.controller.drain_timeout
+                elif now > completion_deadline and terminal_deadline is None:
+                    self.fault('Free-run completion deadline expired.')
+
+            if self.terminal:
+                if terminal_deadline is not None and now > terminal_deadline:
+                    self.fault('Synchronizer terminal state observed after the deadline.')
+                break
+
             stopping = self.stop_needed or self.stop_requested.is_set()
-            if stopping and not (self.stop_sent or self.terminal):
-                self.request_stop()
+            if terminal_deadline is not None and now >= terminal_deadline:
+                if self.stop_sent:
+                    self.fault('Drain deadline expired without a confirmed synchronizer stop.')
+                    break
+                if not stopping:
+                    self.fault('Synchronizer did not reach a confirmed terminal state.')
+                    stopping = True
 
             all_received = all(camera.received >= camera.expected for camera in self.cameras)
-            finishing = self.terminal or self.status == 'DISARMING' or all_received
-            if finishing or stopping or self.abort_source:
-                if drain_deadline is None:
-                    drain_deadline = now + self.controller.drain_timeout
-                    self.transition('Draining')
+            finishing = self.status == 'DISARMING' or all_received or self.abort_source
+            if stopping and not self.stop_sent:
+                self.request_stop()
+                terminal_deadline = clock() + self.controller.drain_timeout
+            elif finishing and terminal_deadline is None:
+                terminal_deadline = now + self.controller.drain_timeout
 
-            if drain_deadline is not None and now >= drain_deadline:
-                if not self.terminal and not self.stop_sent:
-                    self.fault('Synchronizer did not reach a confirmed terminal state.')
-                    drain_deadline = now + self.controller.drain_timeout
-                    continue
+            if terminal_deadline is not None and self.state != 'Draining':
+                self.transition('Draining')
 
-                self.fault('Drain deadline expired before all devices confirmed completion.')
-                self.preserve_available_frames()
-                break
-            if self.terminal and all(camera.drained for camera in self.cameras):
-                break
+            # Issue any required stop before writing the uncertain backlog.
+            self.finish_poll(received)
 
-            self.controller._publish(self.snapshot())
-            self.controller.pause(0 if received else 0.005)
+        self.drain_streams()
+
+    def prepare_devices(self):
+        if self.stop_requested.is_set():
+            return
+
+        self.devices.program(self.plan.as_dict())
+        for camera, assignment in zip(self.cameras, self.document['cameras'], strict=True):
+            if self.stop_requested.is_set():
+                return
+
+            stream = self.devices.open_camera(assignment)
+            camera.stream = stream
+            identity = (camera.slot, camera.serial)
+            if (stream.slot, stream.serial) != identity:
+                raise RuntimeError(f'Camera identity does not match {identity}.')
+
+            if self.stop_requested.is_set():
+                return
+            stream.arm()
+            camera.drained = False
+
+        with self.controller.condition:
+            if self.stop_requested.is_set():
+                return
+            self.transition('Armed')
+
+        if self.capture['start'] == 'software':
+            if self.observe() not in QUIESCENT:
+                raise RuntimeError(f'Unexpected status before start: {self.status}')
+
+            with self.controller.condition:
+                if not self.stop_requested.is_set():
+                    self.devices.start()
 
     def acquire(self, image_layout):
         self.dataset = RunDataset(self.plan, self.controller.roots, image_layout)
@@ -441,26 +513,10 @@ class _Run:
             raise RuntimeError(f'Synchronizer is not quiescent: {self.status}')
 
         try:
-            self.devices.program(self.plan.as_dict())
-            for camera, assignment in zip(self.cameras, self.document['cameras'], strict=True):
-                stream = self.devices.open_camera(assignment)
-                camera.stream = stream
-                identity = (camera.slot, camera.serial)
-                if (stream.slot, stream.serial) != identity:
-                    raise RuntimeError(f'Camera identity does not match {identity}.')
-                stream.arm()
-                camera.drained = False
-
-            self.transition('Armed')
-            if self.capture['start'] == 'software':
-                if self.observe() not in QUIESCENT:
-                    raise RuntimeError(f'Unexpected status before start: {self.status}')
-                with self.controller.condition:
-                    if not self.stop_requested.is_set():
-                        self.devices.start()
+            self.prepare_devices()
         except Exception as error:
             self.fault(f'Could not prepare or start devices: {error}')
-            self.lose_alignment()
+            self.aligned = False
 
         try:
             self.monitor()
@@ -469,7 +525,7 @@ class _Run:
                 self.request_stop()
 
     def close_devices(self):
-        self.flush_sample(False)
+        self.save_unpaired()
 
         devices = [camera.stream for camera in self.cameras]
         devices.append(self.devices)
@@ -566,29 +622,39 @@ class AcquisitionController:
             if not run.capture['save_tiffs']:
                 raise ProjectError('Enable Save TIFFs to run a recorded capture.')
 
-            try:
-                self.host.acquire()
-            except Timeout as error:
-                raise ProjectError('The capture host is busy.', 409) from error
+            initial = run.snapshot()
+            worker = threading.Thread(
+                target=self._work,
+                args=(run, image_layout),
+                name='capture-acquisition',
+            )
 
             try:
+                self.host.acquire()
                 self._active = run
-                initial = run.snapshot()
                 self._publish(initial)
-                threading.Thread(
-                    target=self._work,
-                    args=(run, image_layout),
-                    name='capture-acquisition',
-                ).start()
+                worker.start()
+            except Timeout as error:
+                raise ProjectError('The capture host is busy.', 409) from error
             except BaseException:
-                self._active = None
-                self._snapshots.pop(run_id, None)
-                self.host.release()
+                if worker.ident is None:
+                    self._active = None
+                    self._snapshots.pop(run_id, None)
+                    self.host.release()
+                else:
+                    run.stop_requested.set()
+                    self._publish(initial)
                 raise
 
             return initial
 
     def _work(self, run, image_layout):
+        # An interrupt may revoke this reservation before the native
+        # thread publishes its ident. Only the admitted worker owns cleanup.
+        with self.condition:
+            if self._active is not run:
+                return
+
         try:
             run.acquire(image_layout)
         except Exception as error:

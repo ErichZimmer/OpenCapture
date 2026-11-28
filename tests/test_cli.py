@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -111,6 +112,27 @@ class CommandTests(unittest.TestCase):
         self.assertIn('Finalized failure', output.getvalue())
         self.assertIn('PROGRAM FAILURE', errors.getvalue())
         devices.return_value.start.assert_not_called()
+
+    def test_interrupt_during_launch_reports_finalized_abort(self):
+        self.path.write_text(yaml.safe_dump(experiment_document()), encoding='utf-8')
+        args = ['run', str(self.path), '--simulate', '--projects', str(self.root)]
+        launch = threading.Thread.start
+
+        def interrupt(worker):
+            launch(worker)
+            raise KeyboardInterrupt
+
+        with (
+            patch.object(threading.Thread, 'start', interrupt),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(main(args), 1)
+
+        (folder,) = self.destination.iterdir()
+        report = yaml.safe_load((folder / 'run.yaml').read_bytes())
+        self.assertEqual(report['abort_source'], 'operator')
+        self.assertIn('Finalized abort', output.getvalue())
+        self.assertIn(f'Output directory: {folder}', output.getvalue())
 
     def test_validate_modes_with_no_acquisition_or_dataset_writes(self):
         document = experiment_document()
