@@ -21,7 +21,11 @@ class SimulatedCamera:
         self.bits = int(camera['pixel_format'].removeprefix('Mono'))
         self.order = 0
         self.armed = False
-        self.finishing = False
+        self.end_order = None
+
+    @property
+    def finishing(self):
+        return self.end_order is not None
 
     def arm(self):
         self.armed = True
@@ -32,10 +36,16 @@ class SimulatedCamera:
     def read(self):
         if not self.armed:
             raise RuntimeError(f'{self.slot} is not armed.')
-        if self.order == self.sync.edges:
-            return StreamEvent.DRAINED if self.finishing else None
+        if self.finishing and self.order >= self.end_order:
+            return StreamEvent.DRAINED
+        if self.order >= self.sync.edges:
+            return None
 
         roles = self.sync.roles
+        awaiting_pulse = roles == ('autocorrelation',) and self.order >= self.sync.illuminated
+        if awaiting_pulse and not self.finishing:
+            return None
+
         sample_index, role_index = divmod(self.order, len(roles))
         self.order += 1
 
@@ -45,10 +55,14 @@ class SimulatedCamera:
             [[int(self.slot[3:]), sample & peak], [self.order & peak, peak]],
             dtype=np.uint8 if self.bits == 8 else np.uint16,
         )
+
+        if awaiting_pulse:
+            return Frame(None, None, pixels)
         return Frame(sample, roles[role_index], pixels)
 
     def finish(self):
-        self.finishing = True
+        if not self.finishing:
+            self.end_order = self.sync.edges
 
     def close(self):
         self.armed = False
@@ -86,6 +100,7 @@ class SimulatedDevices:
         self.first_edge_at = None
 
         self.edges = 0
+        self.illuminated = 0
         self.state = 'IDLE'
         self.physical_wait = None
         if plan['capture']['start'] == 'physical':
@@ -102,6 +117,9 @@ class SimulatedDevices:
             due += max(0, periods + 1 - self.warm_up)
 
         self.edges = min(self.total, due)
+        if self.roles == ('autocorrelation',):
+            periods = math.floor((elapsed - self.sample_duration) * self.frequency)
+            self.illuminated = min(self.edges, max(0, periods + 1 - self.warm_up))
 
     def _external_input(self, now):
         if self.skips_left:
@@ -123,6 +141,7 @@ class SimulatedDevices:
         due = sum(now >= self.first_edge_at + offset for offset in self.offsets)
         self.edges = self.sample_base + due
         if now >= self.first_edge_at + self.sample_duration:
+            self.illuminated = self.edges
             self.first_edge_at = None
 
     def status(self):

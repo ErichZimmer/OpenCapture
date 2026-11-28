@@ -226,7 +226,9 @@ Free-run simulations use the programmed repetition frequency and A/B spacing
 on the same monotonic clock as the controller. Frames due between status
 polls remain available for each stream to read. In both timing modes the
 synchronizer stays active through the end of the final programmed light
-pulse, including the second pulse within an autocorrelation image.
+pulse, including the second pulse within an autocorrelation image. A stop
+between pulses preserves the interrupted image as unpaired in
+`frames.csv` and excludes it from the completed sample count.
 
 For hardware timing, the fixture offers one external input on each
 running poll while it is waiting for a trigger. It skips the configured

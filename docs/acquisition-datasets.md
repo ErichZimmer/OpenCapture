@@ -114,8 +114,10 @@ marks the run failed under both policies. The `stop` policy requests a
 device stop and `continue` keeps collecting. An explicit conflicting
 sample index or role still stops the sequence under either policy.
 A stop during preparation cancels the remaining setup. The controller
-also drains a camera whose arm acknowledgement was lost. A new physical
-abort observed during preparation cancels the pending software start.
+also drains a camera whose arm acknowledgement was lost. It checks the
+device status after programming and again after arming. A fresh physical
+abort cancels the pending software start. The operator can read progress
+and request a stop while a start acknowledgement is pending.
 
 After observing execution in free-run mode, the controller allows one
 programmed period per sample and warm-up trigger, plus five seconds for
@@ -127,11 +129,13 @@ wait immediately. A stop command starts its own five-second confirmation
 window.
 
 After a terminal observation, each stream can deliver in-flight frames
-until it confirms the queue is drained. A failed finish signal is recorded
-and the controller continues reading recoverable frames as unpaired.
+until it confirms the frame stream has ended and its diagnostic queue is
+empty. A failed finish signal is recorded and the controller continues
+reading recoverable frames as unpaired.
 If draining exceeds five seconds, the run fails and the controller allows
 another five seconds for unpaired frames. If the device stop could not be
-confirmed, the controller keeps polling the synchronizer during recovery.
+confirmed, the controller disarms the cameras, reads their buffered frames
+as unpaired and keeps polling the synchronizer during recovery.
 A late terminal status gives the cameras a fresh five seconds to release
 buffered frames. Those frames are saved as unpaired and the original
 stop deadline fault stays in the report.
@@ -150,8 +154,13 @@ Five seconds without a completed write records a failure and requests a
 device stop. The controller terminates a stalled writer before publishing
 the final report or releasing the host. It counts the complete rows in
 `frames.csv`, including a write that reached the index before its
-acknowledgement. Index reconciliation and final report publication each
-have a five-second I/O deadline. If reconciliation fails, the saved
+acknowledgement. One replacement writer can save frames released during
+drain and queued requests that had never reached the first writer. Shutdown
+allows five seconds each for graceful exit, termination and a hard kill,
+as needed. The controller verifies process exit before releasing the host.
+
+Index reconciliation and final report publication each have a five-second
+I/O deadline. If reconciliation fails, the saved
 counts reflect acknowledged writes and the report records the fault.
 If final report publication loses its acknowledgement, the controller
 reads back the intended report under the same I/O deadline. An exact
@@ -172,3 +181,9 @@ request an operator stop and `wait(run_id)` to read the final outcome after
 cleanup. The controller accepts stops through device and frame draining.
 Once it freezes the outcome for final report publication, repeated intents
 return the current snapshot.
+
+A device close or host release error finalizes the run with a failure.
+The controller keeps the reservation while cleanup is uncertain. After
+resolving the device or lock error, call `retry_cleanup(run_id)` on that
+controller. The call retries the outstanding closes and releases the host.
+The final report retains the original failure.
