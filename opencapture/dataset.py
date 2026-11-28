@@ -2,8 +2,8 @@
 Write portable experiment run datasets from resolved CapturePlan objects.
 
 DatasetWriter accepts camera images during acquisition. The controller
-supplies lifecycle evidence at finish. recover_run reconciles a stopped
-writer's published TIFFs with its frame index after process interruption.
+supplies lifecycle evidence at finish. read_run_report reads a committed
+status. recover_run reconciles a stopped writer's published images and index.
 """
 
 import csv
@@ -11,11 +11,13 @@ import hashlib
 import io
 import json
 import os
+import re
 import socket
 import stat
 import sys
 import threading
 import time
+from concurrent.futures import Future
 from copy import deepcopy
 from datetime import UTC
 from datetime import datetime
@@ -102,6 +104,8 @@ def _write_yaml(path, document, directory_identity, *, replace=True, previous=No
     checkpoint = document.get('outcome') == 'in_progress' and bool(document.get('disputed_claims'))
     if path.name == 'experiment.yaml':
         prefix = f'.write-experiment-{digest}-'
+    elif document.get('experiment') is None and document.get('outcome') == 'interrupted':
+        prefix = '.write-allocation-'
     elif checkpoint:
         prefix = f'.write-disputes-{digest}-'
 
@@ -123,18 +127,20 @@ def _check_snapshot(folder, report, *, allow_damaged=False):
     """
     Verify the frozen bytes and check the report's run identity.
 
-    Return False for a renamed legacy snapshot that requires TIFF receipt
-    evidence. An unsuccessful run can have a damaged or missing snapshot.
-    With allow_damaged, its marker or original directory can establish
-    identity. A conflicting marker always raises OSError.
+    Return False when TIFF receipts must establish run identity. During
+    recovery, allow_damaged records an absent or damaged snapshot in
+    the report's causes. A conflicting marker always raises OSError.
     """
     path = contained_path(folder, 'experiment.yaml')
     try:
         snapshot = path.open('rb')
     except FileNotFoundError:
-        if allow_damaged and folder.name == report['run_id']:
-            return True
-        raise
+        if not allow_damaged:
+            raise
+        message = 'The frozen experiment snapshot is missing.'
+        if report.get('experiment') is not None and message not in report['causes']:
+            report['causes'].append(message)
+        return folder.name == report['run_id']
 
     with snapshot:
         identity = os.fstat(snapshot.fileno())
@@ -142,8 +148,7 @@ def _check_snapshot(folder, report, *, allow_damaged=False):
         snapshot.seek(0)
         digest = hashlib.file_digest(snapshot, 'sha256').hexdigest()
 
-    if not os.path.samestat(identity, path.lstat()):
-        raise OSError('The frozen experiment snapshot changed during verification.')
+    _check_file_version(path, identity)
 
     bound = folder.name == report['run_id']
     if marker.startswith(_RUN_COMMENT.encode('ascii')):
@@ -152,8 +157,12 @@ def _check_snapshot(folder, report, *, allow_damaged=False):
         bound = True
 
     expected = report.get('experiment_sha256')
-    if expected is not None and digest != expected and not (allow_damaged and bound):
-        raise OSError('The frozen experiment snapshot changed.')
+    if expected is not None and digest != expected:
+        message = 'The frozen experiment snapshot changed.'
+        if not allow_damaged:
+            raise OSError(message)
+        if message not in report['causes']:
+            report['causes'].append(message)
 
     return bound
 
@@ -168,20 +177,54 @@ def _run_lock(folder):
     )
 
 
-def _check_frame_version(path, original):
+def _check_file_version(path, original):
     current = path.lstat()
     if (
         not os.path.samestat(original, current)
         or original.st_size != current.st_size
         or original.st_mtime_ns != current.st_mtime_ns
     ):
-        raise OSError(f'The TIFF changed during verification: {path.name}.')
+        raise OSError(f'{path.name} changed during verification.')
 
 
 def _check_frame_paths(folder, versions):
     for relative, version in versions.items():
         path = contained_path(folder, relative)
-        _check_frame_version(path, version)
+        _check_file_version(path, version)
+
+
+def read_run_report(folder):
+    """
+    Read the committed run.yaml without modifying the dataset.
+
+    Pass a host-selected run directory. During guarded replacement,
+    BlockingIOError means a reader must retry before acting on the
+    outcome. A successful outcome requires a readable snapshot and
+    indexed images. Use recover_run after an interrupted publication.
+    """
+    folder = Path(folder).resolve(strict=True)
+    path = contained_path(folder, 'run.yaml')
+    with path.open('rb') as source:
+        version = os.fstat(source.fileno())
+        contents = source.read()
+
+    # The POSIX exchange journal exists before a proposal becomes
+    # visible and remains until verification or rollback is complete.
+    try:
+        (folder / '.previous-run.yaml').lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        raise BlockingIOError('Run report publication is pending.')
+
+    report = yaml.safe_load(contents)
+    if report['outcome'] == 'success':
+        _check_success_index(folder, report)
+    elif not _check_snapshot(folder, report, allow_damaged=True):
+        raise DatasetWriteError('Use recover_run to identify this archived report.')
+
+    _check_file_version(path, version)
+    return report
 
 
 def _image_path(layout, camera, name):
@@ -303,8 +346,9 @@ def _check_observations(row):
 
 
 def _initial_report(plan, run_id, layout, created_at):
+    camera_plans = plan['cameras'] if plan is not None else ()
     cameras = {}
-    for camera in plan['cameras']:
+    for camera in camera_plans:
         alias = camera['alias']
         if alias not in CAMERA_SLOTS or alias in cameras:
             raise ValueError('Expected unique camera slots from the plan.')
@@ -320,18 +364,22 @@ def _initial_report(plan, run_id, layout, created_at):
             'events': {},
         }
 
+    timing = {}
+    if plan is not None:
+        timing = {
+            key: value for key, value in plan['sequence'].items() if key.startswith('programmed_')
+        }
+
     return {
         'schema_version': 4,
         'run_id': run_id,
         'image_layout': layout,
-        'experiment': 'experiment.yaml',
+        'experiment': 'experiment.yaml' if plan is not None else None,
         'frames': 'frames.csv',
-        'mode': plan['capture']['mode'],
-        'samples': plan['capture']['samples'],
-        'opensync_device': plan['opensync']['device'],
-        'programmed_timing': {
-            key: value for key, value in plan['sequence'].items() if key.startswith('programmed_')
-        },
+        'mode': plan['capture']['mode'] if plan is not None else None,
+        'samples': plan['capture']['samples'] if plan is not None else None,
+        'opensync_device': plan['opensync']['device'] if plan is not None else None,
+        'programmed_timing': timing,
         'host': {'name': socket.gethostname(), 'platform': sys.platform} if created_at else None,
         'cameras': cameras,
         'path_collisions': {},
@@ -399,6 +447,10 @@ class DatasetWriter:
         self._ownership = _run_lock(self.folder)
         self._ownership.acquire()
         try:
+            # Recovery can acquire the lock between mkdir and our acquire.
+            if any(entry.name != '.writer.lock' for entry in self.folder.iterdir()):
+                raise FileExistsError('The allocated run directory is already in use.')
+
             self._report = _initial_report(
                 snapshot,
                 self.folder.name,
@@ -414,12 +466,23 @@ class DatasetWriter:
             self._report['experiment_sha256'] = snapshot_digest
 
             index_path = self.folder / 'frames.csv'
+            header = _csv_line(FRAME_FIELDS)
             with atomic_output(
                 index_path,
                 replace=False,
                 directory_identity=self._directory_identity,
             ) as index:
-                index.write(_csv_line(FRAME_FIELDS))
+                index.write(header)
+                self._index_identity = os.fstat(index.fileno())
+
+            # Exercise the volume's guarded replacement before capture can arm.
+            # If unsupported, the empty index and snapshot remain recoverable.
+            with atomic_output(
+                index_path,
+                directory_identity=self._directory_identity,
+                previous=(self._index_digest.hexdigest(), self._index_identity),
+            ) as index:
+                index.write(header)
                 self._index_identity = os.fstat(index.fileno())
 
             images = self.folder / 'images'
@@ -508,15 +571,30 @@ class DatasetWriter:
                         host_timestamp_ns=host_timestamp_ns,
                     )
                     _check_observations(row)
-                    _check_pixels(image, counts['pixel_format'])
 
                     if self._queue.qsize() >= self._capacity:
                         raise BufferError('The dataset writer queue is full.')
-                    self._queue.put_nowait((row, image.copy(), duplicate))
+                    pixels = Future()
+                    self._queue.put_nowait((row, pixels, duplicate))
                 except Exception as error:
                     kind = 'overflow' if isinstance(error, BufferError) else 'frame'
                     self._errors.setdefault(kind, error)
                     raise DatasetWriteError(str(error)) from error
+
+            # Reserve receipt order and capacity before touching adapter RAM.
+            # A mapped array can block on storage during validation or copying.
+            try:
+                _check_pixels(image, row['pixel_format'])
+                owned = image.copy()
+            except BaseException as error:
+                with self._lock:
+                    self._errors.setdefault('frame', error)
+                pixels.set_result(None)
+                if isinstance(error, Exception):
+                    raise DatasetWriteError(str(error)) from error
+                raise
+
+            pixels.set_result(owned)
         finally:
             # Persist a repeated claim even if its metadata or pixels were rejected.
             if duplicate:
@@ -524,7 +602,11 @@ class DatasetWriter:
 
     def _drain(self):
         while (frame := self._queue.get()) is not None:
-            row, image, duplicate = frame
+            row, pixels, duplicate = frame
+            image = pixels.result()
+            if image is None:
+                continue
+
             try:
                 self._save(row, image, duplicate=duplicate)
             except Exception as error:
@@ -714,12 +796,14 @@ class DatasetWriter:
                 self._published[relative] = original
 
             with (self.folder / 'frames.csv').open('rb') as index:
+                index_version = os.fstat(index.fileno())
                 digest = hashlib.file_digest(index, 'sha256').digest()
             if digest != self._index_digest.digest() or digest != receipts.digest():
                 raise OSError('The frame index differs from the published TIFF receipts.')
 
             # Earlier frames can move while later images are being decoded.
             _check_frame_paths(self.folder, self._published)
+            return index_version
         except _FRAME_READ_ERRORS as error:
             self._errors.setdefault('index', error)
             self._index_failed = True
@@ -798,7 +882,19 @@ class DatasetWriter:
             self._check_image_directories()
 
             report = self._report
-            self._verify_outputs(report)
+            index_version = self._verify_outputs(report)
+            try:
+                _check_snapshot(self.folder, report)
+            except (OSError, ValueError) as error:
+                self._errors.setdefault('snapshot', error)
+
+            if index_version is not None:
+                try:
+                    _check_file_version(self.folder / 'frames.csv', index_version)
+                except OSError as error:
+                    self._errors.setdefault('index', error)
+                    self._index_failed = True
+
             if self._index_failed:
                 self._index_identity = _rebuild_index(
                     self.folder,
@@ -806,11 +902,6 @@ class DatasetWriter:
                     self._directory_identity,
                     index_identity=self._index_identity,
                 )
-
-            try:
-                _check_snapshot(self.folder, report)
-            except (OSError, ValueError) as error:
-                self._errors.setdefault('snapshot', error)
 
             causes = report['causes']
             causes.extend(str(error) for error in self._errors.values())
@@ -838,6 +929,10 @@ class DatasetWriter:
             )
             self._check_image_directories()
             self._check_index()
+            if report['outcome'] == 'success':
+                _check_frame_paths(self.folder, self._published)
+                _check_file_version(self.folder / 'frames.csv', index_version)
+
             _write_yaml(
                 self.folder / 'run.yaml',
                 report,
@@ -924,7 +1019,7 @@ def _read_frame(path, folder, report, *, staged):
         pixels = iio.imread(source, plugin='pillow')
         _check_pixels(pixels, row['pixel_format'])
 
-    _check_frame_version(path, identity)
+    _check_file_version(path, identity)
     return row, occupied
 
 
@@ -1075,7 +1170,7 @@ def _rebuild_index(folder, report, directory_identity, *, index_identity=None):
     index_path = contained_path(folder, 'frames.csv')
     bound_to_run = True
     if index_identity is None:
-        bound_to_run = _check_snapshot(folder, report)
+        bound_to_run = _check_snapshot(folder, report, allow_damaged=True)
         recover_output(index_path, directory_identity)
 
     # An append can leave a partial row. Bind the repair to the bytes
@@ -1131,7 +1226,7 @@ def _rebuild_index(folder, report, directory_identity, *, index_identity=None):
         directory_identity=directory_identity,
         replace=previous is not None,
         previous=previous,
-        retain_previous=index_identity is None,
+        retain_previous=True,
     ) as index:
         index.writelines(lines)
         identity = os.fstat(index.fileno())
@@ -1140,18 +1235,31 @@ def _rebuild_index(folder, report, directory_identity, *, index_identity=None):
 
 
 def _staged_snapshot(folder):
-    candidates = [
-        entry
-        for entry in folder.iterdir()
-        if entry.name.startswith('.write-') and not entry.name.startswith('.write-restore-')
-    ]
+    names = {
+        entry.name for entry in folder.iterdir() if not entry.name.startswith('.write-allocation-')
+    }
+    candidates = {
+        name
+        for name in names
+        if name.startswith('.write-') and not name.startswith('.write-restore-')
+    }
+    allocated = re.fullmatch(r'run-(?:[0-9a-z_]{8}|[0-9a-f]{32})', folder.name)
+    before_snapshot = allocated and names - candidates <= {'.writer.lock', 'frames.csv'}
+    if before_snapshot and not candidates:
+        return None, None
+
     if len(candidates) != 1:
         raise ValueError('Cannot identify a single staged experiment snapshot.')
 
-    path = contained_path(folder, candidates[0].name)
+    (name,) = candidates
+    path = contained_path(folder, name)
     contents = path.read_bytes()
-    identified = path.name.startswith('.write-experiment-')
+    identified = name.startswith('.write-experiment-')
     if identified:
+        staging_name = re.fullmatch(r'\.write-experiment-[0-9a-f]{64}-[a-z0-9_]+', name)
+        if before_snapshot and not contents and staging_name:
+            return None, None
+
         digest = hashlib.sha256(contents).hexdigest()
         if not path.name.startswith(f'.write-experiment-{digest}-'):
             raise ValueError('The staged experiment snapshot is incomplete.')
@@ -1182,12 +1290,13 @@ def _unfinished_allocation(folder, directory_identity):
     else:
         plan = yaml.safe_load(contents)
 
-    layout = plan['destination'].get('image_layout')
+    layout = plan['destination'].get('image_layout') if plan is not None else None
     if layout not in (None, 'Per camera', 'Single folder'):
         raise ValueError('Unrecognized image layout for an unfinished allocation.')
 
     header = _csv_line(FRAME_FIELDS)
     index_path = contained_path(folder, 'frames.csv')
+    recover_output(index_path, directory_identity)
     try:
         with index_path.open('rb') as index:
             if index.read(len(header) + 1) != header:
@@ -1199,12 +1308,11 @@ def _unfinished_allocation(folder, directory_identity):
 
     images = contained_path(folder, 'images')
     entries = {entry.name for entry in images.iterdir()} if images.exists() else set()
-    aliases = {camera['alias'] for camera in plan['cameras']}
     if layout is None and entries:
         # Only per-camera allocation creates entries before the first report.
         layout = 'Per camera'
 
-    expected = aliases if layout == 'Per camera' else set()
+    expected = {camera['alias'] for camera in plan['cameras']} if layout == 'Per camera' else set()
     if not entries <= expected:
         raise ValueError('Unrecognized image layout for an unfinished allocation.')
     for name in entries:
@@ -1212,11 +1320,12 @@ def _unfinished_allocation(folder, directory_identity):
             raise ValueError('Missing run report for a populated image directory.')
 
     run_id = folder.name
-    marker = contents.partition(b'\n')[0]
+    marker = contents.partition(b'\n')[0] if contents is not None else b''
     if marker.startswith(_RUN_COMMENT.encode('ascii')):
         run_id = marker.decode('utf-8').removeprefix(_RUN_COMMENT)
     report = _initial_report(plan, run_id, layout, created_at=None)
-    report['experiment_sha256'] = hashlib.sha256(contents).hexdigest()
+    if contents is not None:
+        report['experiment_sha256'] = hashlib.sha256(contents).hexdigest()
 
     if staged is not None:
         with atomic_output(
@@ -1231,20 +1340,24 @@ def _unfinished_allocation(folder, directory_identity):
         with atomic_output(
             index_path,
             replace=False,
+            prefix='.write-allocation-',
             directory_identity=directory_identity,
         ) as index:
             index.write(header)
 
-    images.mkdir(exist_ok=True)
-    for alias in expected - entries:
-        (images / alias).mkdir()
+    if plan is not None:
+        images.mkdir(exist_ok=True)
+        for alias in expected - entries:
+            (images / alias).mkdir()
 
     report['temporary_files'] = sorted(
         entry.name for entry in folder.iterdir() if entry.name.startswith('.write-')
     )
     report['index_issues'] = []
     report['causes'].append('No initial run report was published.')
-    if layout is None:
+    if plan is None:
+        report['causes'].append('Allocation stopped before the experiment snapshot was staged.')
+    elif layout is None:
         report['causes'].append('The image layout was absent from the interrupted snapshot.')
     return report
 
@@ -1276,9 +1389,9 @@ def _check_success_index(folder, report):
                 raise ValueError(f'The index differs from the TIFF metadata for {image.name}.')
             orders[alias].add(order)
 
-    if not os.path.samestat(index_identity, path.lstat()):
-        raise OSError('The frame index changed during verification.')
+    _check_snapshot(folder, report)
     _check_frame_paths(folder, images)
+    _check_file_version(path, index_identity)
 
     for alias, receipts in orders.items():
         if len(receipts) != report['cameras'][alias]['saved']:
@@ -1314,24 +1427,24 @@ def recover_run(folder):
             if report['outcome'] == 'success':
                 try:
                     _check_success_index(folder, report)
-                    _check_snapshot(folder, report)
                 except (*_FRAME_READ_ERRORS, csv.Error) as error:
                     message = f'Cannot confirm the completed dataset: {error}'
                     raise DatasetWriteError(message) from error
                 return report
             if report['outcome'] in ('aborted', 'failed', 'interrupted'):
+                prior_report = deepcopy(report)
                 scanned = 'staged_frames' in report
                 if scanned or report.get('index_issues'):
-                    prior_report = deepcopy(report)
                     _rebuild_index(folder, report, directory_identity)
-                    if report != prior_report:
-                        _write_yaml(path, report, directory_identity, previous=previous)
                 elif not _check_snapshot(folder, report, allow_damaged=True):
                     # A renamed legacy run needs an independent receipt.
                     evidence = deepcopy(report)
                     rows, _ = _scan_run_images(folder, evidence, bound_to_run=False)
                     if not (rows or evidence['staged_frames']):
                         raise DatasetWriteError('No TIFF receipt identifies this legacy report.')
+
+                if report != prior_report:
+                    _write_yaml(path, report, directory_identity, previous=previous)
                 return report
             if report['outcome'] != 'in_progress':
                 raise ValueError('Unknown dataset outcome.')

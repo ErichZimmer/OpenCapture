@@ -100,8 +100,11 @@ The default Python CSV reader can reopen captures from hosts that have
 raised their field limit.
 
 The queue holds up to eight waiting images by default and accepts a
-positive `queue_size`. One background thread encodes the images. It flushes
-each temporary sibling to disk, publishes the TIFF exclusively, then appends
+positive `queue_size`. Each submission reserves its place before copying
+the pixels. A slow copy from mapped camera memory keeps its acquisition
+order and counts toward the drain deadline. One background thread encodes
+the images. It flushes each temporary sibling to disk, publishes the TIFF
+exclusively, then appends
 and flushes its CSV row. Staging, publication and temporary-file cleanup
 use the image directory allocated for that camera. Index creation checks
 the run directory identity.
@@ -154,8 +157,10 @@ camera has independent expected, received, saved and unpaired counts.
 Event support can be true, false or unknown (null). A supported event with
 a count of zero records an observation. Omitted support remains unknown.
 
-The writer creates the frozen plan, empty index and first `in_progress`
-report exclusively in the new run directory. After draining it checks the
+The writer creates the frozen plan and empty index in the new run directory.
+It exercises guarded replacement on the empty index before publishing the
+first `in_progress` report. If the volume rejects replacement, setup
+fails before the controller arms the cameras. After draining it checks the
 frozen snapshot’s SHA-256 digest, decodes the published TIFFs, and checks
 their identities and embedded receipts against the index. A damaged TIFF
 or a displaced snapshot or TIFF disqualifies success. The writer tracks
@@ -169,6 +174,20 @@ while its rename is pending and commits both renames together. On Linux
 and macOS the filesystem must support atomic rename exchange. The writer
 checks the exchanged predecessor and restores it if the name changed hands.
 A filesystem that rejects the operation raises a storage error.
+
+Use `read_run_report(run_directory)` when a live reader needs to act on a
+committed outcome. On POSIX, the public YAML can contain the proposed
+outcome while the exchange journal `.previous-run.yaml` exists. The
+reader checks the journal and the version it read. A pending publication
+raises `BlockingIOError`. After a writer interruption, use `recover_run`
+to reconcile the journal and verify the dataset.
+
+Readers in other languages can apply the same commit check. Open
+`run.yaml`, record the file identity, size and modification time from
+the open handle, then read the YAML. After reading, check for
+`.previous-run.yaml`. If it exists, retry. Before using the outcome,
+verify that the public path still identifies the version read. This last
+check detects a proposal that rolled back while the reader held it open.
 
 Success requires start evidence, terminal `IDLE`,
 exact counts from every camera, verified A/B roles where applicable, and
@@ -195,9 +214,9 @@ and pixels through the same open TIFF. A missing or displaced file raises
    published files claim one camera acquisition order, recovery lists every
    conflicting path in `index_issues` and omits all of them from the index.
    The recovered rows are sorted by camera and acquisition order. When
-   reconstruction changes an existing index, recovery keeps its previous
-   bytes in `.retained-frames.csv-…`. This preserves torn rows and any
-   competing index that occupied the name before recovery started.
+   reconstruction changes an existing index, its previous bytes remain in
+   `.retained-frames.csv-…`. This preserves torn rows and competing CSV
+   contents during live repair and recovery.
 3. Record each unreadable TIFF or staged sibling in `index_issues` and
    continue indexing readable images. A receipt whose pairing evidence
    exceeds the CSV field limit stays in its original TIFF and is listed
@@ -229,14 +248,24 @@ versions require inspection and their bytes remain available.
 Calling `recover_run` again on a previously scanned run reconciles the
 current TIFFs. A temporarily absent frame rejoins the index when restored,
 even if the earlier scan found every visible file readable. Each camera
-receipt appears at most once. The same operation recovers a crash during
-index reconstruction or before report replacement.
+receipt appears at most once. If the frozen snapshot is missing or damaged,
+an unsuccessful run records the fault and uses the original run directory
+or matching TIFF receipts to identify the capture. A conflicting snapshot
+marker or conflicting receipts in an unidentified directory require
+inspection. The same operation recovers a crash during index
+reconstruction or before report replacement.
 
 If allocation stopped before the first `run.yaml` was published, recovery
 reads `destination.image_layout` from the frozen experiment.
 It creates a missing CSV header and any missing image directories after
 checking that the existing index and layout contain no frames. The report
 records zero frames, an unknown creation time and any staged siblings.
+
+If the process stopped before staging any snapshot bytes, the empty
+allocated run receives a header-only index and an interrupted report.
+Its experiment, layout, mode and sample count are null. Its camera map
+is empty. If the writer had already opened the snapshot staging file,
+recovery lists its zero-byte sibling in `temporary_files`.
 
 If the process stopped just before publishing `experiment.yaml`, recovery
 checks the staged snapshot against the SHA-256 digest in its temporary name

@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -30,7 +31,10 @@ from opencapture.dataset import DatasetWriteError
 from opencapture.dataset import DatasetWriter
 from opencapture.dataset import recover_run
 from opencapture.experiment import load_experiment
-from tests.test_experiment import experiment_document
+
+if __name__ != '__main__':
+    # Only the parent test case builds plans from the Flask test fixture.
+    from tests.test_experiment import experiment_document
 
 
 START = '2026-01-01T00:00:00+00:00'
@@ -85,6 +89,15 @@ def _crash_capture(root, point, layout):
         if initial and point == 'after_initial_report':
             os._exit(78)
 
+    atomic_output = dataset.atomic_output
+
+    @contextmanager
+    def stage_initial(path, **options):
+        with atomic_output(path, **options) as output:
+            if path.name == 'experiment.yaml' and point == 'before_snapshot_write':
+                os._exit(78)
+            yield output
+
     mkdir = Path.mkdir
 
     def create_directory(path, *args, **kwargs):
@@ -98,6 +111,7 @@ def _crash_capture(root, point, layout):
         patch.object(Path, 'home', return_value=root),
         patch.object(Path, 'mkdir', create_directory),
         patch.object(os, publish, publish_initial),
+        patch.object(dataset, 'atomic_output', stage_initial),
     ):
         plan = load_experiment(root / 'plan.yaml', roots)
         writer = DatasetWriter(plan, roots, image_layout=layout)
@@ -386,9 +400,180 @@ class DatasetTests(unittest.TestCase):
             parked = path.rename(path.with_name('displaced'))
             with self.assertRaises(DatasetWriteError):
                 recover_run(writer.folder)
+            with self.assertRaises(OSError):
+                dataset.read_run_report(writer.folder)
             parked.rename(path)
 
         self.assertEqual(recover_run(writer.folder), report)
+
+    def test_buffered_archived_index_must_survive_tiff_verification(self):
+        writer = self.writer()
+        writer.submit('cam7', np.array([[37]], dtype=np.uint8))
+        report = _finish(writer)
+        index = writer.folder / 'frames.csv'
+        original = index.read_bytes()
+        read_frame = dataset._read_frame
+
+        def truncate_after_decode(*args, **options):
+            frame = read_frame(*args, **options)
+            index.write_bytes(original.splitlines(keepends=True)[0])
+            return frame
+
+        with patch.object(dataset, '_read_frame', truncate_after_decode):
+            with self.assertRaisesRegex(DatasetWriteError, 'frames.csv changed'):
+                recover_run(writer.folder)
+
+        self.assertEqual(_rows(writer.folder), [])
+        index.write_bytes(original)
+        self.assertEqual(recover_run(writer.folder), report)
+
+    def test_changed_index_contents_survive_live_reconstruction(self):
+        for phase in ('before_finish', 'during_snapshot'):
+            with self.subTest(phase=phase):
+                writer = self.writer()
+                index = writer.folder / 'frames.csv'
+                append = writer._append_index
+                snapshot = dataset._check_snapshot
+                competing = b'index from another experiment\r\n'
+
+                def append_then_overwrite(row):
+                    append(row)
+                    if phase == 'before_finish':
+                        index.write_bytes(competing)
+
+                def verify_then_truncate(*args, **options):
+                    bound = snapshot(*args, **options)
+                    if phase == 'during_snapshot':
+                        index.write_bytes(b'')
+                    return bound
+
+                with (
+                    patch.object(writer, '_append_index', append_then_overwrite),
+                    patch.object(dataset, '_check_snapshot', verify_then_truncate),
+                ):
+                    writer.submit('cam7', np.array([[53]], dtype=np.uint8))
+                    with self.assertRaises(DatasetWriteError):
+                        _finish(writer)
+
+                (retained,) = writer.folder.glob('.retained-frames.csv-*')
+                expected = competing if phase == 'before_finish' else b''
+                self.assertEqual(retained.read_bytes(), expected)
+                report = recover_run(writer.folder)
+                self.assertEqual(report['outcome'], 'failed')
+                self.assertEqual(report['cameras']['cam7']['saved'], 1)
+                self.assertEqual(len(_rows(writer.folder)), 1)
+
+    def test_replacement_support_is_required_before_capture(self):
+        plan = self.plan()
+        replace = '_replace_windows' if os.name == 'nt' else '_exchange_outputs'
+        error = OSError(errno.ENOTSUP, 'Volume cannot replace metadata')
+        with patch.object(store, replace, side_effect=error):
+            with self.assertRaisesRegex(OSError, 'cannot replace metadata'):
+                DatasetWriter(plan, self.roots)
+
+            (folder,) = self.runs.iterdir()
+            self.assertFalse((folder / 'run.yaml').exists())
+            report = recover_run(folder)
+
+        self.assertEqual(report['outcome'], 'interrupted')
+        self.assertEqual(report['cameras']['cam7']['saved'], 0)
+        self.assertEqual(_rows(folder), [])
+
+    def test_recovery_before_first_snapshot_write(self):
+        self.plan()
+        folder = self.interrupt_capture('before_snapshot_write', 'Per camera')
+        self.assertFalse((folder / 'experiment.yaml').exists())
+        (staged,) = folder.glob('.write-experiment-*')
+
+        report = recover_run(folder)
+        self.assertEqual(report['outcome'], 'interrupted')
+        self.assertIsNone(report['experiment'])
+        self.assertIsNone(report['image_layout'])
+        self.assertIsNone(report['samples'])
+        self.assertEqual(report['cameras'], {})
+        self.assertEqual(report['temporary_files'], [staged.name])
+        self.assertEqual(_rows(folder), [])
+
+        self.assertEqual(recover_run(folder), report)
+        self.assertEqual(staged.read_bytes(), b'')
+
+    def test_allocation_recovered_before_writer_lock_is_preserved(self):
+        allocate = dataset.allocate_run_directory
+
+        def recover_before_lock(parent, identity):
+            folder = allocate(parent, identity)
+            recover_run(folder)
+            return folder
+
+        with patch.object(dataset, 'allocate_run_directory', recover_before_lock):
+            with self.assertRaises(FileExistsError):
+                self.writer()
+
+        (folder,) = self.runs.iterdir()
+        self.assertFalse((folder / 'experiment.yaml').exists())
+        self.assertEqual(recover_run(folder)['outcome'], 'interrupted')
+        self.assertEqual(_rows(folder), [])
+
+    def test_stalled_pixel_copy_respects_capacity_order_and_drain_deadline(self):
+        self.document['capture']['samples'] = 2
+        writer = self.writer(queue_size=1)
+        started = threading.Event()
+        release = threading.Event()
+        drained = threading.Event()
+        errors = []
+
+        class StalledArray(np.ndarray):
+            def copy(self):
+                started.set()
+                if not release.wait(10):
+                    raise TimeoutError('The adapter buffer was never released.')
+                return np.array(self)
+
+        first = np.array([[31]], dtype=np.uint8).view(StalledArray)
+
+        def submit_first():
+            try:
+                writer.submit('cam7', first)
+            except Exception as error:
+                errors.append(error)
+
+        def finish_while_copying():
+            try:
+                writer.finish('success', timeout=0)
+            except TimeoutError:
+                drained.set()
+
+        receipt = threading.Thread(target=submit_first)
+        finisher = threading.Thread(target=finish_while_copying)
+        receipt.start()
+        try:
+            self.assertTrue(started.wait(10))
+            deadline = time.monotonic() + 5
+            while writer._queue.qsize() and time.monotonic() < deadline:
+                time.sleep(0.005)
+
+            writer.submit('cam7', np.array([[72]], dtype=np.uint8))
+            with self.assertRaisesRegex(DatasetWriteError, 'queue is full'):
+                writer.submit('cam7', first)
+
+            finisher.start()
+            self.assertTrue(drained.wait(1))
+        finally:
+            release.set()
+            receipt.join(10)
+            if finisher.ident is not None:
+                finisher.join(10)
+
+        self.assertEqual(errors, [])
+        first.fill(0)
+        with self.assertRaises(DatasetWriteError):
+            _finish(writer)
+
+        rows = _rows(writer.folder)
+        self.assertEqual([row['acquisition_order'] for row in rows], ['1', '2'])
+        for row, value in zip(rows, (31, 72), strict=True):
+            pixels = iio.imread(writer.folder / row['path'], plugin='pillow')
+            self.assertEqual(pixels[0, 0], value)
 
     def test_oversized_legacy_evidence_leaves_other_receipts_readable(self):
         self.document['capture']['samples'] = 2
@@ -1711,17 +1896,12 @@ class DatasetTests(unittest.TestCase):
 
     def interrupt_capture(self, point, layout):
         before = set(self.runs.iterdir())
-        script = (
-            'import sys\n'
-            'from pathlib import Path\n'
-            'from tests.test_dataset import _crash_capture\n'
-            '_crash_capture(Path(sys.argv[1]), sys.argv[2], sys.argv[3])\n'
-        )
         crash = subprocess.run(
-            [sys.executable, '-B', '-c', script, str(self.root), point, layout],
+            [sys.executable, '-B', '-m', 'tests.test_dataset', str(self.root), point, layout],
             capture_output=True,
             timeout=30,
         )
+
         self.assertEqual(crash.returncode, 78, crash.stderr)
         (folder,) = set(self.runs.iterdir()) - before
         return folder
@@ -1931,6 +2111,51 @@ class DatasetTests(unittest.TestCase):
             self.assertEqual(recover_run(writer.folder), report)
         self.assertEqual(_rows(writer.folder), [first, second])
 
+    def test_recovery_retries_reads_after_losing_the_snapshot(self):
+        self.add_second_camera()
+        writer = self.writer()
+        for alias, value in (('cam0', 15), ('cam7', 27)):
+            writer.submit(alias, np.array([[value]], dtype=np.uint8))
+
+        with patch.object(dataset, '_write_yaml', side_effect=OSError('Report full')):
+            with self.assertRaises(OSError):
+                _finish(writer)
+
+        rows = _rows(writer.folder)
+        read_frame = dataset._read_frame
+
+        def read_one_camera(path, *args, **options):
+            if path.parent.name == 'cam0':
+                raise PermissionError('TIFF is temporarily busy')
+            return read_frame(path, *args, **options)
+
+        with patch.object(dataset, '_read_frame', read_one_camera):
+            first = recover_run(writer.folder)
+        self.assertEqual(first['cameras']['cam0']['saved'], 0)
+
+        snapshot = writer.folder / 'experiment.yaml'
+        snapshot.rename(writer.folder / 'displaced-snapshot')
+        second = recover_run(writer.folder)
+        self.assertEqual(second['outcome'], 'interrupted')
+        self.assertEqual(second['cameras']['cam0']['saved'], 1)
+        self.assertEqual(second['cameras']['cam7']['saved'], 1)
+        self.assertIn('The frozen experiment snapshot is missing.', second['causes'])
+        self.assertEqual(_rows(writer.folder), rows)
+        self.assertEqual(recover_run(writer.folder), second)
+
+        other = self.writer()
+        other.finish('aborted')
+        foreign = (other.folder / 'run.yaml').read_bytes()
+        report_path = writer.folder / 'run.yaml'
+        report_path.write_bytes(foreign)
+        with self.assertRaisesRegex(DatasetWriteError, 'Conflicting TIFF run identity'):
+            recover_run(writer.folder)
+        with self.assertRaisesRegex(DatasetWriteError, 'identify this archived report'):
+            dataset.read_run_report(writer.folder)
+
+        self.assertEqual(report_path.read_bytes(), foreign)
+        self.assertEqual(_rows(writer.folder), rows)
+
     def test_same_length_tiff_header_damage_disqualifies_success(self):
         writer = self.writer()
         append = writer._append_index
@@ -2041,6 +2266,8 @@ class DatasetTests(unittest.TestCase):
             try:
                 self.assertTrue(paused.wait(10))
                 visible = path.read_bytes()
+                with self.assertRaises(BlockingIOError):
+                    dataset.read_run_report(writer.folder)
             finally:
                 resume.set()
                 publisher.join(10)
@@ -2048,6 +2275,34 @@ class DatasetTests(unittest.TestCase):
         (final,) = results
         self.assertEqual(final['outcome'], 'success')
         self.assertIn(visible, (previous, path.read_bytes()))
+        self.assertEqual(dataset.read_run_report(writer.folder), final)
+
+    def test_reader_rejects_a_proposal_rolled_back_after_reading(self):
+        writer = self.writer()
+        report = writer.folder / 'run.yaml'
+        previous = report.read_bytes()
+        writer.submit('cam7', np.array([[83]], dtype=np.uint8))
+        _finish(writer)
+
+        # Recreate the two reports a reader can encounter across rollback.
+        journal = writer.folder / '.previous-run.yaml'
+        journal.mkdir()
+        parked = journal / 'predecessor'
+        parked.write_bytes(previous)
+        lstat = Path.lstat
+
+        def rollback_before_journal_lookup(path):
+            if path == journal:
+                parked.replace(report)
+                journal.rmdir()
+            return lstat(path)
+
+        with patch.object(Path, 'lstat', rollback_before_journal_lookup):
+            with self.assertRaisesRegex(OSError, 'run.yaml changed'):
+                dataset.read_run_report(writer.folder)
+
+        self.assertEqual(report.read_bytes(), previous)
+        self.assertEqual(dataset.read_run_report(writer.folder)['outcome'], 'in_progress')
 
     def test_legacy_snapshot_with_identical_plans_requires_matching_receipts(self):
         self.document['capture']['samples'] = 2
@@ -2134,9 +2389,17 @@ class DatasetTests(unittest.TestCase):
                 writer.submit('cam7', pixels, sample=1, exposure='A', verified=True)
                 check = store._check_output_version
                 displaced = False
+                pending_reads = []
 
                 def displace_after_check(target, directory, previous, name):
                     nonlocal displaced
+                    if displaced and target.parent.name == '.previous-run.yaml':
+                        # POSIX has exchanged the files but has yet to
+                        # decide whether the predecessor belongs to us.
+                        with self.assertRaises(BlockingIOError):
+                            dataset.read_run_report(writer.folder)
+                        pending_reads.append(True)
+
                     check(target, directory, previous, name)
                     if not displaced and target.name == 'run.yaml':
                         displaced = True
@@ -2160,6 +2423,8 @@ class DatasetTests(unittest.TestCase):
                         _finish(writer)
 
                 self.assertEqual(path.read_bytes(), foreign)
+                if os.name == 'posix':
+                    self.assertTrue(pending_reads)
                 index = writer.folder / 'frames.csv'
                 rows = index.read_bytes()
                 with self.assertRaises(OSError):
@@ -2282,3 +2547,8 @@ class DatasetTests(unittest.TestCase):
                 self.assertEqual(recover_run(folder), report)
                 self.assertEqual((folder / 'frames.csv').read_bytes(), contents)
                 self.assertEqual((folder / 'run.yaml').read_bytes(), final)
+
+
+if __name__ == '__main__':
+    root, point, layout = sys.argv[1:]
+    _crash_capture(Path(root), point, layout)
