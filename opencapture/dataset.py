@@ -9,6 +9,7 @@ import csv
 import os
 import stat
 from contextlib import closing, contextmanager
+from multiprocessing import reduction
 from pathlib import Path
 from uuid import uuid4
 from weakref import finalize
@@ -181,6 +182,17 @@ class _Directory:
         self._descriptor = descriptor
         self.close = finalize(self, os.close, descriptor)
 
+    def __reduce__(self):
+        # Give the spawned writer the same pinned directory as its owner.
+        descriptor = self.fileno()
+        if os.name == 'nt':
+            access = 0x1000A0  # SYNCHRONIZE | TRAVERSE | READ_ATTRIBUTES
+            duplicate = reduction.DupHandle(msvcrt.get_osfhandle(descriptor), access)
+        else:
+            duplicate = reduction.DupFd(descriptor)
+
+        return _restore_directory, (duplicate,)
+
     def fileno(self):
         if not self.close.alive:
             raise ValueError('The dataset is closed.')
@@ -237,7 +249,9 @@ class _Directory:
             access = _winapi.FILE_GENERIC_WRITE
             if mode == 'xb':
                 access |= 0x10000  # DELETE permits renaming the staged TIFF.
-            disposition = 1 if mode == 'a' else 2  # FILE_OPEN or FILE_CREATE
+            if mode == 'r+b':
+                access |= _winapi.FILE_GENERIC_READ
+            disposition = 1 if mode in ('a', 'r+b') else 2  # FILE_OPEN or FILE_CREATE
             descriptor = _windows_open_at(
                 self.fileno(),
                 path,
@@ -246,15 +260,29 @@ class _Directory:
                 0x40,  # FILE_NON_DIRECTORY_FILE
             )
         else:
-            flags = os.O_APPEND if mode == 'a' else os.O_CREAT | os.O_EXCL
+            if mode == 'r+b':
+                flags = os.O_RDWR
+            elif mode == 'a':
+                flags = os.O_WRONLY | os.O_APPEND
+            else:
+                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+
             descriptor = os.open(
                 path,
-                flags | os.O_WRONLY | os.O_NOFOLLOW,
+                flags | os.O_NOFOLLOW,
                 0o600,
                 dir_fd=self.fileno(),
             )
 
         return open(descriptor, mode, **options)
+
+
+def _restore_directory(duplicate):
+    descriptor = duplicate.detach()
+    if os.name == 'nt':
+        descriptor = _take_windows_handle(descriptor)
+
+    return _Directory(descriptor)
 
 
 def _open_destination(path):
@@ -483,6 +511,43 @@ class RunDataset:
         self._run.verify_path(self.folder)
         with _staged_output(self._run, Path(name), replace=name == 'run.yaml') as stream:
             stream.write(contents.encode('utf-8'))
+
+    def counts_after_writer_stop(self):
+        """
+        Read committed index rows after terminating the sole frame writer.
+
+        A write can reach the index before the controller receives its
+        acknowledgement. Trim an interrupted last row and leave published
+        images in place. Return saved counts by slot and complete samples.
+        """
+        saved = dict.fromkeys(self._formats, 0)
+        expected = {(slot, role) for slot in saved for role in self._roles}
+        identities = set()
+        current_sample = None
+        completed = 0
+
+        with self._run.open_output('frames.csv', 'r+b') as index:
+            index.readline()
+            while True:
+                start = index.tell()
+                line = index.readline()
+                if not line:
+                    break
+                if not line.endswith(b'\n'):
+                    index.truncate(start)
+                    break
+
+                _, slot, _, sample, role = next(csv.reader([line.decode('utf-8')]))
+                saved[slot] += 1
+                if sample != current_sample:
+                    current_sample = sample
+                    identities.clear()
+                if sample:
+                    identities.add((slot, role))
+                    if identities == expected:
+                        completed += 1
+
+        return saved, completed
 
     def save_frame(
         self,

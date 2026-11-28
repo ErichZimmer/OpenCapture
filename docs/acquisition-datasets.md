@@ -89,12 +89,13 @@ In Double Exposure the controller waits for matching A and B frames
 on all cameras before publishing the sample. It keeps polling faster
 cameras for frames and faults while a peer catches up. Each camera can
 buffer up to 32 frames awaiting a match. Exceeding that limit or
-receiving an unexpected index or role stops the sequence. If a faster
-camera reports a conflicting or extra frame, earlier matching samples
-can still complete when the slower cameras drain. The unresolved sample
-and later uncertain frames retain their per-camera acquisition order with
-empty sample and role fields. Completed TIFFs remain available after a
-stop or failure.
+receiving an unexpected index or role stops the sequence. During drain,
+buffered frames can still match their peers after an alignment overflow.
+If a faster camera reports a conflicting or extra frame, earlier samples
+can still complete when the slower cameras supply matching evidence.
+Unresolved frames retain their per-camera acquisition order with empty
+sample and role fields. Completed TIFFs remain available after a stop or
+failure.
 
 An operator or observed physical stop records an abort. An overtrigger
 marks the run failed under both policies. The `stop` policy requests a
@@ -116,16 +117,23 @@ until it confirms the queue is drained. A failed finish signal is recorded
 and the controller continues reading recoverable frames as unpaired.
 If draining exceeds five seconds, the run fails and the controller allows
 another five seconds for unpaired frames. If the device stop could not be
-confirmed, the controller goes directly to that recovery window.
+confirmed, the controller keeps polling the synchronizer during recovery.
+A late terminal status signals the camera streams to release buffered
+frames. Those frames are saved as unpaired and the deadline fault stays
+in the report.
 
-A single writer publishes TIFFs and index rows in order. Device status
-polls and stop commands continue during each write. Camera reads pause
-when at least 64 writes are outstanding and resume as the queue drains.
-Time spent waiting for writer capacity is excluded from the camera drain
-window while the writer makes progress. Five seconds without a completed
-write records a failure and requests a device stop. The final report
-waits for outstanding filesystem calls so its saved counts reflect their
-results.
+One writer process publishes TIFFs and index rows in order. When at least
+64 writes are outstanding, the controller pauses frame reads. Each stream
+exposes pending overtrigger and overflow events through `read_event()` so
+the controller can still observe faults and stop the device. Time spent
+waiting for writer capacity is excluded from the camera drain window.
+
+Five seconds without a completed write records a failure and requests a
+device stop. The controller terminates a stalled writer before publishing
+the final report or releasing the host. It counts the complete rows in
+`frames.csv`, including a write that reached the index before its
+acknowledgement. A TIFF published before an interrupted index append
+stays in the dataset.
 
 Each new run checks for a fresh quiescent device before programming.
 Only observed execution, a confirmed idle finish and exact valid frame

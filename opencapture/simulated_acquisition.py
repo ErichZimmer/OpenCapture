@@ -1,7 +1,7 @@
 """
 Simulate one OpenSync sequence and a separate frame cursor for each camera.
 
-Free-run edges follow the programmed schedule on the controller clock.
+Camera edges follow the programmed timing on the controller clock.
 Camera reads consume emitted edges, including frames queued after stop.
 """
 
@@ -25,6 +25,9 @@ class SimulatedCamera:
 
     def arm(self):
         self.armed = True
+
+    def read_event(self):
+        return None
 
     def read(self):
         if not self.armed:
@@ -69,6 +72,11 @@ class SimulatedDevices:
         if len(self.roles) == 2:
             self.offsets.append(capture['interframe_us'] / 1_000_000)
 
+        self.delay = (capture['trigger_delay_us'] or 0) / 1_000_000
+        self.skips = capture['trigger_skips'] or 0
+        self.skips_left = self.skips
+        self.first_edge_at = None
+
         self.edges = 0
         self.state = 'IDLE'
         self.physical_wait = None
@@ -87,6 +95,28 @@ class SimulatedDevices:
 
         self.edges = min(self.total, due)
 
+    def _external_input(self, now):
+        if self.skips_left:
+            self.skips_left -= 1
+            return
+
+        self.skips_left = self.skips
+        if self.warm_up:
+            self.warm_up -= 1
+            return
+
+        self.sample_base = self.edges
+        self.first_edge_at = now + self.delay
+
+    def _update_external_edges(self, now):
+        if self.first_edge_at is None:
+            return
+
+        due = sum(now >= self.first_edge_at + offset for offset in self.offsets)
+        self.edges = self.sample_base + due
+        if due == len(self.roles):
+            self.first_edge_at = None
+
     def status(self):
         if self.physical_wait is not None:
             if self.physical_wait > 0:
@@ -101,8 +131,10 @@ class SimulatedDevices:
             self.state = 'RUNNING'
         elif observed == 'RUNNING':
             if self.frequency is None:
-                # The external trigger fixture emits one edge per poll.
-                self.edges += 1
+                now = self.clock()
+                if self.first_edge_at is None:
+                    self._external_input(now)
+                self._update_external_edges(now)
             else:
                 self._update_timed_edges()
 
@@ -121,8 +153,11 @@ class SimulatedDevices:
         self.state = 'ARMING'
 
     def stop(self):
-        if self.state == 'RUNNING' and self.frequency is not None:
-            self._update_timed_edges()
+        if self.state == 'RUNNING':
+            if self.frequency is None:
+                self._update_external_edges(self.clock())
+            else:
+                self._update_timed_edges()
 
         self.physical_wait = None
         self.state = 'ABORT_REQUESTED'

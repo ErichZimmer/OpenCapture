@@ -8,10 +8,10 @@ order while the worker services the synchronizer. Consumers read frozen
 snapshots.
 """
 
+import multiprocessing
 import threading
 import time
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from enum import Enum
@@ -28,6 +28,8 @@ from .validation import ProjectError
 QUIESCENT = ('IDLE', 'ABORTED')
 MAX_PENDING_FRAMES_PER_CAMERA = 32
 MAX_QUEUED_WRITES = 64
+
+_writer_dataset: RunDataset
 
 
 @dataclass(frozen=True)
@@ -47,7 +49,9 @@ class CameraStream(Protocol):
     """
     Own one assigned camera until close. arm returns when ready.
 
-    read returns the next owned array or event, or None while waiting.
+    read_event returns a pending OVERTRIGGER or OVERFLOW, or None. Fault
+    notifications must stay readable even when frame reads are paused.
+    read returns the next owned array or ordered event, or None while waiting.
     After finish signals the last trigger, return DRAINED only when all
     in-flight frames have arrived. Report buffer loss with OVERFLOW so
     recoverable frames can be drained. Raise when the stream disconnects.
@@ -57,6 +61,8 @@ class CameraStream(Protocol):
     serial: str
 
     def arm(self) -> None: ...
+
+    def read_event(self) -> StreamEvent | None: ...
 
     def read(self) -> Frame | StreamEvent | None: ...
 
@@ -139,6 +145,17 @@ def _timestamp():
     return datetime.now(timezone.utc).isoformat()
 
 
+def _bind_writer(dataset, ready):
+    # The spawned process owns all frame publication until shutdown.
+    global _writer_dataset
+    _writer_dataset = dataset
+    ready.set()
+
+
+def _write_frame(pixels, **identity):
+    _writer_dataset.save_frame(pixels, **identity)
+
+
 class _Run:
     def __init__(self, run_id, plan, controller):
         self.run_id = run_id
@@ -173,10 +190,8 @@ class _Run:
         self.matched = 0
         self.completed = 0
 
-        self.writer = ThreadPoolExecutor(
-            max_workers=1,
-            thread_name_prefix='capture-writer',
-        )
+        self.writer = None
+        self.writer_expired = False
         self.writes = deque()
         self.last_write_progress = None
         self.sample_write_failed = False
@@ -241,24 +256,26 @@ class _Run:
         return self.status
 
     def queue_frame(self, camera, order, frame, verified, *, ends_sample=False):
-        future = self.writer.submit(
-            self.dataset.save_frame,
-            frame.pixels,
-            camera_slot=camera.slot,
-            acquisition_order=order,
-            sample=frame.sample if verified else None,
-            exposure_role=frame.role if verified else None,
-        )
+        if self.writer_expired:
+            return
+
+        identity = {
+            'camera_slot': camera.slot,
+            'acquisition_order': order,
+            'sample': frame.sample if verified else None,
+            'exposure_role': frame.role if verified else None,
+        }
+        future = self.writer.apply_async(_write_frame, (frame.pixels,), kwds=identity)
 
         if not self.writes:
             self.last_write_progress = time.monotonic()
         self.writes.append((future, camera, order, ends_sample))
 
     def collect_writes(self):
-        while self.writes and self.writes[0][0].done():
+        while self.writes and self.writes[0][0].ready():
             future, camera, order, ends_sample = self.writes.popleft()
             try:
-                future.result()
+                future.get()
             except Exception as error:
                 self.fault(f'{camera.slot} write failed at frame {order}: {error}')
                 self.sample_write_failed = True
@@ -273,10 +290,9 @@ class _Run:
 
         if self.writes:
             elapsed = time.monotonic() - self.last_write_progress
-            if elapsed >= self.controller.drain_timeout:
+            if elapsed >= self.controller.write_timeout:
                 self.fault('Writer deadline expired without a completed frame.')
-                return False
-        return True
+                self.writer_expired = True
 
     def queue_pending(self):
         roles = len(self.roles)
@@ -321,21 +337,38 @@ class _Run:
             self.fault(message)
             self.match_through = min(self.match_through, offset)
 
+    def camera_fault(self, camera, event):
+        if event is StreamEvent.OVERTRIGGER:
+            camera.overtriggers += 1
+            stop = self.capture['on_overtrigger'] == 'stop'
+            self.fault(f'{camera.slot} reported an overtrigger.', stop=stop)
+        elif event is StreamEvent.OVERFLOW:
+            self.fault(f'{camera.slot} reported buffer overflow.')
+        else:
+            raise ValueError('Unknown camera stream event.')
+
+        self.match_through = self.matched
+
+    @property
+    def writer_full(self):
+        return not self.writer_expired and len(self.writes) >= MAX_QUEUED_WRITES
+
     def poll_cameras(self):
         received = False
         for camera in self.cameras:
             if camera.drained or camera.stream is None:
                 continue
 
-            # Hold a faster stream's proven prefix until its peers catch
-            # up. Once its suffix is uncertain, bound further read-ahead.
-            at_limit = len(camera.pending) >= MAX_PENDING_FRAMES_PER_CAMERA
-            past_prefix = camera.received >= self.match_through * len(self.roles)
-            awaiting_peer = self.matched < self.match_through
-            if self.stop_needed and at_limit and past_prefix and awaiting_peer:
-                continue
-
+            # Keep buffered identities until a peer supplies its matching
+            # frames. An overflow stops capture and limits further read-ahead.
+            at_limit = len(camera.pending) > MAX_PENDING_FRAMES_PER_CAMERA
             try:
+                event = camera.stream.read_event()
+                if event is not None:
+                    self.camera_fault(camera, event)
+                if self.writer_full or at_limit:
+                    continue
+
                 packet = camera.stream.read()
                 if packet is StreamEvent.DRAINED:
                     camera.drained = True
@@ -343,23 +376,13 @@ class _Run:
                         self.fault(f'{camera.slot} ended before the synchronizer stopped.')
                     complete = camera.received // len(self.roles)
                     self.match_through = min(self.match_through, complete)
-                elif packet is StreamEvent.OVERTRIGGER:
-                    camera.overtriggers += 1
-                    stop = self.capture['on_overtrigger'] == 'stop'
-                    self.fault(f'{camera.slot} reported an overtrigger.', stop=stop)
-                    self.match_through = self.matched
-                elif packet is StreamEvent.OVERFLOW:
-                    self.fault(f'{camera.slot} reported buffer overflow.')
-                    self.match_through = self.matched
                 elif isinstance(packet, Frame):
                     self.receive(camera, packet)
                     received = True
                     if len(camera.pending) > MAX_PENDING_FRAMES_PER_CAMERA:
                         self.fault(f'{camera.slot} sample alignment buffer overflow.')
-                        if camera.received < self.match_through * len(self.roles):
-                            self.match_through = self.matched
                 elif packet is not None:
-                    raise ValueError('Unknown camera stream packet.')
+                    self.camera_fault(camera, packet)
             except Exception as error:
                 self.fault(f'{camera.slot} stream failed: {error}')
                 camera.drained = True
@@ -373,9 +396,15 @@ class _Run:
         self.collect_writes()
         self.controller._publish(self.snapshot())
 
-        if len(self.writes) >= MAX_QUEUED_WRITES:
-            wait([self.writes[0][0]], timeout=0.005)
+        if self.writer_full:
+            clock = self.controller.clock
+            before = clock()
+            self.writes[0][0].wait(timeout=0.005)
+            self.controller.pause(0 if received else 0.005)
+            return clock() - before
+
         self.controller.pause(0 if received else 0.005)
+        return 0.0
 
     def finish_streams(self):
         for camera in self.cameras:
@@ -438,19 +467,22 @@ class _Run:
         else:
             self.finish_streams()
 
-        while not all(camera.drained for camera in self.cameras):
-            writer_responsive = self.collect_writes()
-            if len(self.writes) >= MAX_QUEUED_WRITES:
-                before = clock()
-                self.finish_poll(False)
-                if writer_responsive:
-                    # Only charge stream time while reads are possible.
-                    deadline += clock() - before
-                    continue
-            else:
-                received = self.poll_cameras()
-                self.started |= received
-                self.finish_poll(received)
+        while not self.terminal or not all(camera.drained for camera in self.cameras):
+            if not self.terminal:
+                self.observe_execution(False)
+                if self.terminal:
+                    self.finish_streams()
+
+            self.collect_writes()
+            paused_at = clock() if self.writer_full else None
+            received = self.poll_cameras()
+            self.started |= received
+
+            capacity_wait = self.finish_poll(received)
+            if self.terminal:
+                if paused_at is not None:
+                    capacity_wait = clock() - paused_at
+                deadline += capacity_wait
 
             if clock() >= deadline:
                 self.fault('Drain deadline expired before all cameras confirmed completion.')
@@ -476,9 +508,9 @@ class _Run:
             if (self.stop_needed or self.stop_requested.is_set()) and not self.stop_sent:
                 terminal_deadline = self.request_stop()
 
-            received = False
-            if len(self.writes) < MAX_QUEUED_WRITES:
-                received = self.poll_cameras()
+            received = self.poll_cameras()
+            if self.stop_needed and not self.stop_sent:
+                terminal_deadline = self.request_stop()
             self.observe_execution(received)
 
             now = clock()
@@ -571,8 +603,19 @@ class _Run:
         if self.stop_requested.is_set():
             return
 
-        initial_report = self.writer.submit(self.dataset.write_yaml, 'run.yaml', self.report())
-        initial_report.result()
+        self.dataset.write_yaml('run.yaml', self.report())
+
+        context = multiprocessing.get_context('spawn')
+        ready = context.Event()
+        self.writer = context.Pool(
+            processes=1,
+            initializer=_bind_writer,
+            initargs=(self.dataset, ready),
+        )
+        if not ready.wait(10):
+            self.writer_expired = True
+            raise RuntimeError('Frame writer did not become ready.')
+
         if self.stop_requested.is_set():
             return
 
@@ -605,17 +648,31 @@ class _Run:
                 self.fault(f'Device cleanup failed: {error}')
 
     def finish_writes(self):
+        if self.writer is None:
+            return
+
         try:
             complete = min(camera.received for camera in self.cameras) // len(self.roles)
             self.match_through = min(self.match_through, complete)
             self.queue_pending()
 
-            while self.writes:
-                wait([self.writes[0][0]], timeout=0.05)
+            while self.writes and not self.writer_expired:
+                self.writes[0][0].wait(timeout=0.05)
                 self.collect_writes()
                 self.controller._publish(self.snapshot())
         finally:
-            self.writer.shutdown()
+            if self.writes or self.writer_expired:
+                self.writer.terminate()
+            else:
+                self.writer.close()
+            self.writer.join()
+
+        if self.writer_expired:
+            # The last index append may have committed before its reply.
+            saved, self.completed = self.dataset.counts_after_writer_stop()
+            for camera in self.cameras:
+                camera.saved = saved[camera.slot]
+            self.writes.clear()
 
     def finalize(self):
         if self.stop_requested.is_set():
@@ -664,6 +721,7 @@ class AcquisitionController:
         *,
         start_timeout=5.0,
         drain_timeout=5.0,
+        write_timeout=5.0,
         clock=time.monotonic,
         pause=time.sleep,
     ):
@@ -672,6 +730,7 @@ class AcquisitionController:
         self.host = capture_host_lock(lock_path)
         self.start_timeout = start_timeout
         self.drain_timeout = drain_timeout
+        self.write_timeout = write_timeout
         self.clock = clock
         self.pause = pause
 

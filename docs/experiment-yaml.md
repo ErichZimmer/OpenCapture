@@ -226,6 +226,13 @@ Free-run simulations use the programmed repetition frequency and A/B spacing
 on the same monotonic clock as the controller. Frames due between status
 polls remain available for each stream to read.
 
+For hardware timing, the fixture offers one external input on each
+running poll while it is waiting for a trigger. It skips the configured
+number of inputs before each accepted trigger and consumes any warm-up
+triggers. An accepted sample trigger schedules its first camera edge
+after `trigger_delay_us`. Double Exposure schedules B another
+`interframe_us` later. Stopping retains only edges already due.
+
 The command prints the run ID, progress in complete samples, the final
 outcome and the dataset directory. Exit status 0 means finalized success.
 An aborted or failed capture exits with status 1. A rejected command,
