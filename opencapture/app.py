@@ -1,5 +1,4 @@
 import os
-import tempfile
 import uuid
 from pathlib import Path
 
@@ -13,6 +12,7 @@ from .calibration_api import calibration_routes
 from .capture_rig import FixtureRig
 from .discovery import DeviceInventory, basler_producers
 from .folder_picker import DesktopPicker
+from .host import capture_lock_path
 from .profile_library import ProfileLibrary
 from .project_folders import browse_directory, child_folders, default_project_root, outside_state
 from .store import MAX_RECORD_BYTES, ProjectStore
@@ -74,15 +74,7 @@ def create_app(
     requested_root = project_root or os.environ.get('OPENCAPTURE_PROJECT_ROOT') or default_root
     root = outside_state(requested_root, home_state)
 
-    capture_lock = (
-        capture_lock
-        or os.environ.get('OPENCAPTURE_HOST_LOCK')
-        or Path(tempfile.gettempdir()) / 'opencapture-acquisition.lock'
-    )
-    capture_lock = Path(capture_lock).expanduser().resolve()
-    if capture_lock.is_relative_to(home_state):
-        message = 'Choose a capture-host lock path outside the OpenCapture app-data folder.'
-        raise ProjectError(message, 403)
+    capture_lock = capture_lock_path(capture_lock, home_state)
 
     profile_root = profile_root or os.environ.get('OPENCAPTURE_PROFILE_ROOT')
     if demo and not profile_root:

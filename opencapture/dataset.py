@@ -8,13 +8,14 @@ the capture controller in acquisition order. Use read_frame for readback.
 import csv
 import os
 import stat
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from uuid import uuid4
 from weakref import finalize
 
 import imageio.v3 as iio
 import numpy as np
+import yaml
 
 from .project_folders import capture_destination, windows_extended_path
 from .validation import ProjectError, settings_changes
@@ -131,7 +132,7 @@ if os.name == 'nt':
 
         return _take_windows_handle(handle.value)
 
-    def _windows_finish_frame(stream, target):
+    def _windows_finish_frame(stream, target, replace=False):
         handle = wintypes.HANDLE(msvcrt.get_osfhandle(stream.fileno()))
         if target is None:
             # FileDispositionInformation deletes the staging file on close.
@@ -144,9 +145,10 @@ if os.name == 'nt':
             size = max(length, ctypes.sizeof(_RenameInfo))
             info = ctypes.create_string_buffer(size)
             rename = _RenameInfo.from_buffer(info)
+            rename.replace = replace
             rename.length = len(name)
             info[_RenameInfo.name.offset : length] = name
-            kind = 10  # FileRenameInformation, ReplaceIfExists is false.
+            kind = 10  # FileRenameInformation
 
         status = _ntdll.NtSetInformationFile(
             handle,
@@ -361,27 +363,38 @@ def _rename_frame(parent, stream, staged, target):
     os.rename(staged, target, src_dir_fd=parent, dst_dir_fd=parent)
 
 
-def _publish_tiff(directory, relative, pixels):
+@contextmanager
+def _staged_output(directory, relative, replace=False):
     staged = relative.with_name(f'{uuid4().hex}.tmp')
     parent = directory.fileno()
     with directory.open_output(staged, 'xb') as stream:
         try:
-            iio.imwrite(
-                stream,
-                pixels,
-                plugin='pillow',
-                extension='.tif',
-                compression='raw',
-            )
+            yield stream
             stream.flush()
 
-            _rename_frame(parent, stream, staged, relative)
+            if not replace:
+                _rename_frame(parent, stream, staged, relative)
+            elif os.name == 'nt':
+                _windows_finish_frame(stream, relative, replace=True)
+            else:
+                os.replace(staged, relative, src_dir_fd=parent, dst_dir_fd=parent)
         except BaseException:
             if os.name == 'nt':
                 _windows_finish_frame(stream, None)
             else:
                 os.unlink(staged, dir_fd=parent)
             raise
+
+
+def _publish_tiff(directory, relative, pixels):
+    with _staged_output(directory, relative) as stream:
+        iio.imwrite(
+            stream,
+            pixels,
+            plugin='pillow',
+            extension='.tif',
+            compression='raw',
+        )
 
 
 def _write_index_row(directory, row, mode='a'):
@@ -400,7 +413,7 @@ def _frame_name(roles, acquisition_order, sample, exposure_role):
     if sample is not None and (type(sample) is not int or sample < 1):
         raise ValueError('Sample must be a positive integer when known.')
 
-    if exposure_role is None and 'A' in roles:
+    if exposure_role is None:
         return f'unpaired_{acquisition_order:06d}.tif'
     if exposure_role not in roles or sample is None:
         message = 'Supply a known sample and an exposure role from the plan.'
@@ -456,6 +469,21 @@ class RunDataset:
         """
         self._run.close()
 
+    def write_yaml(self, name, document):
+        """
+        Publish experiment.yaml once or atomically update run.yaml.
+
+        Both names are relative to the open run directory. Serialization
+        and publication errors propagate to the capture controller.
+        """
+        if name not in ('experiment.yaml', 'run.yaml'):
+            raise ValueError('Unknown acquisition metadata file.')
+
+        contents = yaml.safe_dump(document, sort_keys=False, allow_unicode=True)
+        self._run.verify_path(self.folder)
+        with _staged_output(self._run, Path(name), replace=name == 'run.yaml') as stream:
+            stream.write(contents.encode('utf-8'))
+
     def save_frame(
         self,
         pixels,
@@ -471,7 +499,7 @@ class RunDataset:
         Supply a two-dimensional NumPy array of unsigned samples matching
         the assigned camera_slot. acquisition_order and known sample
         numbers start at one for each camera. Use a plan exposure_role,
-        or None for an unresolved A/B exposure. Its sample may be None.
+        or None for an unresolved exposure. Its sample may be None.
 
         Returns the published TIFF path. Invalid pixels or identities
         raise ValueError. Filename collisions raise FileExistsError.

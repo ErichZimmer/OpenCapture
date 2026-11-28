@@ -1,7 +1,10 @@
 import copy
+import csv
 import io
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -13,6 +16,7 @@ import yaml
 
 from opencapture.__main__ import main
 from opencapture.adapter_registry import AdapterRegistry
+from opencapture.dataset import read_frame
 from opencapture.user_state import UserState
 from tests.test_experiment import experiment_document, redirected_app_data
 
@@ -26,6 +30,87 @@ class CommandTests(unittest.TestCase):
         self.destination.mkdir()
         self.path = self.root / 'experiment.yaml'
         self.argv = ['validate', str(self.path), '--projects', str(self.root)]
+
+    def test_run_all_modes_with_four_camera_streams(self):
+        document = experiment_document()
+        prototype = document['cameras'].pop()
+        for index in range(4):
+            slot = f'cam{index}'
+            camera = {**copy.deepcopy(prototype), 'alias': slot, 'serial': f'S{index}'}
+            document['cameras'].append(camera)
+            document['opensync']['outputs'][index + 1] = f'camera-{index}'
+        document['cameras'][2]['pixel_format'] = 'Mono12'
+
+        for mode, spacing, roles in (
+            ('double_exposure_ab', 400, ['A', 'B']),
+            ('single_exposure', None, ['single_exposure']),
+            ('autocorrelation', 60, ['autocorrelation']),
+        ):
+            with self.subTest(mode=mode):
+                document['capture'].update(mode=mode, samples=2, interframe_us=spacing)
+                self.path.write_text(yaml.safe_dump(document), encoding='utf-8')
+                args = ['run', str(self.path), '--simulate', '--projects', str(self.root)]
+                run = subprocess.run(
+                    [sys.executable, '-B', '-m', 'opencapture', *args],
+                    env={**os.environ, 'OPENCAPTURE_HOST_LOCK': str(self.root / 'host.lock')},
+                    capture_output=True,
+                    text=True,
+                    timeout=45,
+                )
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+                lines = run.stdout.splitlines()
+                run_id = lines[0].removeprefix('Run ')
+                self.assertIn('Finalized success 2/2', lines)
+                folder = Path(lines[-1].removeprefix('Output directory: '))
+                self.assertEqual(folder.parent, self.destination.resolve())
+
+                effective = yaml.safe_load((folder / 'experiment.yaml').read_bytes())
+                self.assertEqual(effective['sequence']['frame_roles'], roles)
+                report = yaml.safe_load((folder / 'run.yaml').read_bytes())
+                self.assertEqual(report['run_id'], run_id)
+                self.assertEqual(report['outcome'], 'success')
+                phases = ['Preparing', 'Armed', 'Acquiring', 'Draining', 'Finalized']
+                self.assertEqual(list(report['timestamps']), phases)
+
+                with (folder / 'frames.csv').open(encoding='utf-8', newline='') as index_file:
+                    rows = list(csv.DictReader(index_file))
+                self.assertEqual(len(rows), 4 * 2 * len(roles))
+                for index in range(4):
+                    slot = f'cam{index}'
+                    camera = report['cameras'][slot]
+                    self.assertEqual(camera['serial'], f'S{index}')
+                    count = 2 * len(roles)
+                    counts = [camera[key] for key in ('expected', 'received', 'saved')]
+                    self.assertEqual(counts, [count] * 3)
+
+                    stream = [row for row in rows if row['camera_slot'] == slot]
+                    self.assertEqual(len(stream), count)
+                    for order, row in enumerate(stream, 1):
+                        offset, role_index = divmod(order - 1, len(roles))
+                        sample = offset + 1
+                        self.assertEqual(row['acquisition_order'], str(order))
+                        self.assertEqual(row['sample'], str(sample))
+                        self.assertEqual(row['exposure_role'], roles[role_index])
+
+                        pixels = read_frame(folder / row['path'])
+                        peak = 4095 if index == 2 else 255
+                        self.assertEqual(pixels.tolist(), [[index, sample], [order, peak]])
+
+    def test_finalized_failure_returns_nonzero_and_reports_the_cause(self):
+        self.path.write_text(yaml.safe_dump(experiment_document()), encoding='utf-8')
+        args = ['run', str(self.path), '--simulate', '--projects', str(self.root)]
+        with (
+            patch('opencapture.__main__.SimulatedDevices') as devices,
+            redirect_stdout(io.StringIO()) as output,
+            redirect_stderr(io.StringIO()) as errors,
+        ):
+            devices.return_value.status.return_value = 'PROGRAM FAILURE'
+            self.assertEqual(main(args), 1)
+
+        self.assertIn('Finalized failure', output.getvalue())
+        self.assertIn('PROGRAM FAILURE', errors.getvalue())
+        devices.return_value.start.assert_not_called()
 
     def test_validate_modes_with_no_acquisition_or_dataset_writes(self):
         document = experiment_document()

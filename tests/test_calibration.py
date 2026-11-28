@@ -1,6 +1,9 @@
 import io
 import json
+import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -9,12 +12,14 @@ from pathlib import Path
 from uuid import uuid4
 from unittest.mock import patch
 
+import yaml
 from PIL import Image
 
 from functools import partial
 from opencapture.app import create_app as application_factory
 from opencapture.calibration_dataset import CalibrationDataset
 from opencapture.capture_rig import BaslerOpenSyncRig, FixtureRig, SynchronizationLost
+from tests.test_experiment import experiment_document
 
 
 create_app = partial(application_factory, demo=True)
@@ -47,6 +52,45 @@ class CalibrationTests(unittest.TestCase):
         response = self.post(action, data)
         self.assertEqual(response.status_code, 200, response.json)
         return response.json
+
+    def test_calibration_excludes_cli_run_until_close(self):
+        destination = self.root / 'runs'
+        destination.mkdir()
+        path = self.root / 'experiment.yaml'
+        path.write_text(yaml.safe_dump(experiment_document()), encoding='utf-8')
+
+        args = [
+            sys.executable,
+            '-B',
+            '-m',
+            'opencapture',
+            'run',
+            str(path),
+            '--simulate',
+            '--projects',
+            str(self.root),
+        ]
+        environment = {**os.environ, 'OPENCAPTURE_HOST_LOCK': str(self.host_lock)}
+
+        def cli():
+            return subprocess.run(
+                args,
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=45,
+            )
+
+        self.good('')
+        busy = cli()
+        self.assertNotEqual(busy.returncode, 0)
+        self.assertIn('capture host is busy', busy.stderr)
+        self.assertEqual(list(destination.iterdir()), [])
+
+        self.good('close')
+        finished = cli()
+        self.assertEqual(finished.returncode, 0, finished.stdout + finished.stderr)
+        self.assertIn('Finalized success', finished.stdout)
 
     def wait_for(self, predicate):
         deadline = time.monotonic() + 3

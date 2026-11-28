@@ -2,19 +2,22 @@ import argparse
 import json
 import os
 import sys
-import tempfile
 from importlib import import_module
 from pathlib import Path
+from uuid import uuid4
 
 from filelock import Timeout
 
+from .acquisition import AcquisitionController
 from .adapter_registry import ADAPTER_EXPORTS, AdapterRegistry
 from .app import create_app
 from .capture_rig import BaslerOpenSyncRig, FixtureRig
 from .discovery import DeviceInventory
 from .experiment import load_experiment
 from .hardware import hardware_rig_factory
-from .project_folders import app_data_root, default_project_root, outside_state
+from .host import capture_lock_path
+from .project_folders import app_data_root, default_project_root
+from .simulated_acquisition import SimulatedDevices
 from .store import ROOT
 from .user_state import MANIFEST, UserState
 from .validation import ProjectError
@@ -25,12 +28,22 @@ def main(argv=None):
     commands = parser.add_subparsers(dest='command', required=True)
     serve = commands.add_parser('serve', help='open the local project workspace')
     validate = commands.add_parser('validate', help='print a resolved experiment plan')
-    validate.add_argument('experiment', metavar='experiment.yaml')
-    validate.add_argument(
-        '--projects',
-        metavar='DIRECTORY',
-        help='authorized capture root',
+    run = commands.add_parser('run', help='record a simulated capture')
+
+    run.add_argument(
+        '--simulate',
+        action='store_true',
+        required=True,
+        help='use deterministic simulated devices',
     )
+    for command in (validate, run):
+        command.add_argument('experiment', metavar='experiment.yaml')
+        command.add_argument(
+            '--projects',
+            metavar='DIRECTORY',
+            help='authorized capture root',
+        )
+
     commands.add_parser('devices', help='list devices using identification queries')
     _serve_options(serve)
 
@@ -41,13 +54,17 @@ def main(argv=None):
     args = parser.parse_args(arguments)
 
     try:
-        if args.command == 'validate':
+        if args.command in ('validate', 'run'):
             root = (
                 args.projects
                 or os.environ.get('OPENCAPTURE_PROJECT_ROOT')
                 or default_project_root(app_data_root())
             )
-            plan = load_experiment(args.experiment, {ROOT['id']: root})
+            roots = {ROOT['id']: root}
+            plan = load_experiment(args.experiment, roots)
+            if args.command == 'run':
+                return _run_capture(plan, roots)
+
             print(json.dumps(plan.as_dict(), indent=2))
         elif args.command == 'devices':
             print(json.dumps(_discover_devices(), indent=2))
@@ -57,6 +74,35 @@ def main(argv=None):
         parser.error(str(error))
 
 
+def _run_capture(plan, roots):
+    controller = AcquisitionController(roots, SimulatedDevices)
+    run_id = str(uuid4())
+    snapshot = controller.start(run_id, plan)
+    print(f'Run {run_id}', flush=True)
+
+    try:
+        previous = None
+        while snapshot.state != 'Finalized':
+            progress = (snapshot.state, snapshot.completed_samples)
+            if progress != previous:
+                count = f'{snapshot.completed_samples}/{snapshot.samples}'
+                print(f'{snapshot.state} {count}', flush=True)
+                previous = progress
+
+            snapshot = controller.wait_for_change(snapshot)
+    except KeyboardInterrupt:
+        controller.stop(run_id)
+        snapshot = controller.wait(run_id)
+
+    print(f'Finalized {snapshot.outcome} {snapshot.completed_samples}/{snapshot.samples}')
+    if snapshot.output_directory:
+        print(f'Output directory: {snapshot.output_directory}')
+    for fault in snapshot.faults:
+        print(fault, file=sys.stderr)
+
+    return 0 if snapshot.outcome == 'success' else 1
+
+
 def _discover_devices():
     state_root = app_data_root()
     registry = None
@@ -64,11 +110,7 @@ def _discover_devices():
         state = UserState(state_root, initialize=False)
         registry = AdapterRegistry(state)
 
-    lock = os.environ.get('OPENCAPTURE_HOST_LOCK')
-    if not lock:
-        lock = Path(tempfile.gettempdir()) / 'opencapture-acquisition.lock'
-
-    inventory = DeviceInventory(outside_state(lock, state_root), registry)
+    inventory = DeviceInventory(capture_lock_path(state_root=state_root), registry)
     return inventory.snapshot(refresh=True)
 
 
@@ -167,4 +209,4 @@ def _serve(parser, args):
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

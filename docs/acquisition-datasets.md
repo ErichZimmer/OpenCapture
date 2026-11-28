@@ -1,7 +1,8 @@
 # Acquisition TIFFs and frame index
 
 Each capture run gets a fresh `run_…` directory under the destination in
-its validated plan. The directory contains `frames.csv` and `images/`.
+its validated plan. A controller run contains `experiment.yaml`,
+`run.yaml`, `frames.csv` and `images/`.
 To open an indexed TIFF, join the run directory with the row's `path`.
 
 ## Saving and reading a frame
@@ -55,9 +56,9 @@ from the single owner of the run. The writer records the supplied identity.
 | `single_exposure` or `autocorrelation` | `images/cam2/frame_000003.tif` | `images/cam2_frame_000003.tif` |
 | `A` | `images/cam2/pair_000003_a.tif` | `images/cam2_pair_000003_a.tif` |
 | `B` | `images/cam2/pair_000003_b.tif` | `images/cam2_pair_000003_b.tif` |
-| Unresolved A/B role at order 5 | `images/cam2/unpaired_000005.tif` | `images/cam2_unpaired_000005.tif` |
+| Unresolved frame at order 5 | `images/cam2/unpaired_000005.tif` | `images/cam2_unpaired_000005.tif` |
 
-For an unresolved A/B exposure, pass `exposure_role=None`. Pass the sample
+For an unresolved exposure, pass `exposure_role=None`. Pass the sample
 number if known, or `sample=None`. The filename uses acquisition order
 and the CSV leaves each unknown field empty.
 
@@ -72,3 +73,38 @@ its final name, then appends the row. An encoding or publication failure
 leaves earlier images and index rows intact. A filename collision raises
 `FileExistsError`. An index I/O failure propagates to the controller and
 leaves the published TIFF available.
+
+## Run metadata and partial samples
+
+`experiment.yaml` contains the resolved plan, including equipment profiles,
+the programmed sequence, camera serials and the expected frame counts.
+`run.yaml` initially records Preparing. The controller replaces it after
+draining and closing the devices. The final report records the run ID,
+state timestamps in UTC, device observations, faults and the outcome.
+For each slot, `received` counts delivered images and `saved` counts
+successful TIFF and index writes, including unpaired images.
+
+A completed sample has every required role from every assigned stream.
+In Double Exposure the controller waits for matching A and B frames
+on all cameras before publishing the sample. An index or role mismatch
+stops the sequence. Frames from the unresolved sample and later uncertain
+frames retain their per-camera acquisition order with empty sample and
+role fields. Completed TIFFs remain available after a stop or failure.
+
+An operator or observed physical stop records an abort. An overtrigger
+marks the run failed under both policies. The `stop` policy requests a
+device stop and `continue` lets the sequence finish. Both retain
+recoverable frames. The controller allows five seconds for a terminal
+device observation and draining, checking the deadline between adapter
+polls and synchronous writes. If the device fails to finish, the controller
+requests a stop once and allows up to five seconds to confirm it.
+Each new run checks for a fresh quiescent device before programming.
+Only observed execution, a confirmed idle finish and exact valid frame
+counts produce success.
+
+Host applications can keep one `AcquisitionController(roots, device_factory)`
+and submit a validated plan with `start(run_id, plan)`. The returned snapshot
+is immutable. Use `snapshot(run_id)` to read progress, `stop(run_id)` to
+request an operator stop and `wait(run_id)` to read the final outcome after
+cleanup. Repeating an intent for the same ID cannot launch a second worker
+or stop another run.

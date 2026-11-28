@@ -216,6 +216,24 @@ A saved A/B setup with 300 µs exposures and 60 µs interframe time fails
 validation because B would start during A. Set **Interframe time (µs)**
 to allow the exposure and the camera profile's recovery time.
 
+## Running a simulation
+
+`opencapture run experiment.yaml --simulate --projects DIRECTORY`
+records the experiment under its selected destination. Omit `--projects`
+to use the same root selection as `validate`. Set `save_tiffs: true` for
+a recorded run. Each assigned slot has a separate simulated camera stream.
+
+The command prints the run ID, progress in complete samples, the final
+outcome and the dataset directory. Exit status 0 means finalized success.
+An aborted or failed capture exits with status 1. A rejected command,
+invalid experiment or busy host exits with status 2.
+
+Software start follows writer and camera readiness. With `start: physical`,
+the fixture simulates the button press after an idle poll. The controller
+waits up to five seconds for an active status or a frame from an armed
+stream. Press Ctrl+C to request one stop and wait for draining. The CLI,
+web calibration utility and discovery share `OPENCAPTURE_HOST_LOCK`.
+
 ## Device inventory and server
 
 `opencapture devices` prints the host inventory and any discovery issues.
