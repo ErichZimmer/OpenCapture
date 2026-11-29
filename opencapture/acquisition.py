@@ -233,9 +233,13 @@ class _DatasetWriter:
             child.close()
 
     def wait_ready(self):
-        if not self.connection.poll(10):
-            raise RuntimeError('Frame writer did not become ready.')
-        self.connection.recv()
+        try:
+            if not self.connection.poll(10):
+                raise RuntimeError('Frame writer did not become ready.')
+            self.connection.recv()
+        except (EOFError, OSError) as error:
+            message = 'Dataset writer disconnected before it was ready.'
+            raise _WriterDisconnected(message) from error
 
     def exchange(self, operation, args, kwargs):
         try:
@@ -488,13 +492,9 @@ class _Run:
         role = self.roles[role_index]
 
         stopping = self.abort_source or self.stop_requested.is_set() or self.stop_sent
-        if stopping and frame.sample is None and frame.role is None:
-            self.match_through = min(self.match_through, offset)
-            return
-
-        # Once pairing is uncertain, a missing label cannot establish a
-        # mismatch. An explicit conflicting index or role still can.
-        needs_identity = sample <= self.match_through
+        # An interrupted exposure may carry either part of its identity.
+        # A supplied index or role must still agree with the stream.
+        needs_identity = not stopping and sample <= self.match_through
         check_sample = needs_identity or frame.sample is not None
         check_role = needs_identity or frame.role is not None
         wrong_sample = type(frame.sample) is not int or frame.sample != sample
@@ -504,6 +504,8 @@ class _Run:
                 f'role {frame.role}, expected sample {sample} role {role}.'
             )
             self.fault(message)
+            self.match_through = min(self.match_through, offset)
+        elif stopping and (frame.sample is None or frame.role is None):
             self.match_through = min(self.match_through, offset)
 
     def camera_fault(self, camera, event, *, ordered):
@@ -858,6 +860,18 @@ class _Run:
             raise
 
     def acquire(self, image_layout):
+        # A console interrupt can terminate a spawning child before it
+        # installs its signal handler. No dataset request has been sent.
+        for attempt in range(2):
+            try:
+                self.open_writer()
+                break
+            except _WriterDisconnected:
+                if self.stop_requested.is_set():
+                    return
+                if attempt:
+                    raise
+
         self.dataset = self.run_metadata_io(
             _allocate_dataset,
             self.plan,
@@ -922,17 +936,18 @@ class _Run:
         return unpublished
 
     def recover_writer(self):
-        self.writer_restarted = True
         outstanding = list(self.writes)
         for write in outstanding:
             write.future.cancel()
 
         self.close_writer(terminate=True)
-        self.writes.clear()
+        self.writer_restarted = True
         unpublished = self.reconcile_index(outstanding)
         if unpublished is None:
+            self.writer_expired = True
             return
 
+        self.writes.clear()
         self.writer_expired = False
         self.write_failed = True
         for write in outstanding:
@@ -940,7 +955,7 @@ class _Run:
                 self.submit_frame(write)
 
     def finish_writes(self):
-        if self.writer is None:
+        if self.writer is None or self.writer_closing:
             return
 
         complete = min(camera.received for camera in self.cameras) // len(self.roles)
@@ -962,9 +977,10 @@ class _Run:
 
                 wait([self.writes[0].future], timeout=0.05)
                 self.collect_writes()
-                self.controller._publish(self.snapshot())
+                if self.state != 'Finalized':
+                    self.controller._publish(self.snapshot())
         finally:
-            if self.writes or self.writer_expired:
+            if not self.writer_closing and (self.writes or self.writer_expired):
                 self.close_writer(terminate=True)
 
         if self.writer_expired or self.write_failed:
@@ -1000,6 +1016,16 @@ class _Run:
             self.dataset.close()
             self.dataset_closed = True
 
+    def verify_report(self, report):
+        try:
+            return self.run_metadata_io(_report_matches, report)
+        except Exception:
+            if self.writer_closing:
+                raise
+
+        # Read once more on a fresh connection after a transient I/O error.
+        return self.run_metadata_io(_report_matches, report)
+
     def persist_report(self):
         try:
             if self.dataset is None:
@@ -1018,7 +1044,7 @@ class _Run:
                     write_error = error
 
                 try:
-                    if self.run_metadata_io(_report_matches, report):
+                    if self.verify_report(report):
                         return
                 except Exception as read_error:
                     message = f'{write_error}. Could not verify run.yaml: {read_error}'
@@ -1138,10 +1164,11 @@ class AcquisitionController:
             except Exception as error:
                 run.fault(f'Could not drain writer: {error}')
 
-            try:
-                run.close_dataset()
-            except Exception as error:
-                run.fault(f'Could not close dataset: {error}')
+            if not run.writer_closing:
+                try:
+                    run.close_dataset()
+                except Exception as error:
+                    run.fault(f'Could not close dataset: {error}')
 
             with self.condition:
                 run.finalize()
@@ -1195,11 +1222,19 @@ class AcquisitionController:
                 raise ProjectError(' '.join(errors), 409)
 
             try:
-                run.close_writer(terminate=True)
+                if run.writes and not run.dataset_closed:
+                    run.recover_writer()
+                    if run.writer_expired:
+                        message = 'Outstanding frame writes could not be reconciled.'
+                        raise RuntimeError(message)
+                    run.finish_writes()
+                else:
+                    run.close_writer(terminate=True)
+
+                run.close_dataset()
                 if run.report_pending:
                     run.persist_report()
                     run.report_pending = False
-                run.close_dataset()
                 self.host.release()
             except Exception as error:
                 raise ProjectError(f'Capture host cleanup failed: {error}', 409) from error

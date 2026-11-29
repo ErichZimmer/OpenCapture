@@ -223,12 +223,17 @@ records the experiment under its selected destination. Omit `--projects`
 to use the same root selection as `validate`. Set `save_tiffs: true` for
 a recorded run. Each assigned slot has a separate simulated camera stream.
 Free-run simulations use the programmed repetition frequency and A/B spacing
-on the same monotonic clock as the controller. Frames due between status
-polls remain available for each stream to read. In both timing modes the
-synchronizer stays active through the end of the final programmed light
-pulse, including the second pulse within an autocorrelation image. A stop
-between pulses preserves the interrupted image as unpaired in
-`frames.csv` and excludes it from the completed sample count.
+on the same monotonic clock as the controller. Each stream records camera
+edges from the moment it arms. A camera that misses an earlier trigger
+keeps the original sample and role of subsequent exposures. Frames due
+between status polls remain available to the armed cameras.
+
+A simulated frame receives its exposure role after the programmed light
+pulse ends. The synchronizer stays active through the last pulse in the
+sequence. An autocorrelation frame requires both pulses. If capture
+stops between a camera edge and the end of its illumination, the dataset
+keeps the interrupted sample's images as unpaired. In Double Exposure
+this includes A when B's pulse was interrupted.
 
 For hardware timing, the fixture offers one external input on each
 running poll while it is waiting for a trigger. It skips the configured

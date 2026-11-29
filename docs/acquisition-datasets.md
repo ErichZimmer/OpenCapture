@@ -118,7 +118,10 @@ also drains a camera whose arm acknowledgement was lost. It checks the
 device status after programming for both start modes and again before a
 software start. A fresh physical abort cancels the pending start. The
 controller reads the current device status before classifying interrupted
-frames or stream ends received in the same poll. The operator can read
+frames or stream ends received in the same poll. An interrupted frame
+can supply just a sample index or exposure role. When the supplied field
+matches the expected exposure, the frame is saved as unpaired. A
+conflicting field is recorded as a fault. The operator can read
 progress and request a stop while a start acknowledgement is pending.
 
 After observing execution in free-run mode, the controller allows one
@@ -166,7 +169,8 @@ Index reconciliation and final report publication each have a five-second
 I/O deadline. If reconciliation fails, the saved
 counts reflect acknowledged writes and the report records the fault.
 If final report publication loses its acknowledgement, the controller
-reads back the intended report under the same I/O deadline. An exact
+reads back the intended report. A read error gets one more read on a
+fresh writer connection, with the same deadline per attempt. An exact
 match confirms publication. If the report differs or is absent, the
 controller attempts to publish a failure report and exposes the failure
 through the CLI and snapshot. Unavailable storage can leave the previous
@@ -189,5 +193,7 @@ A device, dataset, writer or host cleanup error finalizes the run with
 a failure. The controller keeps the reservation while cleanup is
 uncertain. Call `retry_cleanup(run_id)` on that controller after resolving
 the error. If the previous writer's exit was uncertain, cleanup confirms
-its exit before revising `run.yaml` and releasing the host. The final
-report retains the original failure.
+its exit and reconciles outstanding writes against `frames.csv` and the
+published TIFFs. It saves retained frames whose files and rows are both
+absent, updates the counts in `run.yaml` and the snapshot, then releases
+the host. The final report retains the original failure.

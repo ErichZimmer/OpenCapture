@@ -28,6 +28,7 @@ class SimulatedCamera:
         return self.end_order is not None
 
     def arm(self):
+        self.first_edge = self.sync.current_edges()
         self.armed = True
 
     def read_event(self):
@@ -38,15 +39,17 @@ class SimulatedCamera:
             raise RuntimeError(f'{self.slot} is not armed.')
         if self.finishing and self.order >= self.end_order:
             return StreamEvent.DRAINED
-        if self.order >= self.sync.edges:
+
+        edge = self.first_edge + self.order
+        if edge >= self.sync.edges:
             return None
 
         roles = self.sync.roles
-        awaiting_pulse = roles == ('autocorrelation',) and self.order >= self.sync.illuminated
+        awaiting_pulse = edge >= self.sync.illuminated
         if awaiting_pulse and not self.finishing:
             return None
 
-        sample_index, role_index = divmod(self.order, len(roles))
+        sample_index, role_index = divmod(edge, len(roles))
         self.order += 1
 
         peak = (1 << self.bits) - 1
@@ -62,7 +65,7 @@ class SimulatedCamera:
 
     def finish(self):
         if not self.finishing:
-            self.end_order = self.sync.edges
+            self.end_order = self.sync.current_edges() - self.first_edge
 
     def close(self):
         self.armed = False
@@ -83,6 +86,15 @@ class SimulatedDevices:
         self.offsets = [
             event['offset_us'] / 1_000_000 for event in events if event['camera_outputs']
         ]
+        pulse_ends = [
+            (event['offset_us'] + event['illumination_duration_us']) / 1_000_000
+            for event in events
+            if event['illumination_output'] is not None
+        ]
+        # Both autocorrelation pulses illuminate the same camera frame.
+        if self.roles == ('autocorrelation',):
+            pulse_ends = pulse_ends[-1:]
+        self.light_offsets = pulse_ends
         self.sample_duration = sample_end_us(events) / 1_000_000
 
         capture = plan['capture']
@@ -109,17 +121,18 @@ class SimulatedDevices:
     def open_camera(self, camera):
         return SimulatedCamera(self, camera)
 
-    def _update_timed_edges(self, now):
-        elapsed = now - self.running_since
+    def _timed_count(self, elapsed, offsets):
         due = 0
-        for offset in self.offsets:
+        for offset in offsets:
             periods = math.floor((elapsed - offset) * self.frequency)
             due += max(0, periods + 1 - self.warm_up)
 
-        self.edges = min(self.total, due)
-        if self.roles == ('autocorrelation',):
-            periods = math.floor((elapsed - self.sample_duration) * self.frequency)
-            self.illuminated = min(self.edges, max(0, periods + 1 - self.warm_up))
+        return min(self.total, due)
+
+    def _update_timed_edges(self, now):
+        elapsed = now - self.running_since
+        self.edges = self._timed_count(elapsed, self.offsets)
+        self.illuminated = self._timed_count(elapsed, self.light_offsets)
 
     def _external_input(self, now):
         if self.skips_left:
@@ -139,9 +152,11 @@ class SimulatedDevices:
             return
 
         due = sum(now >= self.first_edge_at + offset for offset in self.offsets)
+        lit = sum(now >= self.first_edge_at + offset for offset in self.light_offsets)
         self.edges = self.sample_base + due
+        self.illuminated = self.sample_base + lit
+
         if now >= self.first_edge_at + self.sample_duration:
-            self.illuminated = self.edges
             self.first_edge_at = None
 
     def status(self):
@@ -181,7 +196,7 @@ class SimulatedDevices:
     def start(self):
         self.state = 'ARMING'
 
-    def stop(self):
+    def current_edges(self):
         if self.state == 'RUNNING':
             now = self.clock()
             if self.frequency is None:
@@ -189,6 +204,10 @@ class SimulatedDevices:
             else:
                 self._update_timed_edges(now)
 
+        return self.edges
+
+    def stop(self):
+        self.current_edges()
         self.physical_wait = None
         self.state = 'ABORT_REQUESTED'
 

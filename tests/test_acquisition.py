@@ -279,7 +279,15 @@ class AcquisitionTests(unittest.TestCase):
                 return replace(frame, sample=1)
             return frame
 
+        def status():
+            # Deliver the mismatch while a device stop can still take effect.
+            if self.sync.state == 'DISARMING':
+                if self.streams['cam7'].order < self.sync.total:
+                    return 'DISARMING'
+            return self.sync.status()
+
         self.reads['cam7'] = skew_last_index
+        self.devices.status.side_effect = status
         report, rows = self.capture()
         self.assertEqual(report['outcome'], 'failure')
         self.assertEqual(report['completed_samples'], 1)
@@ -393,6 +401,7 @@ class AcquisitionTests(unittest.TestCase):
                 states.append(state)
                 if len(states) == 4:
                     self.sync.edges = self.sync.total
+                    self.sync.illuminated = self.sync.total
             return 'IDLE'
 
         self.devices.status.side_effect = short_status
@@ -1200,7 +1209,7 @@ class AcquisitionTests(unittest.TestCase):
 
         def stop():
             self.sync.stop()
-            self.sync.edges = 4
+            self.sync.edges = self.sync.illuminated = 4
 
         self.pause = hold_at_first_pair
         self.reads = {'cam0': buffered_tail, 'cam7': buffered_tail}
@@ -1240,7 +1249,7 @@ class AcquisitionTests(unittest.TestCase):
 
         def stop():
             self.sync.stop()
-            self.sync.edges = 4
+            self.sync.edges = self.sync.illuminated = 4
 
         self.pause = hold_first_pair
         self.devices.stop.side_effect = stop
@@ -1831,22 +1840,34 @@ class AcquisitionTests(unittest.TestCase):
     def test_physical_abort_and_interrupted_frame_in_the_same_poll(self):
         def interrupted(camera, read):
             packet = read()
-            if isinstance(packet, Frame):
+            if isinstance(packet, Frame) and camera.order == 1:
                 self.sync.state = 'ABORTED'
-                return replace(packet, sample=None, role=None)
+                return replace(packet, sample=sample, role=role)
             return packet
 
         self.document['capture']['start'] = 'physical'
         self.reads['cam7'] = interrupted
-        report, rows = self.capture_streams()
+        cases = (
+            (None, None, 'abort'),
+            (1, None, 'abort'),
+            (None, 'A', 'abort'),
+            (99, None, 'failure'),
+            (None, 'B', 'failure'),
+        )
+        for sample, role, outcome in cases:
+            with self.subTest(sample=sample, role=role):
+                self.run_id = str(uuid4())
+                self.devices.reset_mock()
+                self.sync.state = 'IDLE'
+                report, rows = self.capture_streams()
 
-        self.devices.stop.assert_not_called()
-        self.assertEqual(report['outcome'], 'abort')
-        self.assertEqual(report['abort_source'], 'synchronizer')
-        self.assertEqual(report['faults'], [])
-        self.assertEqual(report['completed_samples'], 0)
-        self.assertTrue(rows)
-        self.assertTrue(all('unpaired_' in row['path'] for row in rows))
+                self.devices.stop.assert_not_called()
+                self.assertEqual(report['outcome'], outcome)
+                self.assertEqual(report['abort_source'], 'synchronizer')
+                self.assertEqual(bool(report['faults']), outcome == 'failure')
+                self.assertEqual(report['completed_samples'], 0)
+                self.assertTrue(rows)
+                self.assertTrue(all('unpaired_' in row['path'] for row in rows))
 
     def test_stream_end_and_first_idle_in_the_same_poll(self):
         ended = set()
@@ -1934,9 +1955,39 @@ class AcquisitionTests(unittest.TestCase):
         report, rows = self.capture_streams()
 
         self.devices.start.assert_not_called()
-        self.assertEqual(report['outcome'], 'success')
+        self.assertTrue(report['started'])
         self.assertIn('Acquiring', report['timestamps'])
-        self.assertEqual(len(rows), 8)
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertEqual(report['completed_samples'], 0)
+        self.assertEqual(rows, [])
+
+    def test_physical_trigger_between_arms_keeps_global_exposure_roles(self):
+        def open_camera(assignment):
+            if self.streams:
+                # The button starts the sequence after just one camera arms.
+                self.assertEqual(self.sync.status(), 'ARMING')
+                self.elapsed += 0.05
+            return self.open_camera(assignment)
+
+        self.document['capture'].update(
+            start='physical',
+            samples=1,
+            interframe_us=100_000,
+        )
+        self.devices.open_camera.side_effect = open_camera
+        report, rows = self.capture_streams()
+
+        first, late = self.streams
+        self.devices.start.assert_not_called()
+        self.assertTrue(report['started'])
+        self.assertEqual(report['outcome'], 'failure')
+        mismatch = f'{late} frame 1 supplied sample 1 role B'
+        self.assertIn(mismatch, ' '.join(report['faults']))
+        self.assertEqual(report['cameras'][first]['received'], 2)
+        self.assertEqual(report['cameras'][late]['received'], 1)
+        self.assertEqual(report['completed_samples'], 0)
+        self.assertEqual(len(rows), 3)
+        self.assertTrue(all('unpaired_' in row['path'] for row in rows))
 
     def test_new_abort_after_program_clears_old_latch(self):
         def open_camera(assignment):
@@ -2109,6 +2160,79 @@ class AcquisitionTests(unittest.TestCase):
                 self.assertEqual(len(rows), 2)
                 self.assertTrue(all('unpaired_' in row['path'] for row in rows))
                 self.assertTrue(all(row['exposure_role'] == '' for row in rows))
+
+    def test_stop_after_camera_edge_before_delayed_light(self):
+        for camera in self.document['cameras']:
+            camera['profile']['triggerDelayUs'] = 100_000
+
+        def before_final_light():
+            if self.sync.edges == self.sync.total and self.elapsed >= stop_at:
+                self.controller.stop(self.run_id)
+
+        self.on_tick = before_final_light
+        for mode in ('single_exposure', 'double_exposure_ab'):
+            paired = mode == 'double_exposure_ab'
+            stop_at = 0.45 if paired else 0.05
+            for timing in ('free_run', 'hardware'):
+                with self.subTest(mode=mode, timing=timing):
+                    hardware = timing == 'hardware'
+                    trigger = 'rising' if hardware else 'disabled'
+                    self.document['opensync']['trigger'] = [trigger]
+                    self.document['capture'].update(
+                        mode=mode,
+                        samples=1,
+                        timing=timing,
+                        interframe_us=400_000 if paired else None,
+                        repetition_frequency_hz=None if hardware else 1,
+                    )
+                    self.run_id = str(uuid4())
+                    self.elapsed = 0
+                    self.devices.reset_mock()
+                    report, rows = self.capture_streams()
+
+                    self.assertEqual(report['outcome'], 'abort')
+                    self.assertEqual(report['faults'], [])
+                    self.assertEqual(report['completed_samples'], 0)
+                    self.assertEqual(len(rows), 4 if paired else 2)
+                    self.assertTrue(all('unpaired_' in row['path'] for row in rows))
+
+    def test_cleanup_reconciles_and_finishes_unacknowledged_frames(self):
+        entered = self.processes.Event()
+        release = self.processes.Semaphore(0)
+        self.controller.write_timeout = 1
+        stall = partial(stall_first_attempt, entered, release)
+        plan = self.plan()
+
+        with instrument_writer(after=stall):
+            try:
+                with patch.object(
+                    acquisition._DatasetWriter,
+                    'close',
+                    side_effect=OSError('writer exit unconfirmed'),
+                ):
+                    self.controller.start(self.run_id, plan)
+                    final = self.controller.wait(self.run_id)
+
+                self.assertTrue(entered.is_set())
+                self.assertTrue(self.controller.host.is_locked)
+                self.assertEqual(final.outcome, 'failure')
+                self.assertEqual(sum(camera.saved for camera in final.cameras), 0)
+                self.assertEqual(sum(camera.received for camera in final.cameras), 8)
+                self.controller.retry_cleanup(self.run_id)
+            finally:
+                release.release()
+
+        report, rows = self.results()
+        snapshot = self.controller.snapshot(self.run_id)
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertIn('writer exit unconfirmed', ' '.join(snapshot.faults))
+        self.assertEqual(report['completed_samples'], snapshot.completed_samples)
+        self.assertEqual(snapshot.completed_samples, 2)
+        self.assertEqual(len({row['path'] for row in rows}), 8)
+        for counts in snapshot.cameras:
+            self.assertEqual(counts.saved, 4)
+            self.assertEqual(report['cameras'][counts.slot]['saved'], counts.saved)
+        self.assertFalse(self.processes.active_children())
 
     def test_unconfirmed_writer_exit_revises_report_when_cleanup_succeeds(self):
         close = acquisition._DatasetWriter.close

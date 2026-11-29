@@ -20,7 +20,7 @@ from unittest.mock import patch
 import yaml
 
 from opencapture.__main__ import main
-from opencapture.acquisition import AcquisitionController
+from opencapture.acquisition import AcquisitionController, _serve_writer
 from opencapture.adapter_registry import AdapterRegistry
 from opencapture.dataset import RunDataset, read_frame
 from opencapture.simulated_acquisition import SimulatedDevices
@@ -29,10 +29,7 @@ from tests.test_acquisition import LostReportAcknowledgement, instrument_writer
 from tests.test_experiment import experiment_document, redirected_app_data
 
 
-def interrupt_first_write(cli_pid, stopped, identity):
-    if identity['acquisition_order'] != 1:
-        return
-
+def interrupt_console(cli_pid):
     if os.name == 'nt':
         members = (ctypes.c_ulong * 8)()
         count = ctypes.windll.kernel32.GetConsoleProcessList(members, len(members))
@@ -44,8 +41,31 @@ def interrupt_first_write(cli_pid, stopped, identity):
             raise RuntimeError('The CLI needs its own test process group.')
         os.killpg(cli_pid, signal.SIGINT)
 
+
+def interrupt_first_write(cli_pid, stopped, identity):
+    if identity['acquisition_order'] != 1:
+        return
+
+    interrupt_console(cli_pid)
     if not stopped.wait(3):
         raise RuntimeError('The CLI did not stop the device during the write.')
+
+
+def interrupt_before_ready(cli_pid, interrupted, connection, dataset):
+    if not interrupted.is_set():
+        interrupted.set()
+        interrupt_console(cli_pid)
+        threading.Event().wait(3)
+        raise AssertionError('The writer survived the test console interrupt.')
+
+    _serve_writer(connection, dataset)
+
+
+def run_startup_interrupt_fixture():
+    interrupted = multiprocessing.get_context('spawn').Event()
+    writer = partial(interrupt_before_ready, os.getpid(), interrupted)
+    with patch('opencapture.acquisition._serve_writer', writer):
+        return main(sys.argv[1:])
 
 
 def run_interrupt_fixture():
@@ -62,6 +82,15 @@ def run_interrupt_fixture():
         patch('opencapture.__main__.SimulatedDevices', ObservableDevices),
     ):
         return main(sys.argv[1:])
+
+
+class UnavailableFirstReadback(LostReportAcknowledgement):
+    def report_matches(self, report):
+        if not self.read_failed.is_set():
+            self.read_failed.set()
+            raise OSError('Transient report read failure.')
+
+        return super().report_matches(report)
 
 
 class CommandTests(unittest.TestCase):
@@ -155,6 +184,33 @@ class CommandTests(unittest.TestCase):
         self.assertIn('Finalized success', output.getvalue())
         self.assertEqual(report['outcome'], 'success')
 
+    def test_committed_report_survives_one_transient_readback_error(self):
+        self.path.write_text(yaml.safe_dump(experiment_document()), encoding='utf-8')
+        args = ['run', str(self.path), '--simulate', '--projects', str(self.root)]
+        controller = AcquisitionController(
+            {'projects': self.root},
+            SimulatedDevices,
+            self.root / 'host.lock',
+        )
+        read_failed = multiprocessing.get_context('spawn').Event()
+
+        with (
+            instrument_writer(UnavailableFirstReadback, read_failed=read_failed),
+            patch('opencapture.__main__.AcquisitionController', return_value=controller),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(main(args), 0)
+
+        self.assertTrue(read_failed.is_set())
+        (folder,) = self.destination.iterdir()
+        report = yaml.safe_load((folder / 'run.yaml').read_bytes())
+        final = controller.snapshot(report['run_id'])
+        self.assertEqual(final.outcome, 'success')
+        self.assertEqual(report['outcome'], final.outcome)
+        self.assertEqual(report['faults'], list(final.faults))
+        self.assertIn('Finalized success', output.getvalue())
+        self.assertFalse(controller.host.is_locked)
+
     def test_dataset_close_failure_agrees_with_cli_snapshot_and_report(self):
         self.path.write_text(yaml.safe_dump(experiment_document()), encoding='utf-8')
         args = ['run', str(self.path), '--simulate', '--projects', str(self.root)]
@@ -203,7 +259,7 @@ class CommandTests(unittest.TestCase):
         self.assertIn('PROGRAM FAILURE', errors.getvalue())
         devices.return_value.start.assert_not_called()
 
-    def test_terminal_interrupt_during_write_drains_the_operator_abort(self):
+    def run_console_interrupt(self, fixture_name):
         document = experiment_document()
         document['capture']['repetition_frequency_hz'] = 0.25
         self.path.write_text(yaml.safe_dump(document), encoding='utf-8')
@@ -220,10 +276,10 @@ class CommandTests(unittest.TestCase):
             console = {'start_new_session': True}
 
         fixture = (
-            'from tests.test_cli import run_interrupt_fixture\n'
-            'raise SystemExit(run_interrupt_fixture())'
+            f'from tests.test_cli import {fixture_name}\n'
+            f'raise SystemExit({fixture_name}())'
         )
-        run = subprocess.run(
+        return subprocess.run(
             [
                 sys.executable,
                 '-B',
@@ -241,6 +297,24 @@ class CommandTests(unittest.TestCase):
             timeout=30,
             **console,
         )
+
+    def test_interrupt_before_writer_ready_aborts_and_releases_host(self):
+        run = self.run_console_interrupt('run_startup_interrupt_fixture')
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertIn('Finalized abort', run.stdout, run.stderr)
+        self.assertNotIn('Acquiring', run.stdout)
+        self.assertEqual(list(self.destination.rglob('*.tif')), [])
+
+        controller = AcquisitionController(
+            {'projects': self.root},
+            SimulatedDevices,
+            self.root / 'host.lock',
+        )
+        with controller.host:
+            self.assertTrue(controller.host.is_locked)
+
+    def test_terminal_interrupt_during_write_drains_the_operator_abort(self):
+        run = self.run_console_interrupt('run_interrupt_fixture')
         self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
         self.assertIn('Finalized abort', run.stdout, run.stderr)
 
