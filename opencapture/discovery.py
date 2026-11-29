@@ -2,13 +2,17 @@ import csv
 import os
 import struct
 import threading
+from concurrent.futures import wait
 from contextlib import ExitStack
 from pathlib import Path
 
 from filelock import FileLock, Timeout
 
+from .host import start_device_operation
 from .opensync_adapter import exchange_scpi
 from .validation import ProjectError
+
+DISCOVERY_TIMEOUT = 5.0
 
 
 def opensync_identity(reply):
@@ -170,36 +174,55 @@ class DeviceInventory:
         self.lock = threading.Lock()
         self.host = FileLock(lock_path, timeout=0, preserve_lock_file=os.name == 'nt')
         self.latest = None
+        self.pending = None
 
     def snapshot(self, refresh=False):
         with self.lock:
             if self.latest is not None and not refresh:
                 return self.latest
 
-            result = {
-                'devices': [],
-                'cameraDevices': [],
-                'issues': [],
-                'producers': [],
-            }
-            try:
-                with self.host:
-                    self._scan(result)
-            except Timeout:
-                # Preserve the last completed scan when another utility owns the host.
-                if refresh:
-                    raise ProjectError(
-                        'The capture host is busy. '
-                        'Stop the camera utility before refreshing devices.',
-                        409,
-                    )
-                result['issues'].append(
-                    'The capture host is busy. Refresh devices when it is available.'
-                )
-                return result
+            if self.pending is None or self.pending.done():
+                self.pending = start_device_operation(self._refresh, 'device-discovery')
+            pending = self.pending
 
+        done, _ = wait([pending], timeout=DISCOVERY_TIMEOUT)
+        if done:
+            try:
+                return pending.result()
+            except Timeout:
+                message = (
+                    'The capture host is busy. '
+                    'Stop the camera utility before refreshing devices.'
+                )
+                status = 409
+        else:
+            message = 'Device discovery is still pending. Refresh after the scan finishes.'
+            status = 503
+
+        if refresh:
+            raise ProjectError(message, status)
+
+        return {
+            'devices': [],
+            'cameraDevices': [],
+            'issues': [message],
+            'producers': [],
+        }
+
+    def _refresh(self):
+        result = {
+            'devices': [],
+            'cameraDevices': [],
+            'issues': [],
+            'producers': [],
+        }
+        with self.host:
+            self._scan(result)
+
+        with self.lock:
             self.latest = result
-            return result
+
+        return result
 
     def _scan(self, result):
         # Discovery must never open a camera or start a trigger sequence.

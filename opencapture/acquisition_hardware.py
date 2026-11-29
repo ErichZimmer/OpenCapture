@@ -266,10 +266,12 @@ class BaslerStream:
         drift = Fraction(str(bound)) / 1_000_000
         before = ticks - first_ticks
         after = last_ticks - ticks
-        short = before * (1 - drift)
-        long = before * (1 + drift)
-        earliest = short / (short + after * (1 + drift))
-        latest = long / (long + after * (1 - drift))
+        # Subtracting two integer timestamps leaves up to one tick of
+        # uncertainty in either direction. The final latch follows exposure.
+        short = (before - 1) * (1 - drift)
+        long = (before + 1) * (1 + drift)
+        earliest = short / (short + (after + 1) * (1 + drift))
+        latest = long / (long + max(0, after - 1) * (1 - drift))
         early = first_lo + math.floor((last_lo - first_lo) * earliest)
         late = first_hi + math.ceil((last_hi - first_hi) * latest)
 

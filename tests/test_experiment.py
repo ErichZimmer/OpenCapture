@@ -308,6 +308,37 @@ class ExperimentTests(unittest.TestCase):
         with self.assertRaises(ProjectError):
             self.resolve()
 
+    def test_sync_clock_bound_keeps_illumination_inside_the_shutter(self):
+        self.document['opensync']['profile']['clockDriftPpm'] = 100
+        capture = self.document['capture']
+        camera = self.document['cameras'][0]
+        capture.update(samples=1, mode='single_exposure')
+        camera['profile']['triggerDelayUs'] = 20_000
+
+        events = self.resolve().as_dict()['sequence']['events_per_sample']
+        (pulse,) = [event for event in events if event['illumination_output']]
+        start = Fraction(str(pulse['offset_us']))
+        self.assertGreaterEqual(start * Fraction(9999, 10000), 20_000)
+        end = start + pulse['illumination_duration_us']
+        self.assertLessEqual(end * Fraction(10001, 10000), 20_300)
+
+        camera['exposure_us'] = 4
+        with self.assertRaisesRegex(ProjectError, 'fit in every camera exposure'):
+            self.resolve()
+
+        capture.update(mode='autocorrelation', interframe_us=100_000)
+        camera['profile']['triggerDelayUs'] = 0
+        camera['exposure_us'] = 100_001
+        with self.assertRaisesRegex(ProjectError, 'fit in every camera exposure'):
+            self.resolve()
+
+        camera['exposure_us'] = 100_012
+        events = self.resolve().as_dict()['sequence']['events_per_sample']
+        second = events[-1]
+        self.assertEqual(second['offset_us'], 100_000)
+        end = second['offset_us'] + second['illumination_duration_us']
+        self.assertLessEqual(end * Fraction(10001, 10000), camera['exposure_us'])
+
     def test_hardware_timing_preserves_both_programmed_pulse_offsets(self):
         self.document['capture'].update(
             mode='autocorrelation',

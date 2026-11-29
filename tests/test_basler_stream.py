@@ -174,6 +174,23 @@ class BaslerStreamTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'clock rate bound'):
             stream._trigger_window(1_000_000)
 
+    def test_trigger_window_includes_both_fractional_tick_extremes(self):
+        stream = self.open()
+        stream.assignment['profile'] = {
+            'triggerDelayUs': 0,
+            'triggerJitterUs': 0,
+            'clockDriftPpm': 0,
+        }
+        for latch_phase, exposure_phase in ((900, 50), (50, 900)):
+            with self.subTest(latch_phase=latch_phase):
+                stream.clock_anchor = latch_phase, latch_phase, 0
+                end = 10_000 + latch_phase
+                stream.adapter.timestamp_latch = Mock(return_value=(end, end, 10))
+
+                early, late = stream._trigger_window(5)
+                self.assertLessEqual(early, 5000 + exposure_phase)
+                self.assertGreaterEqual(late, 5000 + exposure_phase)
+
     def test_frame_start_chunks_and_tail_without_live_counter(self):
         self.sdk.CameraEventHandler = object
         self.camera.CounterEventSource = Feature('FrameStart', ['FrameStart'])

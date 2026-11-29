@@ -799,6 +799,29 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(len(rows), 2)
         self.assert_unpaired_originals(rows)
 
+    def test_trigger_sharing_start_tick_remains_unpaired(self):
+        def fractional_latches(camera, stream):
+            stream.assignment['profile']['triggerJitterUs'] = 0
+            low, high, tick = stream.clock_anchor
+            stream.clock_anchor = low + 900, high + 900, tick
+            latch = stream.adapter.timestamp_latch
+            low, high, tick = latch.return_value
+            latch.return_value = low + 900, high + 900, tick
+
+        report, rows = self.timestamped_run(
+            'single_exposure',
+            0,
+            samples=1,
+            missed_software_run=True,
+            start_write_us=1000,
+            setup_stream=fractional_latches,
+        )
+
+        self.assertEqual(report['outcome'], 'failure', report['faults'])
+        self.assertEqual(report['completed_samples'], 0)
+        self.assertEqual(len(rows), 2)
+        self.assert_unpaired_originals(rows)
+
     def test_pre_idle_exposure_remains_valid_when_delivered_during_drain(self):
         report, rows = self.timestamped_run(
             'single_exposure',
@@ -1053,6 +1076,88 @@ class AcquisitionTests(unittest.TestCase):
         folder = Path(self.controller.snapshot(self.run_id).output_directory)
         pixels = read_frame(folder / rows[0]['path'])
         self.assertEqual(pixels.tolist(), [[7, 1], [1, 255]])
+
+    def capture_buffered_exposure(self, status):
+        self.controller.capture_source = 'hardware'
+        self.document['opensync']['device'] = 'opensync:fixture'
+        self.document['opensync']['profile']['clockDriftPpm'] = 0
+        self.document['capture'].update(samples=1, repetition_frequency_hz=1)
+        self.document['cameras'] = self.document['cameras'][:1]
+        self.document['opensync']['outputs'][2] = 'unassigned'
+
+        self.devices.transcript = []
+        self.devices.diagnostics = {}
+        self.devices.status.side_effect = status
+
+        def read_buffered(camera, read):
+            if self.elapsed >= 0.050:
+                self.sync.edges = self.sync.illuminated = 1
+            frame = read()
+            if isinstance(frame, Frame):
+                # The edge falls between status polls, well before transfer.
+                return replace(frame, trigger_window_ns=(12_000_000, 12_000_000))
+            return frame
+
+        def open_camera(assignment):
+            camera = self.open_camera(assignment)
+            camera.requires_complete_sequence = True
+            return camera
+
+        def host_clock():
+            return round(self.elapsed * 1_000_000_000)
+
+        self.reads['cam7'] = read_buffered
+        self.devices.open_camera.side_effect = open_camera
+        with patch.object(acquisition, 'perf_counter_ns', host_clock):
+            return self.capture_streams()
+
+    def test_link_loss_on_frame_delivery_keeps_uncertain_waveform_unpaired(self):
+        self.document['capture'].update(mode='autocorrelation', interframe_us=45_000)
+        self.document['cameras'][0]['exposure_us'] = 60_000
+
+        def advance_to_transfer():
+            if 0.040 <= self.elapsed < 0.085:
+                self.elapsed = 0.085
+
+        def status():
+            if not self.devices.start.called:
+                return 'IDLE'
+            if self.elapsed >= 0.050:
+                raise OSError('status link lost')
+            return 'RUNNING'
+
+        self.on_tick = advance_to_transfer
+        report, rows = self.capture_buffered_exposure(status)
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertFalse(report['terminal_confirmed'])
+        self.assertIn('status link lost', ' '.join(report['faults']))
+        self.assertEqual(report['completed_samples'], 0)
+        self.assertEqual(len(rows), 1)
+        self.assert_unpaired_originals(rows)
+
+    def test_physical_running_after_quiet_rejects_earlier_buffered_edge(self):
+        self.document['capture'].update(mode='single_exposure', start='physical')
+
+        def status():
+            if self.elapsed < 0.045:
+                return quiet
+            if self.elapsed < 0.065:
+                return 'RUNNING'
+            return 'IDLE'
+
+        for quiet in ('IDLE', 'ABORTED'):
+            with self.subTest(quiet=quiet):
+                self.elapsed = 0
+                self.run_id = str(uuid4())
+                self.devices.reset_mock()
+                report, rows = self.capture_buffered_exposure(status)
+
+                self.assertTrue(report['started'])
+                self.assertTrue(report['terminal_confirmed'])
+                self.assertEqual(report['outcome'], 'failure')
+                self.assertEqual(report['completed_samples'], 0)
+                self.assertEqual(len(rows), 1)
+                self.assert_unpaired_originals(rows)
 
     def test_physical_idle_before_final_light_pulse_with_late_transfer(self):
         self.document['capture']['start'] = 'physical'

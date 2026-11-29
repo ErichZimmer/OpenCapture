@@ -6,7 +6,7 @@ Simulation covers the three image modes. Physical qualification requires the ope
 
 The Windows offline installation on November 29, 2026 used Python 3.12.14 and
 `opencapture-0.3.0-py3-none-any.whl` with SHA-256
-`69e7f6cbc1980f9afbb63ee1971da0d4e50d588a875890461a8edadcc6822b0d`.
+`659ba1da8d7fe11786db248d800457933d056d19ef4857b8f72606ee0468193c`.
 The offline verifier installed this wheel with the hardware extra and
 copied the same bytes to `.venv/verified-wheel/` in the implementation
 worktree.
@@ -17,7 +17,7 @@ Use a fresh PowerShell session to recreate the temporary environment.
 The simulation output under `.venv/verified-wheel/four-camera` is retained.
 
 ```powershell
-$check = Join-Path $PWD '.venv\f-ba8085'
+$check = Join-Path $PWD '.venv\w-uz4595_4'
 New-Item -ItemType Directory -Force $check | Out-Null
 $env:USERPROFILE = $check
 $envDir = Join-Path $check 'e'
@@ -30,6 +30,7 @@ $env:OPENCAPTURE_HOST_LOCK = Join-Path $check 'host.lock'
 .\.venv\python.exe -I -B -m venv $envDir
 & $py -I -B -m pip --isolated --disable-pip-version-check --no-cache-dir install --no-index --find-links $wheelhouse "${wheel}[hardware]"
 & $py -I -B -m opencapture.assets
+& $cli devices
 $outputDir = Join-Path $PWD '.venv\verified-wheel\four-camera'
 $plan = Join-Path $outputDir 'run_f3a9ee1082de485580fdc0fc8961adbd\experiment.yaml'
 & $cli validate $plan --projects $outputDir
@@ -41,13 +42,45 @@ The installed CLI produced 2 single-exposure, 16 A/B and 2
 autocorrelation TIFFs in the three mode checks. The supplied replay
 dataset is `.venv/verified-wheel/four-camera/run_f3a9ee1082de485580fdc0fc8961adbd`.
 The commands above used its effective YAML to produce run
-`c4e91e58-6e1b-4649-8233-78ee0eacc7fc` in
-`.venv/verified-wheel/four-camera/run_194dfdb6a5bd4d02a6d698392b2b49d3`.
+`c2655835-ed07-4c39-a192-77045950058f` in
+`.venv/verified-wheel/four-camera/run_e6475cd9fe0e44e8ae18de28991ebfdd`.
 All four cameras saved two complete pairs. Each TIFF matched the source
 TIFF byte for byte. Every ImageDescription field represented in the CSV
 matched its row. Pixel and bit-depth checks covered Mono8, Mono10,
 Mono12 and Mono16. The cam3 B frame for sample 2 contained the 16-bit pixels
 `[[3, 2], [4, 65535]]`.
+
+The installed Flask test client opened an indexed TIFF, and the installed
+CLI replayed the same effective YAML with identical TIFFs and frame index.
+Installed fixtures also exercised Sharpness feedback, recovery of its Stop
+control, and a Devices refresh that outlasted the request deadline. While
+discovery held the host lock, the cached inventory remained readable.
+Releasing the scan allowed a new refresh and a successful simulated run.
+
+The timing fixtures covered illumination inside the shutter at both limits
+of a 100 ppm OpenSync period tolerance. Camera timestamps spanning START,
+an exposure preceding a physical start, and an autocorrelation waveform
+that outlasted the last reliable status observation stayed unpaired.
+A short physical run between status polls still produced confirmed images.
+
+The Windows fixture suite ran 385 tests in two parallel groups. There
+were 374 passes and 11 skips. The acquisition group took 347.2 seconds
+and the other group took 282.8 seconds. A Node control fixture exercised
+the capture module with a missing Start submission and a competing run.
+The module cancelled the missing UUID and one Stop click reached the
+displayed active run.
+
+All 94 packaged application files matched the worktree. The asset verifier
+checked 21 vendor files and nine starter files. The installed demo announced
+`http://127.0.0.1:5107`. A loopback GET received Windows error 10013.
+Playwright and Ruff were unavailable in this environment. The physical
+checks below require the operator's equipment.
+
+## Earlier wheel evidence
+
+The following results apply to the preceding wheel for source
+`9eab8c70952dfec6baee3eb08cb07b9d1f0d1386`, with wheel SHA-256
+`69e7f6cbc1980f9afbb63ee1971da0d4e50d588a875890461a8edadcc6822b0d`.
 
 All 379 discovered fixture tests completed in five groups on Windows.
 There were 368 passes and 11 skips. The sequential invocation reached

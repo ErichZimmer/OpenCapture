@@ -51,6 +51,7 @@ export function bindCapture(element) {
         state.textContent = progressText(run);
         folder.textContent = run.output_directory ?? '';
         stop.hidden = run.state === 'Finalized' && !needsCleanup;
+        stop.disabled = false;
         stop.textContent = needsCleanup ? 'Retry cleanup' : 'Stop Capture';
         image.hidden = !run.image_folder;
         if (run.image_folder) {
@@ -96,6 +97,22 @@ export function bindCapture(element) {
         }
     }
 
+    async function resolveSubmission(path, token, current) {
+        const url = path + '/' + token;
+        try {
+            return await request(url);
+        } catch (error) {
+            const competing = current && (current.state !== 'Finalized' || current.cleanup_required);
+            if (error.status !== 404 || !competing) {
+                throw error;
+            }
+
+            // Cancel the missing submission before adopting the other
+            // run. A delayed Start POST must observe this cancellation.
+            return await request(url + '/stop', 'POST', {});
+        }
+    }
+
     async function restore() {
         const version = generation;
         const path = capturePath(project);
@@ -111,7 +128,7 @@ export function bindCapture(element) {
             drawRepairs(latest, path);
             let run = latest.run;
             if (token && run?.run_id !== token) {
-                run = await request(path + '/' + token);
+                run = await resolveSubmission(path, token, latest.run);
                 if (run?.run_id !== token) {
                     throw new Error('The capture host did not confirm the run ID.');
                 }
@@ -148,6 +165,9 @@ export function bindCapture(element) {
                 panel.hidden = false;
                 const awaiting = token && error.status === 404;
                 state.textContent = awaiting ? 'Awaiting capture host' : error.message;
+                if (awaiting && active?.run_id === token) {
+                    stop.disabled = false;
+                }
                 timer = setTimeout(restore, 500);
             }
         }
@@ -184,6 +204,8 @@ export function bindCapture(element) {
             repairs.replaceChildren();
             const token = sessionStorage.getItem(capturePath(next));
             draw(token ? {run_id: token, state: 'Awaiting capture host'} : null);
+            // On reload the remembered UUID may belong to a delayed POST.
+            stop.disabled = Boolean(token);
             void restore();
         },
         start: async function startCapture(next, startMode) {

@@ -498,7 +498,9 @@ class _Run:
         self.sample_start_windows = []
         self.last_quiet_ns = None
         self.software_start_sent = False
-        self.physical_idle_queries = []
+        self.physical_quiet_queries = []
+        self.last_active_query_ns = None
+        self.status_lost = False
         self.first_waveform_ns = None
         self.terminal_observed_ns = None
         self.terminal_drain_deadline = None
@@ -1026,20 +1028,24 @@ class _Run:
             status = self.observe()
         except Exception as error:
             self.fault(f'Cannot confirm synchronizer status: {error}')
+            self.status_lost = True
             status = None
 
         active = status in ('ARMING', 'RUNNING', 'DISARMING')
+        latched_abort = previous == status == 'ABORTED' and not self.stop_sent
         if (
-            status == 'IDLE'
+            (status == 'IDLE' or latched_abort)
             and self.capture['start'] == 'physical'
             and self.state in ('Armed', 'Acquiring', 'Draining')
             and not self.started
         ):
             # The status applied somewhere between request and reply. A
             # buffered physical run must fit wholly between idle queries.
-            self.physical_idle_queries.append((before_query_ns, perf_counter_ns()))
+            self.physical_quiet_queries.append((before_query_ns, perf_counter_ns()))
 
         if active:
+            if not self.status_lost:
+                self.last_active_query_ns = before_query_ns
             self.terminal_observed_ns = None
         elif status == 'IDLE' and self.software_start_sent and self.terminal_observed_ns is None:
             # START can finish between polls. Later IDLE replies cannot
@@ -1056,7 +1062,7 @@ class _Run:
 
         # An ABORTED latch can outlive the previous run. Wait for evidence
         # from this arm before attributing an unchanged latch to this run.
-        if previous == status == 'ABORTED' and not (self.started or self.stop_sent):
+        if latched_abort and not self.started:
             return
 
         aborting = status in ('ABORT_REQUESTED', 'ABORTING', 'ABORTED')
@@ -1071,6 +1077,7 @@ class _Run:
                 self.terminal_drain_deadline = monotonic() + self.controller.drain_timeout
             self.terminal = True
         elif status not in (None, 'IDLE') and not (active or aborting):
+            self.status_lost = True
             self.fault(f'Unexpected synchronizer status: {status}')
 
     def request_stop(self):
@@ -1714,19 +1721,30 @@ class _Run:
         if self.requires_complete_sequence:
             timed = len(self.sample_end_times_ns)
             cutoff = self.terminal_observed_ns
-            if self.first_waveform_ns is not None:
-                for requested, received in self.physical_idle_queries:
-                    if received >= self.first_waveform_ns:
-                        cutoff = requested if cutoff is None else min(requested, cutoff)
-                        break
+            if self.status_lost or cutoff is None:
+                # A later STOP acknowledgement cannot establish how far
+                # the waveform ran while the status link was unavailable.
+                observed = self.last_active_query_ns or 0
+                cutoff = observed if cutoff is None else min(cutoff, observed)
 
-            if cutoff is not None:
-                ended = bisect_right(self.sample_end_times_ns, cutoff)
-                if ended < timed:
-                    if not (self.abort_source or self.stop_requested.is_set()):
-                        self.fault('OpenSync stopped before the sample waveform was confirmed.')
-                    timed = ended
-                    through = min(through, ended)
+            for requested, received in self.physical_quiet_queries:
+                if self.first_waveform_ns is None or received < self.first_waveform_ns:
+                    continue
+
+                if self.last_active_query_ns is not None:
+                    self.fault('Camera timing precedes the confirmed physical start.')
+                    through = 0
+                else:
+                    # A complete short run can fit between idle polls.
+                    cutoff = min(requested, cutoff)
+                break
+
+            ended = bisect_right(self.sample_end_times_ns, cutoff)
+            if ended < timed:
+                if not (self.abort_source or self.stop_requested.is_set()):
+                    self.fault('OpenSync stopped before the sample waveform was confirmed.')
+                timed = ended
+                through = min(through, ended)
 
             complete = (
                 self.started

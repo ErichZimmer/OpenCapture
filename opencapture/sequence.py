@@ -278,9 +278,13 @@ def plan_sequence(capture, cameras, opensync):
     _validate_light_timing(capture, laser, light_outputs, durations, period)
 
     windows = [_exposure_window(camera, capture, period) for camera in cameras]
+    # Convert the guaranteed host-time shutter window to OpenSync units.
+    # Each A/B pulse is relative to its own camera trigger.
+    bound = _exact_number(opensync['profile'].get('clockDriftPpm'))
+    tolerance = Fraction(bound, 1_000_000)
     common_window = (
-        max(start for start, _ in windows),
-        min(end for _, end in windows),
+        max(start for start, _ in windows) / (1 - tolerance),
+        min(end for _, end in windows) / (1 + tolerance),
     )
     events = _sample_events(
         capture,

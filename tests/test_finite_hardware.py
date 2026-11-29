@@ -556,6 +556,60 @@ class FiniteHardwareTests(unittest.TestCase):
         self.assertIn('Incomplete', log[-1]['error'])
         self.assertFalse(port.is_open)
 
+    def test_devices_refresh_deadline_preserves_cache_and_capture_lock(self):
+        client, url, body, _, _, registry = self.hardware_project()
+        pico = self.devices[0] | {'serial': 'XYZ', 'name': 'OpenSync', 'connected': True}
+        scanner = Mock()
+        scanner.scan.return_value = ([pico], [])
+        cameras = Mock()
+        cameras.scan.return_value = ([], [])
+        cameras.producer_paths.return_value = []
+        registry.load.side_effect = {'opensync': scanner, 'genicam': cameras}.__getitem__
+        devices_url = url + '/devices'
+        self.assertEqual(client.get(devices_url).status_code, 200)
+
+        release = threading.Event()
+
+        def scan():
+            if not release.wait(8):
+                raise TimeoutError('Fixture scan was never released.')
+            return [pico], []
+
+        scanner.scan.side_effect = scan
+        capture = create_app(
+            self.root / 'projects',
+            profile_root=self.root / 'profiles',
+            capture_lock=self.root / 'host.lock',
+            demo=True,
+        ).test_client()
+        with patch('opencapture.discovery.DISCOVERY_TIMEOUT', 0.1):
+            try:
+                reply = client.get(devices_url)
+                self.assertEqual(reply.status_code, 503)
+                self.assertIn('still pending', reply.get_json()['error'])
+                cached = client.get('/api/adapters').get_json()
+                self.assertEqual(cached['devices'], [pico])
+                self.assertEqual(client.get(devices_url).status_code, 503)
+                self.assertEqual(scanner.scan.call_count, 2)
+
+                busy = capture.post(url + '/capture/' + str(uuid4()), json=body)
+                self.assertEqual(busy.status_code, 409, busy.data)
+            finally:
+                release.set()
+
+        self.assertEqual(client.get(devices_url).status_code, 200)
+        run_url = url + '/capture/' + str(uuid4())
+        accepted = capture.post(run_url, json=body)
+        self.assertEqual(accepted.status_code, 201, accepted.data)
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            run = capture.get(run_url).get_json()
+            if run['state'] == 'Finalized':
+                break
+            time.sleep(0.025)
+
+        self.assertEqual(run['outcome'], 'success', run)
+
     def test_stop_during_discovery_keeps_ownership_until_late_session_closes(self):
         client, url, body, catalog, definitions, registry = self.hardware_project()
         definitions['cameraProfiles'][0]['triggerInput'] = 3
