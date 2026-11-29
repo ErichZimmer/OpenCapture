@@ -67,6 +67,7 @@ class SimulatedCamera:
     def finish(self):
         if not self.finishing:
             self.end_order = self.sync.current_edges() - self.first_edge
+        return self.end_order
 
     def close(self):
         self.armed = False

@@ -133,8 +133,18 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
             raise ProjectError('Unknown project capture.', 404)
         return sessions[key]
 
-    def finish_apply(project):
+    def release_apply(project, devices, owner):
         nonlocal pending_apply
+        try:
+            devices.close()
+            owner.release()
+        except Exception:
+            pending_apply = project, devices, owner
+            raise
+
+        pending_apply = None
+
+    def finish_apply(project):
         if pending_apply is None:
             return
 
@@ -142,9 +152,7 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
         if project != owner_project:
             raise ProjectError('The capture host is reserved by another project.', 409)
 
-        devices.close()
-        owner.release()
-        pending_apply = None
+        release_apply(project, devices, owner)
 
     @api.post('/apply/cleanup')
     def cleanup_apply(project):
@@ -162,7 +170,6 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
 
     @api.post('/apply')
     def apply_settings(project):
-        nonlocal pending_apply
         body = payload()
         object_fields(body, ('revision', 'start'), ('revision',))
         with projects.capture_project(project, body['revision']) as folder:
@@ -202,13 +209,13 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
                 owner.release()
                 raise
 
-            pending_apply = project, devices, owner
             try:
                 devices.program(plan)
             except Exception as error:
                 result['error'] = str(error)
+            finally:
+                release_apply(project, devices, owner)
 
-            finish_apply(project)
             result['ready'] = 'error' not in result
         except Timeout as error:
             raise ProjectError('The capture host is busy.', 409) from error
@@ -230,6 +237,10 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
     def current(project):
         selected = {}
         captures = {}
+        reservation = pending_apply
+        if reservation is not None and reservation[0] == project:
+            captures['apply_cleanup_required'] = True
+
         with guard:
             reports = [
                 (token, session(project, token))

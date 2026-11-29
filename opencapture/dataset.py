@@ -529,9 +529,11 @@ class RunDataset:
     OSError if the directory or its initial contents cannot be created.
     One controller calls save_frame synchronously for this run and
     calls close() to release its handle when writing finishes.
+    With initialize_images=False, call initialize_images() once after
+    taking ownership of the allocated folder.
     """
 
-    def __init__(self, plan, roots, image_layout=None):
+    def __init__(self, plan, roots, image_layout=None, *, initialize_images=True):
         snapshot = plan.as_dict()
         if image_layout is None:
             image_layout = snapshot.get('image_layout', 'Per camera')
@@ -547,18 +549,23 @@ class RunDataset:
         self._stage_name = f'{uuid4().hex}.tmp'
         self.folder, self._run = _allocate_run(roots, selection)
         try:
-            with closing(self._run.create_directory('images')) as images:
-                if self._per_camera:
-                    for slot in self._formats:
-                        images.create_directory(slot).close()
-
-            _write_index_row(self._run, _INDEX_FIELDS, header=True)
             self._run.verify_path(self.folder)
             opened = os.fstat(self._run.fileno())
             self._directory_id = (opened.st_dev, opened.st_ino)
+            if initialize_images:
+                self.initialize_images()
         except BaseException:
             self.close()
             raise
+
+    def initialize_images(self):
+        with closing(self._run.create_directory('images')) as images:
+            if self._per_camera:
+                for slot in self._formats:
+                    images.create_directory(slot).close()
+
+        _write_index_row(self._run, _INDEX_FIELDS, header=True)
+        self._run.verify_path(self.folder)
 
     def close(self):
         """
@@ -830,6 +837,20 @@ class RunDataset:
             # An interrupted preparation may never have published its copy.
             pass
 
+    def validate_pixels(self, camera_slot, pixels):
+        if camera_slot not in self._formats:
+            raise ValueError('Choose an assigned camera slot.')
+        if not isinstance(pixels, np.ndarray):
+            raise ValueError('Supply pixels as a NumPy array.')
+        if pixels.ndim != 2 or pixels.size == 0:
+            raise ValueError('Supply a nonempty two-dimensional frame.')
+
+        pixel_format = self._formats[camera_slot]
+        sample_type = np.uint8 if pixel_format == 'Mono8' else np.uint16
+        if pixels.dtype.type is not sample_type:
+            message = f'{pixel_format} requires {sample_type.__name__} pixels.'
+            raise ValueError(message)
+
     def save_frame(
         self,
         pixels,
@@ -854,19 +875,7 @@ class RunDataset:
         A changed run directory raises ProjectError. Encoder, publication
         and index I/O errors propagate to the caller.
         """
-        if camera_slot not in self._formats:
-            raise ValueError('Choose an assigned camera slot.')
-        if not isinstance(pixels, np.ndarray):
-            raise ValueError('Supply pixels as a NumPy array.')
-        if pixels.ndim != 2 or pixels.size == 0:
-            raise ValueError('Supply a nonempty two-dimensional frame.')
-
-        pixel_format = self._formats[camera_slot]
-        sample_type = np.uint8 if pixel_format == 'Mono8' else np.uint16
-        if pixels.dtype.type is not sample_type:
-            message = f'{pixel_format} requires {sample_type.__name__} pixels.'
-            raise ValueError(message)
-
+        self.validate_pixels(camera_slot, pixels)
         relative = self._frame_path(camera_slot, acquisition_order, sample, exposure_role)
         self._run.verify_path(self.folder)
         metadata = {
@@ -875,7 +884,7 @@ class RunDataset:
             'acquisition_order': acquisition_order,
             'sample': sample,
             'exposure_role': exposure_role,
-            'pixel_format': pixel_format,
+            'pixel_format': self._formats[camera_slot],
             'device_frame_id': device_frame_id,
             'device_timestamp_ticks': device_timestamp_ticks,
         }

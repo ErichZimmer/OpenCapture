@@ -318,6 +318,43 @@ async function verifyEarlyFocusClose(page, focus) {
     }
 }
 
+async function verifyRestoredFocusCamera(page) {
+    await page.getByRole('button', {name: 'Devices', exact: true}).click();
+    await page.getByRole('menuitem', {name: 'Assign Cameras…'}).click();
+    const cameras = page.locator('html-import.oc-cameras');
+    await cameras.getByLabel('Project slot for 40192002').selectOption('cam3');
+    await cameras.getByRole('button', {name: 'Save Assignments'}).click();
+    await cameras.waitFor({state: 'detached'});
+
+    await page.getByRole('button', {name: 'Devices', exact: true}).click();
+    await page.getByRole('menuitem', {name: 'Assign Synchronizers…'}).click();
+    const sync = page.locator('html-import.oc-sync');
+    await sync.getByLabel('Channel 6 function').selectOption('camera-3');
+    await sync.getByRole('button', {name: 'Save Assignment', exact: true}).click();
+    await sync.waitFor({state: 'detached'});
+
+    await page.getByRole('button', {name: 'Utilities', exact: true}).click();
+    await page.getByRole('menuitem', {name: 'Sharpness', exact: true}).click();
+    const focus = page.locator('html-import.oc-sharpness');
+    const camera = focus.getByRole('combobox');
+    await camera.selectOption('cam3');
+    await focus.getByRole('button', {name: 'Start', exact: true}).click();
+    await focus.getByText(/^success · 60\/60 samples/).waitFor({timeout: 60000});
+
+    await page.reload();
+    await page.getByRole('button', {name: 'Utilities', exact: true}).click();
+    await page.getByRole('menuitem', {name: 'Sharpness', exact: true}).click();
+    await focus.getByText('Mean squared image gradient', {exact: false}).waitFor();
+    assert.equal(await camera.inputValue(), 'cam3');
+    await camera.selectOption('cam0');
+    assert.ok(await focus.locator('.oc-focus-preview').isHidden());
+    assert.equal(await focus.getByText('Mean squared image gradient', {exact: false}).count(), 0);
+    await camera.selectOption('cam3');
+    assert.ok(await focus.locator('.oc-focus-preview').isVisible());
+    await focus.getByRole('button', {name: 'Close', exact: true}).last().click();
+    await focus.waitFor({state: 'detached'});
+}
+
 async function verifyInstalledWorkspace(url) {
     const target = new URL(url);
     assert.equal(target.hostname, '127.0.0.1');
@@ -405,6 +442,7 @@ async function verifyInstalledWorkspace(url) {
         await page.getByRole('button', {name: 'Utilities', exact: true}).click();
         await page.getByRole('menuitem', {name: 'Sharpness', exact: true}).click();
         await verifyEarlyFocusClose(page, focus);
+        await verifyRestoredFocusCamera(page);
         console.log(dataset);
     } finally {
         await browser.close();

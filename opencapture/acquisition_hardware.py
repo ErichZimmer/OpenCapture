@@ -10,6 +10,7 @@ timing evidence from the armed streams.
 import math
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 
 from serial import Serial
@@ -41,13 +42,14 @@ class BaslerStream:
         self.handler = None
         self.camera = None
         self.session = None
+        self.reader = None
         self.diagnostics = {'overtrigger_supported': False, 'settings': {}}
         self.frame_start_counter = False
         self.baseline = None
         self.last_edge = 0
         self.finish_deadline = None
         self.finished = False
-        self.triggers_cut_off = False
+        self.cutoff_requested = False
 
     def _set_feature(self, name, value):
         try:
@@ -249,6 +251,13 @@ class BaslerStream:
             return None, None
         return sample + 1, self.roles[phase]
 
+    def begin_read(self):
+        # A timestamp latch or grab can block inside the SDK. Keep at most
+        # one outstanding read for this camera until its result is collected.
+        if self.reader is None:
+            self.reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix=self.slot)
+        return self.reader.submit(self.read)
+
     def read(self):
         if self.finished or self.camera is None or not self.camera.IsGrabbing():
             return StreamEvent.DRAINED
@@ -259,7 +268,7 @@ class BaslerStream:
             if self.finish_deadline is None:
                 return None
 
-            if self.frame_start_counter or self.triggers_cut_off:
+            if self.frame_start_counter or self.cutoff_requested:
                 # Line counters may still count external signals after a
                 # camera cutoff. Allow in-flight exposure and transfer.
                 if time.monotonic() < self.finish_deadline:
@@ -338,6 +347,7 @@ class BaslerStream:
         if self.camera is None or not self.camera.IsGrabbing():
             return
 
+        self.cutoff_requested = True
         try:
             # Stop exposures on the device while leaving pylon's host
             # grab queue available to RetrieveResult during the drain.
@@ -345,8 +355,6 @@ class BaslerStream:
         except Exception as error:
             message = f'{self.serial}: cannot confirm the camera trigger cutoff: {error}'
             raise RuntimeError(message) from error
-
-        self.triggers_cut_off = True
 
     def finish_by(self, deadline):
         # An empty host queue cannot prove a FrameStart transfer is over.
@@ -356,6 +364,10 @@ class BaslerStream:
         self.finish_by(time.monotonic() + DEFAULT_DRAIN_TIMEOUT)
 
     def close(self):
+        if self.reader is not None:
+            self.reader.shutdown()
+            self.reader = None
+
         session, self.session = self.session, None
         if session is None:
             # Opening or a previous settings restoration may have failed.

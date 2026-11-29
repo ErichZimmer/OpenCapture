@@ -6,7 +6,7 @@ Simulation covers the three image modes. Physical qualification requires the ope
 
 The Windows offline installation used Python 3.12.14 and
 `opencapture-0.3.0-py3-none-any.whl` with SHA-256
-`1c800005464a0c78e5c6d9c2e219b7bef1e25562e3b9f0adaaa0af30b2b694c2`.
+`fb3572582a297ad1ecad40e9ec591c0327a42c44be501407cb2d17ab531e7b93`.
 The offline verifier installed this wheel with the hardware extra and
 copied the same bytes to `.venv/verified-wheel/` in the implementation
 worktree.
@@ -17,7 +17,7 @@ Use a fresh PowerShell session to recreate the temporary environment.
 The simulation output under `.venv/verified-wheel/four-camera` is retained.
 
 ```powershell
-$check = Join-Path $PWD '.venv\q-0c9l849q'
+$check = Join-Path $PWD '.venv\q-oitoe40e'
 New-Item -ItemType Directory -Force $check | Out-Null
 $env:USERPROFILE = $check
 $envDir = Join-Path $check 'e'
@@ -41,8 +41,8 @@ The installed CLI produced 2 single-exposure, 16 A/B and 2
 autocorrelation TIFFs in the three mode checks. The supplied replay
 dataset is `.venv/verified-wheel/four-camera/run_f3a9ee1082de485580fdc0fc8961adbd`.
 The commands above used its effective YAML to produce run
-`1f66a91d-50f3-4c1b-848f-00814aad86f2` in
-`.venv/verified-wheel/four-camera/run_2f49bceccad44cd09ed2fb7c01401440`.
+`9a827261-e477-4b1f-92c9-b88384ebe80a` in
+`.venv/verified-wheel/four-camera/run_ecaca6a5840147abb3bfa830f1836650`.
 All four cameras saved two complete pairs. Each TIFF matched the source
 TIFF byte for byte. Every ImageDescription field represented in the CSV
 matched its row. Pixel and bit-depth checks covered Mono8, Mono10,
@@ -58,31 +58,32 @@ failure. Stop sent one STOP command. Continue sent zero. A separate
 fixture supplied the invalid exposure role `single`, and the controller
 preserved those images as unpaired.
 
-An initial diagnostic run reached the ten-minute limit. The full suite
-for this wheel's source then ran 348 tests in 550.463 seconds, with 10
-skips for platform-specific behavior and unavailable directory links.
-The clean installation ran 56 project, capture and calibration tests in
-71.407 seconds with one skip. Flask's test client opened an indexed TIFF
-and replayed the browser's effective YAML through the installed CLI. Both
-entry points produced the same index and TIFF bytes.
+An initial diagnostic run reached the ten-minute limit. Its early-stop
+fixture could also block the last test write after the camera drained.
+With the fixture corrected, the full source suite ran 356 tests in
+586.505 seconds and passed with 10 skips.
+The clean installation ran 59 project, capture, calibration, CLI and
+adapter tests in 70.178 seconds with one skip. Flask's test client opened
+an indexed TIFF and replayed the browser's effective YAML through the
+installed CLI. Both entry points produced the same index and TIFF bytes.
 
-In the recovery fixtures, a stalled Basler cutoff kept the host reserved
-while a second camera saved its buffered TIFF. The FrameStart-only stream
-returned the original pixels after its transfer queue was still empty
-1.2 seconds into the drain. A separate fixture restored storage after a
-failed write retry and index read, then recovered the retained pixels and
-one row per TIFF.
+In the Basler fixtures, a stalled timestamp latch kept the host reserved
+while the controller sent STOP and saved a second camera's buffered TIFF.
+Cleanup recovered the stalled read's original pixels. A lost cutoff
+acknowledgement also left the affected camera's buffered frames readable.
+Two competing exposures for one sample stayed unpaired. An early IDLE
+before the second autocorrelation pulse left the original TIFFs unpaired.
 
 The installed Flask server announced `http://127.0.0.1:5107`. Windows
 denied the loopback client connection with error 10013. The five
 Playwright project and calibration regression files could not load the
 Playwright module. The installed two-tab browser scenario also needs a
-host with Playwright and loopback access. In the installed Flask test,
-one client closed Sharpness after the other selected a preview TIFF and
-before it opened the file. The preview returned HTTP 404. The run status
-still reported the confirmed abort and final camera counts. A Node
-component check exercised missing and failed previews and verified that
-live feedback resumed after a successful read.
+host with Playwright and loopback access. In the simulator, a second
+Flask client restored cam3 after a 60-frame Sharpness run and retrieved
+its preview and gradient score. A Node component check restored a
+finalized cam3 preview, cleared the image and gradient when cam0 was
+selected, and restored both on switching back. It also exercised the
+workspace button for a pending OpenSync Apply cleanup.
 
 Ruff was unavailable for the repository format and lint commands. The
 operator's Edge record for commit
@@ -106,8 +107,11 @@ For the shortest bench run, launch the installed app with `serve --port
    After the first TIFF appears, stop, check the terminal status and open
    the original image. Repeat with two samples and allow normal completion.
 
-The installed `devices` command found the Basler USB3 and GigE producers
-and reported zero cameras and zero synchronizers.
+The installed `devices` command reported a busy host during fixture
+acquisition. On an idle host, the worktree CLI listed `ProducerU3V.cti`
+and `ProducerGEV.cti` under the Basler pylon x64 runtime. It reported
+zero cameras and zero synchronizers. The producers also logged unavailable
+GenTL stream functions.
 
 Operator evidence for the previous wheel at
 `85733ce9473bddcd80217baea2282eb9a1fe787b` records a Basler USB3

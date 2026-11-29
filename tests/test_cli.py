@@ -12,6 +12,7 @@ import tempfile
 import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,7 +21,7 @@ from unittest.mock import patch
 import yaml
 
 from opencapture.__main__ import main
-from opencapture.acquisition import AcquisitionController, _serve_writer
+from opencapture.acquisition import AcquisitionController, Frame, _serve_writer
 from opencapture.adapter_registry import AdapterRegistry
 from opencapture.dataset import RunDataset, read_frame
 from opencapture.simulated_acquisition import SimulatedDevices
@@ -212,6 +213,53 @@ class CommandTests(unittest.TestCase):
 
         self.assertEqual(code, 0)
         self.assertRegex(output.getvalue(), r'Acquiring 0/3 samples, \d+ received, [1-9]\d* saved')
+
+    def test_invalid_pixels_fail_without_retrying_and_preserve_valid_frames(self):
+        class InvalidFirstFrame(SimulatedDevices):
+            def start(self):
+                self.edges = self.illuminated = self.total
+                self.state = 'IDLE'
+
+            def open_camera(self, assignment):
+                stream = super().open_camera(assignment)
+                read = stream.read
+
+                def receive():
+                    packet = read()
+                    if isinstance(packet, Frame) and stream.slot == 'cam7' and stream.order == 1:
+                        return replace(packet, pixels=packet.pixels.astype('uint16'))
+                    return packet
+
+                stream.read = receive
+                return stream
+
+        document = experiment_document()
+        document['capture'].update(mode='single_exposure', samples=2)
+        camera = copy.deepcopy(document['cameras'][0])
+        document['cameras'].append({**camera, 'alias': 'cam0', 'serial': '42'})
+        document['opensync']['outputs'][2] = 'camera-0'
+        self.path.write_text(yaml.safe_dump(document), encoding='utf-8')
+
+        with (
+            patch('opencapture.__main__.SimulatedDevices', InvalidFirstFrame),
+            patch('opencapture.__main__._finish_cleanup', side_effect=AssertionError),
+            patch.dict(os.environ, OPENCAPTURE_HOST_LOCK=str(self.root / 'host.lock')),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()) as errors,
+        ):
+            code = main(['run', str(self.path), '--simulate', '--projects', str(self.root)])
+
+        self.assertEqual(code, 1)
+        self.assertIn('Mono8 requires uint8', errors.getvalue())
+        (folder,) = self.destination.iterdir()
+        with (folder / 'frames.csv').open(newline='') as index:
+            rows = list(csv.DictReader(index))
+
+        saved = {(row['camera_slot'], row['acquisition_order']) for row in rows}
+        self.assertEqual(saved, {('cam0', '1'), ('cam0', '2'), ('cam7', '2')})
+        for row in rows:
+            pixels = read_frame(folder / row['path'])
+            self.assertEqual(pixels[1, 0], int(row['acquisition_order']))
 
     def test_run_all_modes_with_four_camera_streams(self):
         document = experiment_document()

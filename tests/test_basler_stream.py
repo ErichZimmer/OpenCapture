@@ -11,6 +11,7 @@ import yaml
 
 from opencapture.acquisition import AcquisitionController, StreamEvent
 from opencapture.acquisition_hardware import BaslerStream
+from opencapture.dataset import read_frame
 from opencapture.experiment import load_experiment
 from opencapture.simulated_acquisition import SimulatedDevices
 from opencapture.validation import ProjectError
@@ -208,7 +209,8 @@ class BaslerStreamTests(unittest.TestCase):
         root = Path(temporary.name)
         document = experiment_document()
         document['destination']['folder'] = ''
-        document['capture'].update(mode='single_exposure', samples=1)
+        samples = 1000 if operation == 'latch' else 1
+        document['capture'].update(mode='single_exposure', samples=samples)
         peer = copy.deepcopy(document['cameras'][0])
         document['cameras'][0]['alias'] = 'cam0'
         document['cameras'].append({**peer, 'serial': '123'})
@@ -219,6 +221,7 @@ class BaslerStreamTests(unittest.TestCase):
 
         entered = threading.Event()
         release = threading.Event()
+        stopped = threading.Event()
 
         def stall(*args):
             entered.set()
@@ -231,12 +234,25 @@ class BaslerStreamTests(unittest.TestCase):
             'restore': sdk.FeaturePersistence.Load,
             'stop': self.camera.StopGrabbing,
             'cutoff': self.camera.AcquisitionStop.Execute,
+            'latch': self.camera.TimestampLatch.Execute,
         }
         calls[operation].side_effect = stall
         if operation == 'restore':
             self.camera.ExposureMode.SetValue = Mock(side_effect=OSError('feature failed'))
         self.camera.IsGrabbing.side_effect = lambda: self.camera.StartGrabbing.called
         self.camera.GetGrabResultWaitObject.return_value.Wait.return_value = False
+        if operation == 'latch':
+            self.camera.TimestampLatchValue.Value = 3
+            result = Mock()
+            result.Array = np.array([[73]], dtype=np.uint8)
+            result.GetBlockID.return_value = 1
+            result.GetTimeStamp.return_value = 2
+            result.GetNumberOfSkippedImages.return_value = 0
+            result.ChunkCounterValue.Value = 21
+            self.camera.RetrieveResult.return_value = nullcontext(result)
+            self.camera.GetGrabResultWaitObject.return_value.Wait.side_effect = (
+                lambda _: not self.camera.RetrieveResult.called
+            )
 
         class PartialRig(SimulatedDevices):
             def program_until_stopped(self, resolved, cancelled):
@@ -245,14 +261,19 @@ class BaslerStreamTests(unittest.TestCase):
 
             def open_camera(self, assignment):
                 if assignment['serial'] == '123':
-                    return BaslerStream(
+                    stream = BaslerStream(
                         assignment,
                         self.roles,
                         sdk,
                         cancel_preparation=self.cancelled,
                     )
+                    if operation == 'latch':
+                        stream.clock_anchor = (0, 0, 1)
+                        stream.assignment['profile'].update(triggerJitterUs=0, triggerDelayUs=0)
+                    return stream
+
                 peer = super().open_camera(assignment)
-                if operation == 'cutoff':
+                if operation in ('cutoff', 'latch'):
                     read = peer.read
                     peer.read = lambda: read() if peer.finishing else None
                 return peer
@@ -265,6 +286,7 @@ class BaslerStreamTests(unittest.TestCase):
                 super().stop()
                 # The healthy peer has one exposure waiting for transfer.
                 self.edges = self.illuminated = 1
+                stopped.set()
 
         controller = AcquisitionController(
             {'projects': root},
@@ -276,7 +298,7 @@ class BaslerStreamTests(unittest.TestCase):
         controller.start('blocked-sdk', plan)
         try:
             self.assertTrue(entered.wait(8))
-            if operation == 'save':
+            if operation in ('save', 'latch'):
                 controller.stop('blocked-sdk')
             with controller.condition:
                 finalized = controller.condition.wait_for(
@@ -290,11 +312,14 @@ class BaslerStreamTests(unittest.TestCase):
             self.assertTrue(final.cleanup_required)
             healthy = next(camera for camera in final.cameras if camera.slot == 'cam0')
             self.assertEqual(healthy.saved, 1, final)
-            if operation == 'cutoff':
-                self.assertIn('trigger cutoff still pending', ' '.join(final.faults))
+            if operation in ('cutoff', 'latch'):
+                pending = 'frame read' if operation == 'latch' else 'trigger cutoff'
+                self.assertIn(pending + ' still pending', ' '.join(final.faults))
                 folder = Path(final.output_directory)
                 self.assertEqual(len(list((folder / 'images/cam0').glob('*.tif'))), 1)
                 self.camera.Close.assert_not_called()
+            if operation == 'latch':
+                self.assertTrue(stopped.is_set())
 
             if operation == 'restore':
                 self.assertIn('feature failed', ' '.join(final.faults))
@@ -311,6 +336,9 @@ class BaslerStreamTests(unittest.TestCase):
         self.camera.Close.assert_called_once()
         if operation == 'save':
             self.camera.StartGrabbing.assert_not_called()
+        if operation == 'latch':
+            (original,) = (folder / 'images/cam7').glob('unpaired_*.tif')
+            self.assertEqual(read_frame(original).tolist(), [[73]])
 
     def test_second_camera_snapshot_can_stall_during_stop(self):
         self.check_stalled_camera_operation('save')
@@ -323,6 +351,9 @@ class BaslerStreamTests(unittest.TestCase):
 
     def test_stalled_acquisition_stop_preserves_peer_and_reserves_host(self):
         self.check_stalled_camera_operation('cutoff')
+
+    def test_stalled_timestamp_latch_preserves_peer_and_inflight_pixels(self):
+        self.check_stalled_camera_operation('latch')
 
     def test_frame_start_counter_cannot_identify_ab_roles(self):
         self.camera.CounterEventSource = Feature('FrameStart', ['FrameStart'])

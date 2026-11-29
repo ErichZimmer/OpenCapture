@@ -675,6 +675,12 @@ class FiniteHardwareTests(unittest.TestCase):
             applied = client.post(url + '/capture/apply', json=body).get_json()
             self.assertFalse(applied['ready'])
             self.assertTrue(applied['cleanup_required'])
+            reconnected = client.application.test_client()
+            current = url + '/capture/current'
+            self.assertTrue(reconnected.get(current).get_json()['apply_cleanup_required'])
+            foreign = reconnected.get('/api/projects/another/capture/current').get_json()
+            self.assertNotIn('apply_cleanup_required', foreign)
+
             lock = capture_host_lock(self.root / 'host.lock')
             with self.assertRaises(TimeoutError):
                 lock.acquire()
@@ -683,8 +689,9 @@ class FiniteHardwareTests(unittest.TestCase):
                 [self.devices[0] | {'id': 'relocated', 'serial': 'XYZ', 'port': 'COM24'}],
                 [],
             )
-            cleanup = client.post(url + '/capture/apply/cleanup', json={})
+            cleanup = reconnected.post(url + '/capture/apply/cleanup', json={})
             self.assertEqual(cleanup.status_code, 204, cleanup.data)
+            self.assertNotIn('apply_cleanup_required', reconnected.get(current).get_json())
 
         self.assertEqual(moved.history.count(':DEV:STOP'), 1)
         self.assertEqual(moved.values[':PULS0:STAT'], '0')

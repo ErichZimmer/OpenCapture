@@ -59,24 +59,40 @@ export function bindCapture(element) {
         }
     }
 
-    function drawRepairs(reports, path) {
+    function drawRepairs(current, path) {
         repairs.replaceChildren();
 
-        for (const report of reports) {
+        function addRetry(label, url, title) {
             const retry = button(
-                'Retry cleanup · ' + report.output_directory,
-                async function retryReport() {
+                label,
+                async function retryCleanup() {
                     retry.disabled = true;
                     try {
-                        await request(path + '/' + report.run_id + '/stop', 'POST', {});
+                        await request(url, 'POST', {});
                         await restore();
                     } catch (error) {
                         retry.disabled = false;
-                        await showError('Run report cleanup failed', error, retry);
+                        await showError(title, error, retry);
                     }
                 }
             );
             repairs.append(retry);
+        }
+
+        if (current.apply_cleanup_required) {
+            addRetry(
+                'Retry OpenSync cleanup',
+                path + '/apply/cleanup',
+                'OpenSync cleanup remains pending'
+            );
+        }
+
+        for (const report of current.pending_reports ?? []) {
+            addRetry(
+                'Retry cleanup · ' + report.output_directory,
+                path + '/' + report.run_id + '/stop',
+                'Run report cleanup failed'
+            );
         }
     }
 
@@ -92,7 +108,7 @@ export function bindCapture(element) {
                 return;
             }
 
-            drawRepairs(latest.pending_reports ?? [], path);
+            drawRepairs(latest, path);
             let run = latest.run;
             if (token && run?.run_id !== token) {
                 run = await request(path + '/' + token);
@@ -113,7 +129,7 @@ export function bindCapture(element) {
                         return;
                     }
 
-                    drawRepairs(current.pending_reports ?? [], path);
+                    drawRepairs(current, path);
                     run = current.run ?? run;
                 } else if (latest.run && latest.run.state !== 'Finalized') {
                     run = latest.run;

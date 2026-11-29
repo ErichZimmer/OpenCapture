@@ -95,12 +95,25 @@ class DisconnectedReplacementDataset(RunDataset):
 class StalledMetadataDataset(InstrumentedDataset):
     operation = None
 
-    def __init__(self, *args):
+    def __init__(self, *args, **kwargs):
         if self.operation == 'allocation':
             self.entered.set()
             self.release.acquire()
 
-        super().__init__(*args)
+        super().__init__(*args, **kwargs)
+
+    def initialize_images(self):
+        if self.operation == 'images':
+            self.entered.set()
+            self.release.acquire()
+
+        if self.operation == 'header':
+            error = OSError('Cannot create the frame index header.')
+            with patch('opencapture.dataset._write_index_row', side_effect=error):
+                super().initialize_images()
+            return
+
+        super().initialize_images()
 
     def reconcile_writes(self, outstanding, progress=None):
         if self.operation == 'index':
@@ -272,6 +285,10 @@ def acknowledge_write(written, identity):
     written.release()
 
 
+def slow_write(identity):
+    time.sleep(0.015)
+
+
 class AcquisitionTests(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
@@ -432,12 +449,14 @@ class AcquisitionTests(unittest.TestCase):
         delayed_ack=False,
         offset_sample=0,
         deliver_on_drain=False,
+        interframe_us=None,
+        first_clock_uncertainty_us=0,
     ):
         paired = mode == 'double_exposure_ab'
         self.document['capture'].update(
             mode=mode,
             samples=samples,
-            interframe_us=500 if paired else 60,
+            interframe_us=interframe_us if interframe_us is not None else (500 if paired else 60),
             repetition_frequency_hz=frequency,
         )
         if frequency is None:
@@ -523,10 +542,11 @@ class AcquisitionTests(unittest.TestCase):
             # The two camera clocks have unrelated epochs. Bracket each
             # exposure between an arm-time latch and a later host latch.
             epoch = 45_000 if camera.slot == 'cam7' else 1_000
-            stream.clock_anchor = clock_start, clock_start + 100, epoch
+            uncertainty = first_clock_uncertainty_us * 1000 if camera.slot == 'cam7' else 0
+            stream.clock_anchor = clock_start - uncertainty, clock_start + uncertainty + 100, epoch
             span_us = samples * period_us + 1_000_000
             later = clock_start + span_us * 1000
-            latch = later, later + 100, epoch + span_us
+            latch = later - uncertainty, later + uncertainty + 100, epoch + span_us
             stream.adapter.timestamp_latch = Mock(return_value=latch)
             result = Mock()
             result.GetNumberOfSkippedImages.return_value = 0
@@ -691,6 +711,67 @@ class AcquisitionTests(unittest.TestCase):
         )
         self.assertEqual(report['outcome'], 'success', report['faults'])
         self.assertEqual([row['sample'] for row in rows], ['1', '1'])
+
+    def test_peer_window_cannot_narrow_an_exposure_across_clock_enable(self):
+        report, rows = self.timestamped_run(
+            'single_exposure',
+            -200,
+            samples=1,
+            first_clock_uncertainty_us=1000,
+        )
+        self.assertEqual(report['outcome'], 'failure')
+        self.assert_unpaired_originals(rows)
+
+    def test_peer_window_cannot_narrow_an_exposure_across_idle(self):
+        report, rows = self.timestamped_run(
+            'single_exposure',
+            200,
+            samples=1,
+            first_clock_uncertainty_us=1000,
+            deliver_on_drain=True,
+        )
+        self.assertEqual(report['outcome'], 'failure')
+        self.assert_unpaired_originals(rows)
+
+    def test_early_idle_cannot_confirm_the_second_autocorrelation_pulse(self):
+        for assignment in self.document['cameras']:
+            assignment['exposure_us'] = 750_000
+
+        report, rows = self.timestamped_run(
+            'autocorrelation',
+            0,
+            samples=1,
+            frequency=1,
+            interframe_us=500_000,
+            deliver_on_drain=True,
+        )
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertIn('sample waveform', ' '.join(report['faults']))
+        self.assertEqual(len(rows), 2)
+        self.assert_unpaired_originals(rows)
+
+    def test_two_candidates_for_an_isolated_exposure_remain_unpaired(self):
+        self.document['cameras'].pop()
+        self.document['opensync']['outputs'][2] = 'unassigned'
+
+        def extra_edge(camera, read):
+            if camera.order == 1:
+                camera.order += 1
+                pixels = np.array([[7], [2]], dtype=np.uint8)
+                return Frame(2, 'single_exposure', pixels)
+            return read()
+
+        self.reads['cam7'] = extra_edge
+        report, rows = self.timestamped_run(
+            'single_exposure',
+            0,
+            samples=1,
+            frequency=1250,
+            deliver_on_drain=True,
+        )
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertEqual(len(rows), 2)
+        self.assert_unpaired_originals(rows)
 
     def test_physical_run_requires_an_exposure_after_clock_enable(self):
         self.document['cameras'].pop()
@@ -2298,15 +2379,22 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(len(rows), 12)
 
     def test_terminal_extra_frames_have_a_deadline_under_backpressure(self):
+        self.check_unsolicited_frames(samples=1)
+
+    def test_early_stop_bounds_unsolicited_frames_below_the_planned_count(self):
+        self.check_unsolicited_frames(samples=100_000)
+
+    def check_unsolicited_frames(self, samples):
         self.document['cameras'].pop()
         self.document['opensync']['outputs'][2] = 'unassigned'
-        self.document['capture'].update(mode='single_exposure', samples=1)
-        permit = self.processes.Semaphore(0)
+        self.document['capture'].update(mode='single_exposure', samples=samples)
         written = self.processes.Semaphore(0)
         permitted = 0
 
         def unsolicited(camera, read):
             if not camera.finishing:
+                if samples > 1 and camera.order == 0:
+                    return read()
                 return None
             if camera.order >= 20:
                 raise RuntimeError('Test watchdog reached twenty extra frames.')
@@ -2320,12 +2408,13 @@ class AcquisitionTests(unittest.TestCase):
         def slow_writer(interval):
             nonlocal permitted
             if self.streams['cam7'].order > permitted:
-                permit.release()
                 if not written.acquire(timeout=3):
                     raise RuntimeError('Writer did not publish the permitted frame.')
 
                 permitted += 1
                 self.elapsed += self.controller.drain_timeout / 3
+                if permitted == 1 and samples > 1:
+                    self.controller.stop(self.run_id)
             self.tick(interval)
 
         self.reads['cam7'] = unsolicited
@@ -2333,17 +2422,21 @@ class AcquisitionTests(unittest.TestCase):
         with (
             patch('opencapture.acquisition.MAX_QUEUED_WRITES', 1),
             instrument_writer(
-                before=partial(wait_for_permit, permit),
+                before=slow_write,
                 after=partial(acknowledge_write, written),
             ),
         ):
             report, rows = self.capture()
 
         self.assertEqual(report['outcome'], 'failure')
-        self.assertIn('cam7 exceeded the extra-frame drain deadline.', report['faults'])
+        if samples == 1:
+            self.assertIn('cam7 exceeded the extra-frame drain deadline.', report['faults'])
+        else:
+            self.devices.stop.assert_called_once()
+            self.assertIn('cam7 supplied frames past the stop drain deadline.', report['faults'])
         self.assertLess(len(rows), 20)
         self.assertGreater(len(rows), 1)
-        self.assertEqual(report['completed_samples'], 1)
+        self.assertEqual(report['completed_samples'], 1, report)
         self.assertEqual(report['cameras']['cam7']['saved'], len(rows))
         self.assertTrue(all(row['sample'] == '' for row in rows[1:]))
 
@@ -2496,7 +2589,7 @@ class AcquisitionTests(unittest.TestCase):
 
     def test_setup_io_deadlines_release_the_host_before_any_device_opens(self):
         self.controller.write_timeout = 1
-        for operation in ('allocation', 'experiment.yaml', 'run.yaml'):
+        for operation in ('allocation', 'images', 'experiment.yaml', 'run.yaml'):
             with self.subTest(operation=operation):
                 entered = self.processes.Event()
                 release = self.processes.Semaphore(0)
@@ -2535,6 +2628,20 @@ class AcquisitionTests(unittest.TestCase):
                     self.assertEqual(report['outcome'], final.outcome)
                     self.assertFalse(report['started'])
                     self.assertEqual(list(folder.rglob('*.tif')), [])
+
+    def test_failed_index_header_reports_the_allocated_folder(self):
+        with instrument_writer(StalledMetadataDataset, operation='header'):
+            self.controller.start(self.run_id, self.plan())
+            final = self.controller.wait(self.run_id)
+
+        self.factory.assert_not_called()
+        self.assertFalse(self.controller.host.is_locked)
+        folder = Path(final.output_directory)
+        self.assertTrue((folder / 'images' / 'cam7').is_dir())
+        report = yaml.safe_load((folder / 'run.yaml').read_bytes())
+        self.assertEqual(report['run_id'], self.run_id)
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertIn('frame index header', ' '.join(report['faults']))
 
     def test_committed_final_report_survives_timeout_waiting_for_reply(self):
         self.controller.write_timeout = 1
@@ -2858,7 +2965,8 @@ class AcquisitionTests(unittest.TestCase):
 
         def open_camera(assignment):
             stream = self.open_camera(assignment)
-            stream.stop_accepting_triggers = Mock()
+            error = OSError('cutoff acknowledgement lost') if stream.slot == 'cam7' else None
+            stream.stop_accepting_triggers = Mock(side_effect=error)
             return stream
 
         self.devices.open_camera.side_effect = open_camera
@@ -2871,6 +2979,7 @@ class AcquisitionTests(unittest.TestCase):
             stream.stop_accepting_triggers.assert_called_once()
         self.assertEqual(report['outcome'], 'failure')
         self.assertFalse(report['terminal_confirmed'])
+        self.assertIn('cutoff acknowledgement lost', ' '.join(report['faults']))
         self.assertEqual(report['completed_samples'], 0)
         self.assertEqual(len(rows), 4)
         self.assertTrue(all(row['sample'] == '' and row['exposure_role'] == '' for row in rows))

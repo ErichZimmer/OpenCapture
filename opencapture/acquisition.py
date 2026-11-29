@@ -11,6 +11,7 @@ snapshots.
 import multiprocessing
 import signal
 import threading
+from bisect import bisect_right
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, field, replace
@@ -62,8 +63,12 @@ class CameraStream(Protocol):
     read_event returns a pending camera fault event, or None. Fault
     notifications must stay readable even when frame reads are paused.
     read returns the next owned array or ordered event, or None while waiting.
-    finish disarms the camera independently of synchronizer status and
-    releases buffered frames. DRAINED seals both producers: all frames have
+    A stream with blocking SDK reads can provide begin_read(), which
+    returns a Future for one read. The controller collects that result
+    before issuing another read, requesting a cutoff, or closing.
+    finish releases buffered frames. It can return the final acquisition
+    order if the stream knows how many exposures it has already accepted.
+    DRAINED seals both producers: all frames have
     arrived and any remaining diagnostics are available through read_event.
     Streams that need a transfer grace may implement finish_by(deadline)
     to use the controller's absolute monotonic drain deadline.
@@ -84,7 +89,7 @@ class CameraStream(Protocol):
 
     def read(self) -> Frame | StreamEvent | None: ...
 
-    def finish(self) -> None: ...
+    def finish(self) -> int | None: ...
 
     def close(self) -> None: ...
 
@@ -156,7 +161,10 @@ class _Camera:
     frames_ended: bool = False
     arming: Future | None = None
     cutoff: Future | None = None
+    reading: Future | None = None
+    read_deadline: float | None = None
     finish_requested: bool = False
+    buffered_through: int | None = None
     excess_deadline: float | None = None
     pending: deque[tuple[int, Frame]] = field(default_factory=deque)
     trigger_windows: deque[tuple[int, int] | None] = field(default_factory=deque)
@@ -174,6 +182,24 @@ class _Camera:
             self.saved,
             self.overtriggers,
         )
+
+    def poll_frame(self, timeout):
+        begin = getattr(self.stream, 'begin_read', None)
+        if begin is None:
+            return self.stream.read()
+
+        if self.reading is None:
+            self.reading = begin()
+            self.read_deadline = monotonic() + timeout
+
+        done, _ = wait([self.reading], timeout=0.001)
+        if not done:
+            if monotonic() >= self.read_deadline:
+                raise TimeoutError('Camera frame read is still pending.')
+            return None
+
+        result, self.reading = self.reading, None
+        return result.result()
 
 
 @dataclass
@@ -342,8 +368,12 @@ class _DatasetWriter:
 def _allocate_dataset(plan, roots, image_layout):
     global _writer_dataset
 
-    _writer_dataset = RunDataset(plan, roots, image_layout)
+    _writer_dataset = RunDataset(plan, roots, image_layout, initialize_images=False)
     return _writer_dataset
+
+
+def _initialize_images():
+    _writer_dataset.initialize_images()
 
 
 def _reclaim_staging():
@@ -448,14 +478,17 @@ class _Run:
 
         self.requires_complete_sequence = False
         self.unverified_slots = set()
-        self.timed_samples = 0
+        self.sample_end_times_ns = []
+        self.extra_trigger_ns = None
         self.last_quiet_ns = None
         self.software_start_sent = False
         self.terminal_observed_ns = None
+        self.abort_drain_deadline = None
         self.previous_trigger_end_ns = None
         self.previous_sample_window = None
         sync_profile = self.document['opensync']['profile']
         self.period_tolerance = (sync_profile.get('clockDriftPpm') or 0) / 1_000_000
+        self.waveform_tail_ns = remaining_us * 1000 * (1 + self.period_tolerance)
         self.match_through = self.capture['samples']
         self.matched = 0
         self.completed = 0
@@ -615,7 +648,7 @@ class _Run:
             message = 'Camera timestamps do not identify a common, distinct sample trigger.'
             raise ValueError(message)
 
-        if self.terminal_observed_ns is not None and latest > self.terminal_observed_ns:
+        if self.terminal_observed_ns is not None and last_possible > self.terminal_observed_ns:
             raise ValueError('Camera trigger was not confirmed before OpenSync stopped.')
 
         self.previous_trigger_end_ns = last_possible
@@ -633,7 +666,7 @@ class _Run:
             warm_up = self.capture['warm_up_triggers'] or 0
             first = self.last_quiet_ns + self.first_edge_ns
             first += warm_up * (period - tolerance)
-            if latest < first or earliest < self.last_quiet_ns:
+            if first_possible < first:
                 raise ValueError('Camera exposure precedes the first programmed trigger.')
 
         if not frequency or self.capture['samples'] == 1:
@@ -676,8 +709,9 @@ class _Run:
                 break
 
             self.matched += 1
-            if all(measured) and self.timed_samples == self.matched - 1:
-                self.timed_samples = self.matched
+            if all(measured) and len(self.sample_end_times_ns) == self.matched - 1:
+                end_ns = self.previous_trigger_end_ns + self.waveform_tail_ns
+                self.sample_end_times_ns.append(end_ns)
 
         if self.writer_expired or self.writer_closing:
             return
@@ -689,7 +723,15 @@ class _Run:
 
     def receive(self, camera, frame):
         camera.received += 1
-        camera.pending.append((camera.received, frame))
+        try:
+            self.dataset.validate_pixels(camera.slot, frame.pixels)
+        except ValueError as error:
+            self.fault(f'{camera.slot} invalid frame {camera.received}: {error}')
+            prefix = (camera.received - 1) // len(self.roles)
+            self.match_through = min(self.match_through, prefix)
+        else:
+            camera.pending.append((camera.received, frame))
+
         if camera.received <= self.match_through * len(self.roles):
             camera.trigger_windows.append(frame.trigger_window_ns)
 
@@ -697,6 +739,15 @@ class _Run:
             self.fault(f'{camera.slot} trigger timing conflict: {frame.timing_error}')
 
         if camera.received > camera.expected:
+            isolated = self.capture['samples'] == 1
+            if isolated and getattr(camera.stream, 'requires_complete_sequence', False):
+                # A second candidate for an isolated sample has no adjacent
+                # cadence to distinguish it from the intended exposure.
+                window = frame.trigger_window_ns
+                earliest = window[0] if window else float('-inf')
+                if self.extra_trigger_ns is None or earliest < self.extra_trigger_ns:
+                    self.extra_trigger_ns = earliest
+
             self.fault(
                 f'{camera.slot} supplied extra frames.',
                 stop=self.stop_on_frame_fault,
@@ -773,11 +824,11 @@ class _Run:
             if camera.arming is not None or camera.cutoff is not None:
                 continue
 
-            if self.terminal and camera.received > camera.expected:
-                now = monotonic()
-                if camera.excess_deadline is None:
-                    camera.excess_deadline = now + self.controller.drain_timeout
-                elif now >= camera.excess_deadline:
+            excess = self.terminal and camera.received > camera.expected
+            if excess and camera.excess_deadline is None:
+                camera.excess_deadline = monotonic() + self.controller.drain_timeout
+            if camera.excess_deadline is not None and camera.reading is None:
+                if monotonic() >= camera.excess_deadline:
                     self.fault(f'{camera.slot} exceeded the extra-frame drain deadline.')
                     camera.drained = True
                     continue
@@ -796,7 +847,7 @@ class _Run:
                 packet = None
                 try:
                     if reads and not camera.frames_ended:
-                        packet = camera.stream.read()
+                        packet = camera.poll_frame(self.controller.drain_timeout)
                     event = camera.stream.read_event()
                 except Exception as error:
                     packets.append((camera, packet, error))
@@ -821,6 +872,8 @@ class _Run:
                 self.match_through = min(self.match_through, complete)
             elif isinstance(packet, Frame):
                 self.receive(camera, packet)
+                if self.abort_drain_deadline is not None:
+                    self.check_abort_drain(camera, packet)
             elif packet is not None:
                 self.camera_fault(camera, packet, ordered=True)
 
@@ -832,6 +885,20 @@ class _Run:
                 camera.drained = True
 
         return bool(frames)
+
+    def check_abort_drain(self, camera, frame):
+        if camera.buffered_through is not None:
+            if camera.received <= camera.buffered_through:
+                return
+            prefix = camera.buffered_through // len(self.roles)
+            self.match_through = min(self.match_through, prefix)
+
+        window = frame.trigger_window_ns
+        if window and window[1] <= self.terminal_observed_ns:
+            return
+        if monotonic() >= self.abort_drain_deadline:
+            self.fault(f'{camera.slot} supplied frames past the stop drain deadline.')
+            camera.drained = True
 
     def finish_poll(self, received):
         self.queue_pending()
@@ -850,7 +917,7 @@ class _Run:
 
     def finish_streams(self, deadline):
         for camera in self.cameras:
-            if camera.drained or camera.arming is not None:
+            if camera.drained or camera.arming is not None or camera.reading is not None:
                 continue
 
             if not camera.finish_requested:
@@ -874,24 +941,18 @@ class _Run:
                 except Exception as error:
                     message = (
                         f'{camera.slot} trigger cutoff failed: {error}. '
-                        'Grab buffers may be lost.'
+                        'Draining available grab results.'
                     )
                     self.fault(message)
                     self.match_through = self.matched
-
-                    camera.drained = True
-                    self.close_futures[id(camera.stream)] = _start_device_operation(
-                        camera.stream.close,
-                        f'capture-close-{camera.slot}',
-                    )
-                    continue
+                    camera.excess_deadline = monotonic() + self.controller.drain_timeout
 
             try:
                 finish_by = getattr(camera.stream, 'finish_by', None)
                 if finish_by is None:
-                    camera.stream.finish()
+                    camera.buffered_through = camera.stream.finish()
                 else:
-                    finish_by(deadline)
+                    camera.buffered_through = finish_by(deadline)
             except Exception as error:
                 self.fault(f'{camera.slot} drain failed: {error}')
                 self.match_through = self.matched
@@ -947,6 +1008,8 @@ class _Run:
         if status == 'ABORTED' or (status == 'IDLE' and execution_ended):
             if self.terminal_observed_ns is None:
                 self.terminal_observed_ns = before_query_ns
+            if not self.terminal and (aborting or self.stop_sent or self.stop_requested.is_set()):
+                self.abort_drain_deadline = monotonic() + self.controller.drain_timeout
             self.terminal = True
         elif status not in (None, 'IDLE') and not (active or aborting):
             self.fault(f'Unexpected synchronizer status: {status}')
@@ -1007,6 +1070,7 @@ class _Run:
             storage_blocked = self.writer_closing or self.writer_expired
             deferred = sum(
                 camera.arming is not None
+                or (camera.reading is not None and now >= deadline)
                 or (camera.cutoff is not None and now >= deadline)
                 or (storage_blocked and camera.retention_full)
                 for camera in unread
@@ -1014,6 +1078,8 @@ class _Run:
 
             if now > deadline and (unread or not self.terminal):
                 for camera in unread:
+                    if camera.reading is not None:
+                        self.fault(f'Camera frame read still pending for {camera.slot}.')
                     if camera.cutoff is not None:
                         self.fault(f'Camera trigger cutoff still pending for {camera.slot}.')
                 self.fault('Drain deadline expired before all cameras confirmed completion.')
@@ -1258,6 +1324,7 @@ class _Run:
         )
         self.controller._publish(self.snapshot())
 
+        self.run_metadata_io(_initialize_images)
         self.run_metadata_io(_write_metadata, 'experiment.yaml', self.document)
         if self.stop_requested.is_set():
             return
@@ -1478,6 +1545,22 @@ class _Run:
 
         through = self.matched
         if self.requires_complete_sequence:
+            timed = len(self.sample_end_times_ns)
+            cutoff = self.terminal_observed_ns
+            if cutoff is not None:
+                ended = bisect_right(self.sample_end_times_ns, cutoff)
+                if ended < timed:
+                    if not (self.abort_source or self.stop_requested.is_set()):
+                        self.fault('OpenSync stopped before the sample waveform was confirmed.')
+                    timed = ended
+                    through = min(through, ended)
+
+            competing = self.extra_trigger_ns is not None and (
+                cutoff is None or self.extra_trigger_ns <= cutoff
+            )
+            if competing:
+                timed = 0
+
             complete = (
                 self.started
                 and self.terminal
@@ -1497,7 +1580,7 @@ class _Run:
                     self.capture['start'] == 'software'
                     and self.capture['timing'] == 'free_run'
                 )
-                through = self.timed_samples if anchored else 0
+                through = min(through, timed) if anchored else 0
 
             if self.unverified_slots and not self.abort_source:
                 slots = ', '.join(sorted(self.unverified_slots))
@@ -1717,7 +1800,7 @@ class AcquisitionController:
 
             if not run.drain_deferred:
                 run.close_capture_devices()
-            elif any(camera.arming or camera.cutoff for camera in run.cameras):
+            elif any(camera.arming or camera.cutoff or camera.reading for camera in run.cameras):
                 drained = [camera for camera in run.cameras if camera.drained and camera.stream]
                 for error in run.close_devices([camera.stream for camera in drained]):
                     run.fault(error)
@@ -1815,6 +1898,11 @@ class AcquisitionController:
                 return
 
             for camera in run.cameras:
+                if camera.reading is not None:
+                    done, _ = wait([camera.reading], timeout=self.drain_timeout)
+                    if not done:
+                        raise ProjectError(f'Camera read still pending for {camera.slot}.', 409)
+
                 if camera.cutoff is not None:
                     done, _ = wait([camera.cutoff], timeout=self.drain_timeout)
                     if not done:

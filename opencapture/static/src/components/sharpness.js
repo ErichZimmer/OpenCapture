@@ -25,6 +25,11 @@ export async function showSharpness(workspace, trigger) {
     dialog.body.append(field('Camera', camera), light, state, preview, focus);
 
     let run = current.sharpness;
+    if (run?.cameras?.length) {
+        camera.value = run.cameras[0].slot;
+    }
+    camera.addEventListener('change', draw);
+
     let timer;
     let rejectedToken;
     let closing = false;
@@ -46,7 +51,11 @@ export async function showSharpness(workspace, trigger) {
 
         state.textContent = run ? progressText(run) : 'Idle';
 
-        if (run?.focus) {
+        if (run?.cameras?.[0]?.slot !== camera.value) {
+            preview.hidden = true;
+            preview.removeAttribute('src');
+            focus.textContent = '';
+        } else if (run?.focus) {
             preview.src = 'data:image/png;base64,' + run.focus.png;
             preview.hidden = false;
             focus.textContent = 'Mean squared image gradient · ' + run.focus.score.toFixed(2);
@@ -86,7 +95,7 @@ export async function showSharpness(workspace, trigger) {
                     }
 
                     const retired = snapshot.state === 'Finalized' && error.status === 404;
-                    if (!retired) {
+                    if (!retired && run.cameras[0].slot === camera.value) {
                         preview.hidden = true;
                         focus.textContent = 'Preview unavailable · ' + error.message;
                     }
