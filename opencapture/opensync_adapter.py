@@ -322,7 +322,8 @@ def _waveforms(plan):
 def finite_settings(plan):
     capture = plan['capture']
     sync = plan['opensync']
-    if len(sync['outputs']) > 8 or len(sync['gate']) > 1 or len(sync['trigger']) > 1:
+    extra_inputs = sync['gate'][1:] + sync['trigger'][1:]
+    if len(sync['outputs']) > 8 or any(mode != 'disabled' for mode in extra_inputs):
         raise ProjectError('OpenSync supports eight outputs, one trigger and one gate.')
 
     buffers, last_end = _waveforms(plan)
@@ -412,8 +413,11 @@ def _setting_matches(command, requested, reply):
     return reply.upper() in (str(requested), names.get(requested))
 
 
-def _write_and_verify(port, command, requested, transcript):
+def _write_and_verify(port, command, requested, transcript, stop_requested):
     exchange_scpi(port, f'{command} {requested}', transcript)
+    if stop_requested is not None and stop_requested.is_set():
+        return
+
     try:
         reply = exchange_scpi(port, command + '?', transcript)
     except CommandRejected as error:
@@ -435,13 +439,19 @@ def _write_and_verify(port, command, requested, transcript):
         raise RuntimeError(message)
 
 
-def apply_finite_sequence(port, settings, transcript):
+def apply_finite_sequence(port, settings, transcript, stop_requested=None):
     for channel in range(9):
+        if stop_requested is not None and stop_requested.is_set():
+            return
         exchange_scpi(port, f':PULS{channel}:RES', transcript)
 
     for command, requested in settings:
-        _write_and_verify(port, command, requested, transcript)
+        if stop_requested is not None and stop_requested.is_set():
+            return
+        _write_and_verify(port, command, requested, transcript, stop_requested)
 
+    if stop_requested is not None and stop_requested.is_set():
+        return
     status = exchange_scpi(port, ':DEV:STAT?', transcript)
     if status not in ('IDLE', 'ABORTED'):
         raise RuntimeError(f'OpenSync changed state during apply: {status}.')

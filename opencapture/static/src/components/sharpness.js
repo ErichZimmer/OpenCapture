@@ -59,8 +59,12 @@ export async function showSharpness(workspace, trigger) {
         }
 
         try {
-            run = await request(path + '/' + run.run_id);
-            draw();
+            const token = run.run_id;
+            const snapshot = await request(path + '/' + token);
+            if (snapshot?.run_id !== token || !Array.isArray(snapshot.cameras)) {
+                throw new Error('The capture host returned an incomplete Sharpness status.');
+            }
+            run = snapshot;
         } catch (error) {
             if (error.status === 404) {
                 run = null;
@@ -68,6 +72,17 @@ export async function showSharpness(workspace, trigger) {
                 return;
             }
             state.textContent = error.message;
+        }
+
+        if (!closing && run.cameras) {
+            draw();
+            try {
+                const latest = await request(path + '/' + run.run_id + '/focus');
+                run.focus = latest.focus;
+                draw();
+            } catch (error) {
+                focus.textContent = error.message;
+            }
         }
 
         if (!closing && run.state !== 'Finalized') {
@@ -80,7 +95,7 @@ export async function showSharpness(workspace, trigger) {
         close.disabled = true;
         const token = crypto.randomUUID();
         try {
-            run = await request(
+            const snapshot = await request(
                 path + '/' + token,
                 'POST',
                 {
@@ -88,17 +103,17 @@ export async function showSharpness(workspace, trigger) {
                     focus_camera: camera.value
                 }
             );
+            if (snapshot?.run_id !== token) {
+                throw new Error('The capture host did not confirm the Sharpness run ID.');
+            }
+
+            run = snapshot;
             await poll();
         } catch (error) {
-            try {
-                const latest = await request(path + '/current');
-                run = latest.sharpness;
-            } catch {
-                run = {
-                    run_id: token,
-                    state: 'Awaiting capture host'
-                };
-            }
+            run = {
+                run_id: token,
+                state: 'Awaiting capture host'
+            };
 
             draw();
             await poll();

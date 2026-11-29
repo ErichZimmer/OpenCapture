@@ -512,12 +512,15 @@ class ExperimentTests(unittest.TestCase):
                     oscillator['flashlampWidthUs'] = width
                     self.resolve()
 
-            oscillator['flashlampWidthUs'] = 99_999
+            oscillator['flashlampWidthUs'] = 99_000
             plan = self.resolve().as_dict()
             self.assertEqual(plan['cameras'][0]['expected_frames'], 4)
 
         laser['oscillators'][1]['flashlampWidthUs'] = 100_001
         capture['samples'] = 1
+        with self.assertRaisesRegex(ProjectError, 'waveform'):
+            self.resolve()
+        capture['repetition_frequency_hz'] = 5
         plan = self.resolve().as_dict()
         self.assertEqual(plan['cameras'][0]['expected_frames'], 2)
 
@@ -561,11 +564,18 @@ class ExperimentTests(unittest.TestCase):
         self.document['cameras'] = cameras
         self.document['opensync']['profile']['outputChannels'] = 9
         self.document['opensync']['outputs'] = outputs
+        with self.assertRaisesRegex(ProjectError, 'eight outputs'):
+            self.resolve()
+
+        # A single Pico needs one of its eight outputs for illumination.
+        cameras.pop(0)
+        outputs.pop(1)
+        self.document['opensync']['profile']['outputChannels'] = 8
         plan = self.resolve().as_dict()
-        for slot, camera in enumerate(plan['cameras']):
+        for slot, camera in enumerate(plan['cameras'], start=1):
             self.assertEqual(camera['alias'], f'cam{slot}')
             self.assertEqual(camera['expected_frames'], 6)
-            self.assertEqual(camera['opensync_output'], slot + 2)
+            self.assertEqual(camera['opensync_output'], slot + 1)
             self.assertEqual(camera['trigger_input'], 'Line3')
             self.assertEqual(camera['pixel_format'], formats[slot % 4])
 

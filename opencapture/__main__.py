@@ -118,13 +118,22 @@ def _run_capture(plan, roots, simulate):
             print('Interrupted before capture started.', file=sys.stderr)
             return 1
 
+    if snapshot.cleanup_required or snapshot.report_pending:
+        try:
+            controller.retry_cleanup(run_id)
+        except ProjectError as error:
+            print(f'Cleanup remains pending for {run_id}: {error}', file=sys.stderr)
+        snapshot = controller.snapshot(run_id)
+
     print(f'Finalized {snapshot.outcome} {snapshot.completed_samples}/{snapshot.samples}')
     if snapshot.output_directory:
         print(f'Output directory: {snapshot.output_directory}')
     for fault in snapshot.faults:
         print(fault, file=sys.stderr)
+    if snapshot.cleanup_required:
+        print(f'Last observed device status: {snapshot.device_status}', file=sys.stderr)
 
-    return 0 if snapshot.outcome == 'success' else 1
+    return 0 if snapshot.outcome == 'success' and not snapshot.cleanup_required else 1
 
 
 def _adapter_registry():

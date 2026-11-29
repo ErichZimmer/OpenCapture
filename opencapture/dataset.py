@@ -647,9 +647,12 @@ class RunDataset:
         expected = {(slot, role) for slot in saved for role in self._roles}
         partial_samples = {}
         completed = 0
+        self.first_image = None
 
-        def count_frame(slot, sample, role):
+        def count_frame(path, slot, sample, role):
             nonlocal completed
+            if self.first_image is None:
+                self.first_image = self.folder / path
             saved[slot] += 1
             if not sample:
                 return
@@ -672,9 +675,9 @@ class RunDataset:
                     index.truncate(start)
                     break
 
-                _, slot, order, sample, role, *_ = next(csv.reader([line.decode('utf-8')]))
+                path, slot, order, sample, role, *_ = next(csv.reader([line.decode('utf-8')]))
                 unindexed.pop((slot, int(order)), None)
-                count_frame(slot, sample, role)
+                count_frame(path, slot, sample, role)
 
         unpublished = set()
         for key, identity in unindexed.items():
@@ -704,7 +707,7 @@ class RunDataset:
                 raise ValueError(message)
 
             _write_index_row(self._run, [metadata[field] for field in _INDEX_FIELDS])
-            count_frame(slot, identity['sample'], identity['exposure_role'])
+            count_frame(relative, slot, identity['sample'], identity['exposure_role'])
 
         return saved, completed, unpublished
 
@@ -743,6 +746,7 @@ class RunDataset:
 
     def publish_confirmed_index(self):
         relative = Path('frames.csv')
+        first_image = None
         with _staged_output(self._run, relative, replace=True) as staged:
             with self._run.open_output(relative, 'rb') as original:
                 reader = csv.DictReader(TextIOWrapper(original, encoding='utf-8', newline=''))
@@ -753,9 +757,13 @@ class RunDataset:
                     for row in reader:
                         order = int(row['acquisition_order'])
                         row.update(self._confirmed_identity(row['camera_slot'], order))
+                        if first_image is None:
+                            first_image = self.folder / row['path']
                         writer.writerow(row)
                 finally:
                     output.detach()
+
+        return first_image
 
     def discard_frame_copy(self, slot, order, *, confirmed):
         if confirmed:
@@ -764,7 +772,11 @@ class RunDataset:
         else:
             relative = self._frame_path(slot, order, None, None)
 
-        self._run.remove_output(relative)
+        try:
+            self._run.remove_output(relative)
+        except FileNotFoundError:
+            # An interrupted preparation may never have published its copy.
+            pass
 
     def save_frame(
         self,

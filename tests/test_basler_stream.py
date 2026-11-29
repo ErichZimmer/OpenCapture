@@ -133,6 +133,18 @@ class BaslerStreamTests(unittest.TestCase):
 
         self.camera.StartGrabbing.assert_not_called()
 
+    def test_ambiguous_ab_cadence_is_rejected_before_grabbing(self):
+        capture = {'samples': 2, 'interframe_us': 500, 'repetition_frequency_hz': 1000}
+        self.assignment['profile'] = {'triggerJitterUs': 2}
+        self.camera.GetNodeMap.return_value.GetNode.side_effect = {
+            'GevTimestampTickFrequency': Feature(1_000_000),
+        }.get
+        stream = BaslerStream(self.assignment, ('A', 'B'), self.sdk, capture)
+        self.addCleanup(stream.close)
+        with self.assertRaisesRegex(RuntimeError, 'cannot distinguish'):
+            stream.arm()
+        self.camera.StartGrabbing.assert_not_called()
+
     def test_unsupported_setting_and_readiness(self):
         self.camera.TriggerSource = Feature('Line1', ['Line1'])
         with self.assertRaisesRegex(RuntimeError, '123.*TriggerSource=Line2'):

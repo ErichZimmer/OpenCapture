@@ -11,6 +11,18 @@ from .opensync_adapter import exchange_scpi
 from .validation import ProjectError
 
 
+def opensync_identity(reply):
+    fields = next(csv.reader([reply]), [])
+    model = [field.strip().casefold() for field in fields[:2]]
+    if len(fields) != 4 or model != ['openpiv', 'opensync']:
+        return None
+
+    serial = fields[2].strip()
+    if not serial:
+        raise ValueError('No stable serial number was reported.')
+    return serial, fields[3].strip()
+
+
 def scan_opensync():
     from serial import Serial
     from serial.tools.list_ports import comports
@@ -26,16 +38,12 @@ def scan_opensync():
         try:
             with Serial(info.device, baudrate=19200, timeout=0.75, write_timeout=0.75) as port:
                 response = exchange_scpi(port, '*IDN?')
-                identity = next(csv.reader([response]), [])
 
-            manufacturer_and_model = [field.strip().lower() for field in identity[:2]]
-            if len(identity) != 4 or manufacturer_and_model != ['openpiv', 'opensync']:
+            identity = opensync_identity(response)
+            if identity is None:
                 continue
 
-            serial = identity[2].strip()
-            if not serial:
-                raise ValueError('No stable serial number was reported.')
-
+            serial, firmware = identity
             device_id = 'opensync:' + serial
             if device_id in devices or device_id in ambiguous:
                 devices.pop(device_id, None)
@@ -47,7 +55,7 @@ def scan_opensync():
                 'name': 'OpenSync',
                 'serial': serial,
                 'port': info.device,
-                'firmware': identity[3].strip(),
+                'firmware': firmware,
                 'identity': response,
                 'connected': True,
             }

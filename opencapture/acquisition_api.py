@@ -25,27 +25,34 @@ from .simulated_acquisition import SimulatedDevices
 from .validation import ProjectError, object_fields
 
 
-def indexed_image(folder, *, latest=False):
+def indexed_frame(folder, *, latest=False, slot=None, order=None, relative=None):
     stream = open_dataset_input(safe_child(folder, 'frames.csv'))
     with TextIOWrapper(stream, encoding='utf-8', newline='') as index:
-        rows = csv.DictReader(index)
-        row = next(rows, None)
-        if latest:
-            for following in rows:
-                if following.get('acquisition_order'):
-                    row = following
+        selected = None
+        for row in csv.DictReader(index):
+            if not row.get('path') or not row.get('acquisition_order'):
+                continue
+            if relative is not None and row['path'] != relative:
+                continue
+            identity = row['camera_slot'], row['acquisition_order']
+            if slot is not None and (slot, order) != identity:
+                continue
 
-    if not row or not row.get('path'):
-        raise ProjectError('The frame index has no saved image yet.', 404)
+            selected = row
+            if not latest:
+                break
 
-    parts = row['path'].split('/')
+    if selected is None:
+        raise ProjectError('The frame index has no matching saved image.', 404)
+
+    parts = selected['path'].split('/')
     if parts[0] != 'images' or not parts[-1].endswith('.tif'):
         raise ProjectError('Invalid image path in the frame index.')
 
     image = folder
     for part in parts:
         image = safe_child(image, part)
-    return image
+    return image, selected
 
 
 def require_profile_inputs(plan):
@@ -69,29 +76,28 @@ class ProjectRun:
 
     def response(self, snapshot):
         result = asdict(snapshot)
-        count = sum(camera.saved for camera in snapshot.cameras)
-        if not count or not snapshot.output_directory:
-            return result
+        first_image = result.pop('first_image')
+        if self.scratch is None and any(camera.saved for camera in snapshot.cameras):
+            folder = Path(snapshot.output_directory)
+            result['image_folder'] = folder.relative_to(self.project_folder).as_posix()
+            if first_image and Path(first_image).is_relative_to(folder):
+                result['image'] = Path(first_image).relative_to(self.project_folder).as_posix()
 
-        folder = Path(snapshot.output_directory)
-        try:
-            if self.scratch is None:
-                image = indexed_image(folder)
-                result['image'] = image.relative_to(self.project_folder).as_posix()
-            elif self.preview_count != count:
-                image = indexed_image(folder, latest=True)
-                score, png = focus_preview(image)
-                self.preview = {
-                    'score': score,
-                    'png': base64.b64encode(png).decode('ascii'),
-                }
-                self.preview_count = count
-        except (OSError, ProjectError, csv.Error, UnicodeError) as error:
-            result['preview_error'] = str(error)
-
-        if self.scratch is not None:
+        if self.scratch is not None and self.preview:
             result['focus'] = self.preview
         return result
+
+    def focus_image(self, snapshot):
+        count = sum(camera.saved for camera in snapshot.cameras)
+        if count and self.preview_count != count:
+            image, _ = indexed_frame(Path(snapshot.output_directory), latest=True)
+            score, png = focus_preview(image)
+            self.preview = {
+                'score': score,
+                'png': base64.b64encode(png).decode('ascii'),
+            }
+            self.preview_count = count
+        return self.preview
 
 
 def acquisition_routes(projects, lock_path, demo, payload, registry=None):
@@ -101,6 +107,8 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
     sessions = {}
     latest = {}
     guard = threading.RLock()
+    apply_guard = threading.Lock()
+    pending_apply = None
 
     def session(project, token):
         key = (project, token)
@@ -108,8 +116,36 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
             raise ProjectError('Unknown project capture.', 404)
         return sessions[key]
 
+    def finish_apply(project):
+        nonlocal pending_apply
+        if pending_apply is None:
+            return
+
+        owner_project, devices, owner = pending_apply
+        if project != owner_project:
+            raise ProjectError('The capture host is reserved by another project.', 409)
+
+        devices.close()
+        owner.release()
+        pending_apply = None
+
+    @api.post('/apply/cleanup')
+    def cleanup_apply(project):
+        object_fields(payload(), ())
+        if not apply_guard.acquire(blocking=False):
+            raise ProjectError('The capture host is busy.', 409)
+
+        try:
+            finish_apply(project)
+        except Exception as error:
+            raise ProjectError(f'OpenSync cleanup remains pending: {error}', 409) from error
+        finally:
+            apply_guard.release()
+        return '', 204
+
     @api.post('/apply')
     def apply_settings(project):
+        nonlocal pending_apply
         body = payload()
         object_fields(body, ('revision', 'start'), ('revision',))
         with projects.capture_project(project, body['revision']) as folder:
@@ -121,24 +157,45 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
             ).as_dict()
 
         result = {'source': source, 'ready': False, 'commands': []}
+        if not apply_guard.acquire(blocking=False):
+            raise ProjectError('The capture host is busy.', 409)
+
         try:
-            with capture_host_lock(lock_path):
+            finish_apply(project)
+
+            owner = capture_host_lock(lock_path)
+            owner.acquire()
+            try:
                 selector = plan['opensync']['device']
                 if demo:
-                    devices = SimulatedDevices(selector)
-                    try:
-                        devices.program(plan)
-                    finally:
-                        devices.close()
+                    devices = device_factory(selector)
                 else:
                     devices = device_factory(selector, result['commands'])
-                    devices.apply_idle(plan)
+            except BaseException:
+                owner.release()
+                raise
 
-                result['ready'] = True
+            pending_apply = project, devices, owner
+            try:
+                devices.program(plan)
+            except Exception as error:
+                result['error'] = str(error)
+
+            finish_apply(project)
+            result['ready'] = 'error' not in result
         except Timeout as error:
             raise ProjectError('The capture host is busy.', 409) from error
+        except ProjectError:
+            raise
         except Exception as error:
-            result['error'] = str(error)
+            if pending_apply is None:
+                result['error'] = str(error)
+            else:
+                cause = result.get('error', '')
+                result['error'] = f'{cause} Host reserved until cleanup succeeds: {error}'.strip()
+                result['cleanup_required'] = True
+        finally:
+            apply_guard.release()
 
         return jsonify(result)
 
@@ -229,11 +286,23 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
         token = str(run_id)
         with guard:
             active = session(project, token)
-            snapshot = active.controller.stop(token)
-            if snapshot.cleanup_required:
-                active.controller.retry_cleanup(token)
-                snapshot = active.controller.snapshot(token)
-            return jsonify(active.response(snapshot))
+
+        snapshot = active.controller.stop(token)
+        if snapshot.cleanup_required or snapshot.report_pending:
+            active.controller.retry_cleanup(token)
+            snapshot = active.controller.snapshot(token)
+        return jsonify(active.response(snapshot))
+
+    @api.get('/<uuid:run_id>/focus')
+    def focus_image(project, run_id):
+        token = str(run_id)
+        with guard:
+            active = session(project, token)
+            if active.scratch is None:
+                raise ProjectError('This run has no Sharpness preview.', 404)
+
+        preview = active.focus_image(active.controller.snapshot(token))
+        return jsonify(focus=preview)
 
     @api.post('/<uuid:run_id>/close')
     def close_focus(project, run_id):

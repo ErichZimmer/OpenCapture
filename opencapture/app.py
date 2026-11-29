@@ -8,7 +8,7 @@ from flask import Flask, jsonify, render_template, request, send_file
 from PIL import Image
 from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 
-from .acquisition_api import acquisition_routes
+from .acquisition_api import acquisition_routes, indexed_frame
 from .adapter_registry import AdapterRegistry
 from .calibration import CalibrationService
 from .calibration_api import calibration_routes
@@ -226,21 +226,54 @@ def create_app(
 
     @app.get('/api/projects/<identifier>/file')
     def download_file(identifier):
-        path = projects.data_path(identifier, request.args.get('path', ''))
-        if not path.is_file() or path.suffix.lower() not in ('.tif', '.tiff'):
-            raise ProjectError('Unknown project image.', 404)
+        relative = request.args.get('path', '')
+        folder = request.args.get('folder')
+        view = request.args.get('view') == '1'
+        if folder is None:
+            path = projects.data_path(identifier, relative)
+            if not path.is_file() or path.suffix.lower() not in ('.tif', '.tiff'):
+                raise ProjectError('Unknown project image.', 404)
 
-        if request.args.get('view') == '1':
-            return render_template('image.html', filename=path.name, relative=request.args['path'])
+            parent, separator, name = relative.rpartition('/images/')
+            selection = {'path': relative}
+            if view and separator and parent.startswith('images/'):
+                directory = projects.data_path(identifier, parent)
+                if (directory / 'frames.csv').is_file():
+                    _, row = indexed_frame(directory, relative='images/' + name)
+                    selection = {
+                        'folder': parent,
+                        'camera': row['camera_slot'],
+                        'order': row['acquisition_order'],
+                    }
+            if view:
+                return render_template('image.html', filename=path.name, selection=selection)
+            stream = open_dataset_input(path)
+        else:
+            directory = projects.data_path(identifier, folder)
+            slot = request.args.get('camera')
+            order = request.args.get('order')
+            path, row = indexed_frame(directory, slot=slot, order=order)
+            slot, order = row['camera_slot'], row['acquisition_order']
+            if view:
+                selection = {'folder': folder, 'camera': slot, 'order': order}
+                return render_template('image.html', filename=path.name, selection=selection)
+
+            try:
+                stream = open_dataset_input(path)
+            except FileNotFoundError:
+                # Confirmation may have replaced the provisional name
+                # between reading its index row and opening the file.
+                path, _ = indexed_frame(directory, slot=slot, order=order)
+                stream = open_dataset_input(path)
+
         if request.args.get('preview') == '1':
-            with open_dataset_input(path) as stream, Image.open(stream) as image:
+            with stream, Image.open(stream) as image:
                 image.thumbnail((1280, 960))
                 encoded = BytesIO()
                 image.save(encoded, format='PNG')
             encoded.seek(0)
             return send_file(encoded, mimetype='image/png')
 
-        stream = open_dataset_input(path)
         try:
             info = os.fstat(stream.fileno())
             response = send_file(

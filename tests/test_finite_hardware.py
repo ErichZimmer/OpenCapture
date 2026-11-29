@@ -1,17 +1,23 @@
+import io
 import json
 import tempfile
+import threading
 import time
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import yaml
 
+from opencapture.__main__ import main
+from opencapture.acquisition import AcquisitionController
 from opencapture.acquisition_hardware import HardwareDevices
 from opencapture.app import create_app
 from opencapture.discovery import DeviceInventory
 from opencapture.experiment import load_experiment
+from opencapture.host import capture_host_lock
 from opencapture.opensync_adapter import MAX_SCPI_REPLY_BYTES, exchange_scpi, finite_settings
 from opencapture.store import SAMPLES, read_record
 from opencapture.validation import ProjectError
@@ -151,6 +157,7 @@ class FiniteHardwareTests(unittest.TestCase):
         replacement = FirmwarePort()
         registry = Mock()
         scan = registry.load.return_value.scan
+        self.devices[0].update(id='vendor-device-3', serial='XYZ')
         scan.return_value = (self.devices, [])
 
         ports = [stale, foreign, replacement]
@@ -213,7 +220,78 @@ class FiniteHardwareTests(unittest.TestCase):
 
         capture['trigger_delay_us'] = 79
         with self.assertRaisesRegex(ProjectError, 'allow 80'):
-            finite_settings(self.plan())
+            self.plan()
+
+        path = self.root / 'plan.yaml'
+        for args in (['validate', str(path)], ['run', str(path), '--simulate']):
+            with redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit):
+                main([*args, '--projects', str(self.root)])
+            self.assertIn('allow 80', errors.getvalue())
+        self.scan.assert_not_called()
+
+    def test_stop_during_slow_successful_readback_skips_later_settings(self):
+        entered = threading.Event()
+        release = threading.Event()
+        port = FirmwarePort()
+        write = port.write
+
+        def slow_readback(data):
+            write(data)
+            if data.startswith(b':PULS0:PER?;'):
+                entered.set()
+                if not release.wait(10):
+                    raise RuntimeError('Timed out waiting for the stop intent.')
+
+        roots = {'projects': self.root}
+        self.plan()
+        plan = load_experiment(self.root / 'plan.yaml', roots)
+        controller = AcquisitionController(roots, HardwareDevices, self.root / 'capture.lock')
+        with (
+            patch.object(port, 'write', slow_readback),
+            patch('opencapture.acquisition_hardware.Serial', return_value=port),
+        ):
+            controller.start('slow-program', plan)
+            try:
+                self.assertTrue(entered.wait(8))
+                controller.stop('slow-program')
+            finally:
+                release.set()
+                snapshot = controller.wait('slow-program')
+
+        self.assertEqual(snapshot.outcome, 'abort', snapshot.faults)
+        self.assertNotIn(':PULS0:BCO 2', port.history)
+        self.assertNotIn(':DEV:START', port.history)
+        self.assertEqual(port.values[':PULS0:STAT'], '0')
+        self.assertFalse(controller.host.is_locked)
+
+    def test_cli_recovers_owned_sync_on_replacement_port(self):
+        first = FirmwarePort()
+        moved = FirmwarePort()
+        moved.values[':DEV:STAT'] = 'RUNNING'
+        move = self.devices[0] | {'port': 'COM23'}
+        self.scan.side_effect = [(self.devices, []), ([move], [])]
+        write = first.write
+
+        def disconnect(data):
+            write(data)
+            if data.startswith(b':PULS0:PER?;'):
+                first.overrides[':DEV:STAT?'] = b''
+                first.response = b''
+
+        self.plan()
+        with (
+            patch.object(first, 'write', disconnect),
+            patch('opencapture.acquisition_hardware.Serial', side_effect=[first, moved]),
+            patch('opencapture.__main__._adapter_registry', return_value=None),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
+        ):
+            result = main(['run', str(self.root / 'plan.yaml'), '--projects', str(self.root)])
+
+        self.assertEqual(result, 1)
+        self.assertEqual(moved.history.count(':DEV:STOP'), 1)
+        self.assertEqual(moved.values[':PULS0:STAT'], '0')
+        self.assertFalse(moved.is_open)
 
     def test_period_mismatch_unsupported_and_timeout_gate_start(self):
         for reply, comparison in (
@@ -245,7 +323,7 @@ class FiniteHardwareTests(unittest.TestCase):
                 self.assertFalse(any(cmd.startswith(':PULS') for cmd in port.history))
                 self.assertFalse(port.is_open)
 
-    def test_browser_apply_and_run_report_period_fault_without_start(self):
+    def hardware_project(self):
         options = {
             'profile_root': self.root / 'profiles',
             'capture_lock': self.root / 'host.lock',
@@ -271,6 +349,10 @@ class FiniteHardwareTests(unittest.TestCase):
         inventory = DeviceInventory(options['capture_lock'], registry)
         client = create_app(projects, inventory=inventory, **options).test_client()
         body = {'revision': saved['project']['revision']}
+        return client, url, body, catalog, definitions, registry
+
+    def test_browser_apply_and_run_report_period_fault_without_start(self):
+        client, url, body, catalog, definitions, registry = self.hardware_project()
         override = {':PULS0:PER?': b'0.02;0,"No error"\r\n'}
         ports = [FirmwarePort(override), FirmwarePort(override)]
 
@@ -308,3 +390,38 @@ class FiniteHardwareTests(unittest.TestCase):
 
         report = yaml.safe_load((Path(status['output_directory']) / 'run.yaml').read_bytes())
         self.assertIn(actual, report['opensync_apply'])
+
+    def test_failed_apply_holds_lock_until_same_pico_can_be_disarmed(self):
+        client, url, body, _, _, registry = self.hardware_project()
+        stale = FirmwarePort()
+        moved = FirmwarePort()
+        moved.values[':DEV:STAT'] = 'RUNNING'
+        write = stale.write
+
+        def physical_start(data):
+            write(data)
+            if data.startswith(b':PULS0:STAT?;'):
+                stale.values[':DEV:STAT'] = 'RUNNING'
+
+        with (
+            patch.object(stale, 'write', physical_start),
+            patch('opencapture.acquisition_hardware.Serial', side_effect=[stale, moved]),
+        ):
+            applied = client.post(url + '/capture/apply', json=body).get_json()
+            self.assertFalse(applied['ready'])
+            self.assertTrue(applied['cleanup_required'])
+            lock = capture_host_lock(self.root / 'host.lock')
+            with self.assertRaises(TimeoutError):
+                lock.acquire()
+
+            registry.load.return_value.scan.return_value = (
+                [self.devices[0] | {'id': 'relocated', 'serial': 'XYZ', 'port': 'COM24'}],
+                [],
+            )
+            cleanup = client.post(url + '/capture/apply/cleanup', json={})
+            self.assertEqual(cleanup.status_code, 204, cleanup.data)
+
+        self.assertEqual(moved.history.count(':DEV:STOP'), 1)
+        self.assertEqual(moved.values[':PULS0:STAT'], '0')
+        with lock:
+            self.assertTrue(lock.is_locked)

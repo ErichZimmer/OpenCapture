@@ -8,28 +8,35 @@ relative to each camera's own input. Roles require a complete sequence.
 
 import time
 from collections import deque
+from contextlib import ExitStack, contextmanager
 
 from serial import Serial
 
 from .acquisition import Frame, QUIESCENT, StreamEvent
 from .basler_adapter import BaslerAdapter
-from .discovery import scan_opensync
+from .discovery import opensync_identity, scan_opensync
 from .opensync_adapter import CommandRejected, apply_finite_sequence, exchange_scpi, finite_settings
 
 
 class BaslerStream:
     requires_complete_sequence = True
 
-    def __init__(self, assignment, roles, pylon):
+    def __init__(self, assignment, roles, pylon, capture=None):
         self.slot = assignment['alias']
         self.serial = assignment['serial']
         self.assignment = assignment
         self.roles = roles
+        self.capture = capture
+        self.timestamp_hz = None
+        self.previous_ticks = None
+        self.timing_tolerance_us = None
+        self.timing_fault = False
         self.pylon = pylon
         self.adapter = BaslerAdapter(None, pylon)
         self.events = deque()
         self.handler = None
         self.camera = None
+        self.session = None
         self.diagnostics = {'overtrigger_supported': False, 'settings': {}}
         self.frame_start_counter = False
         self.baseline = None
@@ -111,13 +118,50 @@ class BaslerStream:
         self._set_feature('EventNotification', 'On')
         self.diagnostics['overtrigger_supported'] = True
 
-    def arm(self):
+    @contextmanager
+    def camera_session(self):
         assigned = [{'deviceId': self.slot, 'serial': self.serial}]
-        self.adapter.open_devices(assigned, camera_events=True)
-        self.camera = self.adapter.devices[self.slot]
+        try:
+            self.adapter.open_devices(assigned, camera_events=True)
+            yield self.adapter.devices[self.slot]
+        finally:
+            self.adapter.close()
+
+    def arm(self):
+        session = ExitStack()
+        self.camera = session.enter_context(self.camera_session())
+        self.session = session
         self._configure()
 
         camera = self.camera
+        if self.capture is not None and len(self.roles) == 2:
+            for name in ('GevTimestampTickFrequency', 'TimestampTickFrequency'):
+                node = camera.GetNodeMap().GetNode(name)
+                if node is not None and node.Value > 0:
+                    self.timestamp_hz = int(node.Value)
+                    self.diagnostics['settings'][name] = self.timestamp_hz
+                    break
+
+            jitter = self.assignment['profile']['triggerJitterUs']
+            if not self.timestamp_hz or jitter is None:
+                message = (
+                    f'{self.serial}: Double Exposure requires a readable timestamp '
+                    'frequency and a qualified trigger jitter in the camera profile.'
+                )
+                raise RuntimeError(message)
+
+            self.timing_tolerance_us = 2 * jitter + 1_000_000 / self.timestamp_hz
+            frequency = self.capture['repetition_frequency_hz']
+            if frequency and self.capture['samples'] > 1:
+                spacing = self.capture['interframe_us']
+                other_gap = 1_000_000 / frequency - spacing
+                if abs(other_gap - spacing) <= 2 * self.timing_tolerance_us:
+                    message = (
+                        f'{self.serial}: A/B timing cannot distinguish the '
+                        'interframe interval from the interval between pairs.'
+                    )
+                    raise RuntimeError(message)
+
         camera.StartGrabbing(self.pylon.GrabStrategy_OneByOne)
         if not self.frame_start_counter:
             if camera.CounterStatus.Value != 'CounterActive':
@@ -134,6 +178,35 @@ class BaslerStream:
         if self.events:
             return self.events.popleft()
         return None
+
+    def _pair_identity(self, edge, ticks):
+        if self.timestamp_hz is None or self.timing_fault:
+            return None, None
+
+        sample, phase = divmod(edge - 1, 2)
+        previous = self.previous_ticks
+        self.previous_ticks = ticks
+        if previous is not None:
+            spacing = self.capture['interframe_us']
+            elapsed = (ticks - previous) * 1_000_000 / self.timestamp_hz
+            tolerance = self.timing_tolerance_us
+            within_pair = abs(elapsed - spacing) <= tolerance
+            valid = elapsed > 0 and within_pair == bool(phase)
+            frequency = self.capture['repetition_frequency_hz']
+            if not phase and frequency:
+                expected = 1_000_000 / frequency - spacing
+                valid = valid and abs(elapsed - expected) <= tolerance
+
+            if not valid:
+                self.timing_fault = True
+                self.diagnostics['pairing_error'] = (
+                    f'Edge {edge}: measured interval {elapsed:g} µs does not '
+                    f'distinguish the programmed A/B spacing of {spacing:g} µs.'
+                )
+
+        if self.timing_fault or ticks <= 0:
+            return None, None
+        return sample + 1, self.roles[phase]
 
     def read(self):
         if self.finished or self.camera is None or not self.camera.IsGrabbing():
@@ -187,10 +260,11 @@ class BaslerStream:
             elif edge > self.last_edge + 1:
                 event = StreamEvent.OVERFLOW if self.frame_start_counter else StreamEvent.INPUT_GAP
                 self.events.append(event)
+                self.timing_fault = True
 
             self.last_edge = edge
-
-            return Frame(None, None, pixels, frame_id, timestamp)
+            sample, role = self._pair_identity(edge, timestamp)
+            return Frame(sample, role, pixels, frame_id, timestamp)
 
     def finish(self):
         if self.camera is None or not self.camera.IsGrabbing():
@@ -198,7 +272,12 @@ class BaslerStream:
         self.finish_deadline = time.monotonic() + 1 + self.assignment['exposure_us'] / 1_000_000
 
     def close(self):
-        self.adapter.close()
+        session, self.session = self.session, None
+        if session is None:
+            # Opening or a previous settings restoration may have failed.
+            self.adapter.close()
+        else:
+            session.close()
 
 
 class HardwareDevices:
@@ -209,12 +288,22 @@ class HardwareDevices:
         self.transcript = [] if transcript is None else transcript
         self.owns_sequence = False
         self.diagnostics = {}
-        self.port = self._connect()
+        self.session = ExitStack()
+        self.port = self.session.enter_context(self.serial_session())
 
-    def _connect(self):
+    @contextmanager
+    def serial_session(self):
         scan = self.registry.load('opensync').scan if self.registry is not None else scan_opensync
         found, issues = scan()
-        matches = [device for device in found if device['id'] == self.selector]
+        matches = []
+        for device in found:
+            serial = device.get('serial')
+            selector = f'opensync:{serial}' if serial else device['id']
+            if selector == self.selector or (
+                not self.selector.startswith('opensync:') and device['id'] == self.selector
+            ):
+                matches.append(device)
+
         if len(matches) != 1:
             detail = ' '.join(issues)
             message = f'OpenSync {self.selector!r} is unavailable. {detail}'
@@ -225,27 +314,39 @@ class HardwareDevices:
         try:
             identity = exchange_scpi(port, '*IDN?', self.transcript)
             changed = self.identity is not None and identity != self.identity
-            if changed or identity != device['identity']:
+            reported = opensync_identity(identity)
+            wrong_serial = self.selector.startswith('opensync:') and (
+                reported is None or self.selector != f'opensync:{reported[0]}'
+            )
+            if changed or wrong_serial or identity != device['identity']:
                 raise RuntimeError('OpenSync identity changed after discovery.')
 
             for command in (':SYST:FIRM:VERS?', ':SYST:COMM:VERS?'):
                 exchange_scpi(port, command, self.transcript)
-        except BaseException:
-            port.close()
-            raise
 
-        self.identity = identity
-        return port
+            self.identity = identity
+            yield port
+        finally:
+            port.close()
 
     def program(self, plan):
+        self.program_until_stopped(plan, None)
+
+    def program_until_stopped(self, plan, stop_requested):
         self.roles = plan['sequence']['frame_roles']
+        self.capture = plan['capture']
         settings = finite_settings(plan)
         status = exchange_scpi(self.port, ':DEV:STAT?', self.transcript)
         if status not in QUIESCENT:
             raise RuntimeError(f'The selected OpenSync must be idle. It reported {status}.')
 
         self.owns_sequence = True
-        apply_finite_sequence(self.port, settings, self.transcript)
+        apply_finite_sequence(
+            self.port,
+            settings,
+            self.transcript,
+            stop_requested,
+        )
 
     def arm_sequence(self):
         if self.status() not in QUIESCENT:
@@ -258,14 +359,8 @@ class HardwareDevices:
     def apply_idle(self, plan):
         try:
             self.program(plan)
-        except Exception:
-            try:
-                self.close()
-            finally:
-                self.port.close()
-            raise
-        else:
-            self.port.close()
+        finally:
+            self.close()
 
     def open_camera(self, assignment):
         try:
@@ -273,7 +368,7 @@ class HardwareDevices:
         except ImportError as error:
             raise RuntimeError('Install the OpenCapture hardware extra and Basler pylon.') from error
 
-        stream = BaslerStream(assignment, self.roles, pylon)
+        stream = BaslerStream(assignment, self.roles, pylon, self.capture)
         self.diagnostics[stream.slot] = stream.diagnostics
         return stream
 
@@ -310,7 +405,7 @@ class HardwareDevices:
     def close(self):
         reconnect = self.owns_sequence and not self.port.is_open
         if reconnect:
-            self.port = self._connect()
+            self.port = self.session.enter_context(self.serial_session())
 
         try:
             if reconnect:
@@ -325,4 +420,7 @@ class HardwareDevices:
 
             self.disarm_sequence()
         finally:
-            self.port.close()
+            self.session.close()
+            if self.port.is_open:
+                # A failed close can leave the serial driver holding the port.
+                self.port.close()

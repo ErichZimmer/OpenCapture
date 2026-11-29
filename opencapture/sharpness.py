@@ -2,13 +2,16 @@
 Resolve a finite focus sequence and measure contrast in its latest frame.
 """
 
+from fractions import Fraction
 from io import BytesIO
+from math import nextafter
 
 import numpy as np
 from PIL import Image
 
 from .dataset import open_dataset_input
 from .experiment import project_experiment, resolve_experiment
+from .sequence import camera_recovery_us
 from .validation import ProjectError
 
 
@@ -27,12 +30,21 @@ def focus_plan(folder, roots, slot):
     sync['trigger'] = ['disabled'] * len(sync['trigger'])
     sync['gate'] = ['disabled'] * len(sync['gate'])
 
+    camera = cameras[0]
+    profile = camera['profile']
+    minimum_spacing = Fraction(str(profile.get('minInterframeUs') or 0))
+    interval_us = max(camera_recovery_us(camera), minimum_spacing)
+    maximum_rate = Fraction(1_000_000) / interval_us
+    camera_rate = float(maximum_rate)
+    if Fraction(str(camera_rate)) > maximum_rate:
+        camera_rate = nextafter(camera_rate, 0)
+
     frequency = max(2, laser.get('minFrequencyHz') or 0)
     limits = (
         laser.get('maxFrequencyHz'),
         laser.get('fundamentalFrequencyHz'),
-        cameras[0]['profile'].get('maxFrameRateHz'),
-        1_000_000 / cameras[0]['exposure_us'],
+        profile.get('maxFrameRateHz'),
+        camera_rate,
     )
     frequency = min(frequency, *(value for value in limits if value is not None))
     document['capture'].update(

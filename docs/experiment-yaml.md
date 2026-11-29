@@ -135,6 +135,10 @@ Mono16. Each camera has a numbered input such as Line1 and a `rising` or
 `falling` activation edge. Give the corresponding `camera-0` through
 `camera-7` function exactly one position in the OpenSync outputs list.
 The resolved camera records that position as `opensync_output`.
+The Pico has eight outputs in total. Reserve the illumination outputs
+when counting the cameras a single Pico can trigger. The planner checks
+the finite buffers, burst count, pulse lead and total waveform duration
+for CLI validation, simulation and browser Apply.
 
 Supply all output, trigger and gate positions declared by the synchronizer
 profile. List spare outputs as `unassigned`. Diodes use `diode-1` for each

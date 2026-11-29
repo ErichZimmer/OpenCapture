@@ -43,12 +43,13 @@ export function bindCapture(element) {
 
         state.textContent = progressText(run);
         folder.textContent = run.output_directory ?? '';
-        stop.hidden = run.state === 'Finalized' && !run.cleanup_required;
-        stop.textContent = run.cleanup_required ? 'Retry cleanup' : 'Stop Capture';
-        image.hidden = !run.image;
-        if (run.image) {
+        const pending = run.cleanup_required || run.report_pending;
+        stop.hidden = run.state === 'Finalized' && !pending;
+        stop.textContent = pending ? 'Retry cleanup' : 'Stop Capture';
+        image.hidden = !run.image_folder;
+        if (run.image_folder) {
             const path = '/api/projects/' + encodeURIComponent(project.id) + '/file';
-            image.href = path + '?view=1&path=' + encodeURIComponent(run.image);
+            image.href = path + '?view=1&folder=' + encodeURIComponent(run.image_folder);
         }
     }
 
@@ -162,6 +163,19 @@ export async function showApply(project, start, trigger) {
     }
 
     const close = button('Close', dialog.close);
+    if (result.cleanup_required) {
+        const retry = button('Retry cleanup', async function retryApplyCleanup() {
+            retry.disabled = true;
+            try {
+                await request(capturePath(project) + '/apply/cleanup', 'POST', {});
+                await dialog.close();
+            } catch (error) {
+                retry.disabled = false;
+                await showError('OpenSync cleanup remains pending', error, retry);
+            }
+        });
+        dialog.footer.append(retry);
+    }
     dialog.footer.append(close);
     await dialog.show(close);
 }

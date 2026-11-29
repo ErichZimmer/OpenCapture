@@ -44,23 +44,33 @@ def _validation_period(capture, cameras, laser):
     return Fraction(1_000_000) / _exact_number(frequency)
 
 
-def _exposure_window(camera, capture, period):
+def _shutter_window(camera):
     profile = camera['profile']
     exposure = camera['exposure_us']
+    delay = _exact_number(profile.get('triggerDelayUs'))
+    trigger_jitter = _exact_number(profile.get('triggerJitterUs'))
+    exposure_jitter = _exact_number(profile.get('exposureJitterUs'))
+    latest_open = delay + trigger_jitter
+    earliest_close = max(0, delay - trigger_jitter) + exposure - exposure_jitter
+    latest_close = latest_open + exposure + exposure_jitter
+    return latest_open, earliest_close, latest_close
+
+
+def camera_recovery_us(camera):
+    _, _, latest_close = _shutter_window(camera)
+    return latest_close + _exact_number(camera['profile'].get('blindTimeUs'))
+
+
+def _exposure_window(camera, capture, period):
+    profile = camera['profile']
     _check_range(
         'Exposure',
-        exposure,
+        camera['exposure_us'],
         profile['minExposureUs'],
         profile['maxExposureUs'],
     )
 
-    delay = _exact_number(profile['triggerDelayUs'])
-    trigger_jitter = _exact_number(profile['triggerJitterUs'])
-    exposure_jitter = _exact_number(profile['exposureJitterUs'])
-    latest_open = delay + trigger_jitter
-    earliest_close = max(0, delay - trigger_jitter) + exposure - exposure_jitter
-    latest_close = latest_open + exposure + exposure_jitter
-
+    latest_open, earliest_close, latest_close = _shutter_window(camera)
     paired = capture['mode'] == 'double_exposure_ab'
     last_trigger = capture['interframe_us'] if paired else 0
     intervals = [last_trigger] if paired else []
@@ -72,8 +82,7 @@ def _exposure_window(camera, capture, period):
 
     if intervals:
         shortest = min(intervals)
-        ready = latest_close + _exact_number(profile['blindTimeUs'])
-        if shortest < ready:
+        if shortest < camera_recovery_us(camera):
             message = 'The camera must finish recovery before its next trigger.'
             raise ProjectError(message)
 

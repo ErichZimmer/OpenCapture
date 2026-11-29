@@ -129,6 +129,8 @@ class RunSnapshot:
     faults: tuple[str, ...]
     terminal_confirmed: bool
     cleanup_required: bool
+    report_pending: bool
+    first_image: str | None
 
 
 @dataclass
@@ -301,8 +303,8 @@ def _allocate_dataset(plan, roots, image_layout):
     return _writer_dataset
 
 
-def _write_frame(pixels, **identity):
-    _writer_dataset.save_frame(pixels, **identity)
+def _write_frame(pixels, identity):
+    return _writer_dataset.save_frame(pixels, **identity)
 
 
 def _prepare_confirmed_frame(slot, order):
@@ -310,7 +312,7 @@ def _prepare_confirmed_frame(slot, order):
 
 
 def _publish_confirmed_index():
-    _writer_dataset.publish_confirmed_index()
+    return _writer_dataset.publish_confirmed_index()
 
 
 def _discard_frame_copy(slot, order, confirmed):
@@ -318,7 +320,8 @@ def _discard_frame_copy(slot, order, confirmed):
 
 
 def _recover_index(outstanding):
-    return _writer_dataset.reconcile_writes(outstanding)
+    counts = _writer_dataset.reconcile_writes(outstanding)
+    return *counts, _writer_dataset.first_image
 
 
 def _write_metadata(name, document):
@@ -355,6 +358,7 @@ class _Run:
         self.dataset = None
         self.dataset_closed = False
         self.report_pending = False
+        self.first_image = None
 
         self.state = 'Preparing'
         self.timestamps = {'Preparing': _timestamp()}
@@ -372,6 +376,7 @@ class _Run:
         self.terminal = False
 
         self.requires_complete_sequence = False
+        self.unverified_pairs = set()
         self.match_through = self.capture['samples']
         self.matched = 0
         self.completed = 0
@@ -382,12 +387,14 @@ class _Run:
         self.writer_restarted = False
         self.write_failed = False
         self.failed_identities = []
+        self.failed_frames = []
         self.writes = deque()
         self.last_write_progress = None
         self.sample_write_failed = False
 
     def snapshot(self):
         folder = str(self.dataset.folder) if self.dataset else None
+        owns_host = self.controller._active is self and self.controller.host.is_locked
         return RunSnapshot(
             self.run_id,
             self.state,
@@ -401,7 +408,9 @@ class _Run:
             tuple(camera.counts() for camera in self.cameras),
             tuple(self.faults),
             self.terminal,
-            self.state == 'Finalized' and self.controller.host.is_locked,
+            self.state == 'Finalized' and owns_host,
+            self.report_pending,
+            self.first_image,
         )
 
     def report(self):
@@ -454,7 +463,7 @@ class _Run:
         write.future = self.writer.submit(
             _write_frame,
             write.frame.pixels,
-            **write.identity(),
+            write.identity(),
         )
 
         if not self.writes:
@@ -468,7 +477,7 @@ class _Run:
         while self.writes and self.writes[0].future.done():
             write = self.writes[0]
             try:
-                write.future.result()
+                path = write.future.result()
             except _WriterDisconnected as error:
                 self.fault(str(error))
                 self.writer_expired = True
@@ -476,10 +485,14 @@ class _Run:
             except Exception as error:
                 self.fault(f'{write.camera.slot} write failed at frame {write.order}: {error}')
                 self.failed_identities.append(write.identity())
+                if len(self.failed_frames) < MAX_QUEUED_WRITES:
+                    self.failed_frames.append(write)
                 self.write_failed = True
                 self.sample_write_failed = True
             else:
                 write.camera.saved += 1
+                if self.first_image is None and path is not None:
+                    self.first_image = str(path)
 
             self.writes.popleft()
             if write.ends_sample:
@@ -533,6 +546,8 @@ class _Run:
 
         provisional = getattr(camera.stream, 'requires_complete_sequence', False)
         if provisional and frame.sample is None and frame.role is None:
+            if len(self.roles) == 2:
+                self.unverified_pairs.add(camera.slot)
             return
 
         offset, role_index = divmod(camera.received - 1, len(self.roles))
@@ -845,7 +860,15 @@ class _Run:
         if self.stop_requested.is_set():
             return
 
-        self.devices.program(self.plan.as_dict())
+        program = getattr(self.devices, 'program_until_stopped', None)
+        if program is None:
+            self.devices.program(self.plan.as_dict())
+        else:
+            program(self.plan.as_dict(), self.stop_requested)
+
+        if self.stop_requested.is_set():
+            return
+
         software = self.capture['start'] == 'software'
         if software:
             if not self.check_start_status():
@@ -1014,7 +1037,7 @@ class _Run:
     def reconcile_index(self, outstanding=()):
         identities = self.failed_identities + [write.identity() for write in outstanding]
         try:
-            saved, self.completed, unpublished = self.run_metadata_io(
+            saved, self.completed, unpublished, first_image = self.run_metadata_io(
                 _recover_index,
                 identities,
             )
@@ -1022,6 +1045,7 @@ class _Run:
             self.fault(f'Could not reconcile frames.csv: {error}')
             return None
 
+        self.first_image = str(first_image) if first_image is not None else None
         for camera in self.cameras:
             camera.saved = saved[camera.slot]
 
@@ -1081,9 +1105,30 @@ class _Run:
             if not self.writer_closing and (self.writes or self.writer_expired):
                 self.close_writer(terminate=True)
 
-        if self.writer_expired or self.write_failed:
-            self.writes.clear()
-            self.reconcile_index()
+        if not (self.writer_expired or self.write_failed):
+            return
+
+        unpublished = self.reconcile_index(self.writes)
+        self.writes.clear()
+        retained = self.failed_frames
+        self.failed_frames = []
+        if not unpublished:
+            return
+
+        # Retry once, only after proving both the TIFF and its row absent.
+        attempted = []
+        for write in retained:
+            if (write.camera.slot, write.order) not in unpublished:
+                continue
+
+            attempted.append(write)
+            try:
+                self.run_metadata_io(_write_frame, write.frame.pixels, write.identity())
+            except Exception as error:
+                self.fault(f'Frame retry failed for {write.camera.slot}/{write.order}: {error}')
+
+        if attempted:
+            self.reconcile_index(attempted)
 
     def confirm_complete_sequence(self):
         if not self.requires_complete_sequence or self.faults or self.abort_source:
@@ -1096,7 +1141,11 @@ class _Run:
             if camera.saved != camera.expected or camera.received != camera.expected:
                 return
 
-        # Every stream delivered a contiguous image for each planned edge.
+        if self.unverified_pairs:
+            slots = ', '.join(sorted(self.unverified_pairs))
+            self.fault(f'A/B trigger timing was not confirmed for {slots}.')
+            return
+
         prepared = {}
         index_known = True
         try:
@@ -1105,11 +1154,12 @@ class _Run:
                     if self.stop_requested.is_set():
                         return
 
-                    self.run_metadata_io(_prepare_confirmed_frame, camera.slot, order)
                     prepared[camera.slot] = order
+                    self.run_metadata_io(_prepare_confirmed_frame, camera.slot, order)
 
             index_known = False
-            self.run_metadata_io(_publish_confirmed_index)
+            first_image = self.run_metadata_io(_publish_confirmed_index)
+            self.first_image = str(first_image)
             self.completed = self.matched
             index_known = True
         except Exception as error:
@@ -1233,12 +1283,17 @@ class AcquisitionController:
 
         self.condition = threading.Condition()
         self._active = None
+        self._pending_reports = {}
         self._snapshots = {}
         self._cleanup_lock = threading.Lock()
 
     def _publish(self, snapshot):
         with self.condition:
-            if self._active is not None and self._active.stop_requested.is_set():
+            if (
+                self._active is not None
+                and self._active.run_id == snapshot.run_id
+                and self._active.stop_requested.is_set()
+            ):
                 snapshot = replace(snapshot, stop_requested=True)
             if self._snapshots.get(snapshot.run_id) != snapshot:
                 self._snapshots[snapshot.run_id] = snapshot
@@ -1338,6 +1393,8 @@ class AcquisitionController:
             with self.condition:
                 if released:
                     self._active = None
+                    if run.report_pending:
+                        self._pending_reports[run.run_id] = run
                 self._publish(run.snapshot())
 
     def _save_final_report(self, run):
@@ -1362,9 +1419,24 @@ class AcquisitionController:
                 if snapshot.state != 'Finalized':
                     raise ProjectError('Wait for the run to finalize before cleanup.', 409)
 
+                pending = self._pending_reports.get(run_id)
                 run = self._active
-                if run is None or run.run_id != run_id:
+                if pending is None and (run is None or run.run_id != run_id):
                     return
+
+            if pending is not None:
+                try:
+                    pending.close_writer(terminate=True)
+                    pending.persist_report()
+                except Exception as error:
+                    message = f'Could not publish the final report: {error}'
+                    raise ProjectError(message, 409) from error
+
+                with self.condition:
+                    pending.report_pending = False
+                    del self._pending_reports[run_id]
+                    self._publish(pending.snapshot())
+                return
 
             errors = run.close_devices(run.unclosed_devices)
             if errors:

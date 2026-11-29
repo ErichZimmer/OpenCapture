@@ -83,6 +83,9 @@ It compares each missing row with the identity embedded in its published
 TIFF. A match restores the row without re-encoding the pixels. Repaired
 rows can appear at the end of the CSV. Use the acquisition order column
 to order each camera's frames. The report retains the I/O failure.
+The controller retains up to 64 failed frame arrays. When reconciliation
+confirms that both the TIFF and its row are absent, it retries the
+retained pixels once.
 
 ## Run metadata and partial samples
 
@@ -118,11 +121,19 @@ failure.
 Basler counters observe local camera inputs or accepted FrameStart events.
 A pulse that misses a camera input leaves no gap in its local counter.
 During a physical run, each stream's TIFFs are therefore indexed as
-unpaired. A clean finite completion with contiguous chunks and exact
-counts across all streams confirms the sample and exposure roles. The
-writer prepares the numbered TIFFs, atomically replaces the index, then
-removes the unpaired copies. An open download finishes from its original
-file handle.
+unpaired through the end of a finite sequence. Double Exposure also
+checks the intervals between exposure timestamps on each camera. The
+A-to-B interval must match the programmed interframe time within twice
+the qualified trigger jitter plus one camera clock tick. The interval
+between pairs must be distinguishable from A-to-B. Free-run capture also
+checks that interval against the programmed period minus the interframe
+time. A timing fault leaves every provisional image unpaired and the run
+reports failure, even when all frame counts match.
+
+After a verified completion the writer prepares the numbered TIFFs,
+atomically replaces the index, then removes the unpaired copies. The
+viewer resolves downloads using the run folder, camera and acquisition
+order. An open download finishes from its original file handle.
 Allow disk space for both copies during confirmation. A missing frame,
 overtrigger or early stop preserves the indexed unpaired images. Double
 Exposure requires an input-edge counter on every camera.
@@ -199,7 +210,7 @@ fresh writer connection, with the same deadline per attempt. An exact
 match confirms publication. If the report differs or is absent, the
 controller attempts to publish a failure report and exposes the failure
 through the CLI and snapshot. Unavailable storage can leave the previous
-report on disk. A TIFF published before an interrupted index append
+report on disk. After storage recovers, use **Retry cleanup** on that run to publish its final report. The host can accept a new capture once its devices and writer have closed. A TIFF published before an interrupted index append
 stays in the dataset.
 
 Each new run checks for a fresh quiescent device before programming.

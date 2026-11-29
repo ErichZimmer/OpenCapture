@@ -75,7 +75,23 @@ class PartialIndexDataset(RunDataset):
             return super().save_frame(pixels, **identity)
 
 
+class DisconnectedReplacementDataset(RunDataset):
+    def save_frame(self, pixels, **identity):
+        if (identity['camera_slot'], identity['acquisition_order']) != ('cam7', 2):
+            return super().save_frame(pixels, **identity)
+
+        if not self.first_exit.is_set():
+            self.first_exit.set()
+            os._exit(21)
+
+        # The replacement loses its connection between TIFF and CSV publication.
+        with patch('opencapture.dataset._write_index_row', side_effect=lambda *_: os._exit(22)):
+            return super().save_frame(pixels, **identity)
+
+
 class StalledMetadataDataset(InstrumentedDataset):
+    operation = None
+
     def __init__(self, *args):
         if self.operation == 'allocation':
             self.entered.set()
@@ -325,13 +341,17 @@ class AcquisitionTests(unittest.TestCase):
             self.assertEqual((row['sample'], row['exposure_role']), ('', ''))
             self.assertIn('unpaired_', row['path'])
 
-    def capture_with_input_counter(self, *, missed=None, counted=False):
+    def capture_with_input_counter(self, *, missed=None, counted=False, extra=False):
         def open_stream(assignment):
             camera = self.open_camera(assignment)
             if camera.slot != 'cam7':
                 return camera
 
-            stream = BaslerStream(assignment, ('A', 'B'), Mock())
+            assignment['profile']['triggerJitterUs'] = 2
+            capture = {'interframe_us': 400, 'repetition_frequency_hz': 1}
+            stream = BaslerStream(assignment, ('A', 'B'), Mock(), capture)
+            stream.timestamp_hz = 1_000_000
+            stream.timing_tolerance_us = 5
             stream.baseline = 20
             stream.camera = Mock()
             stream.camera.IsCameraDeviceRemoved.return_value = False
@@ -347,6 +367,13 @@ class AcquisitionTests(unittest.TestCase):
             def accept_edge():
                 nonlocal delivered
                 packet = read()
+                if extra and packet is StreamEvent.DRAINED and delivered == 3:
+                    delivered += 1
+                    result.ChunkCounterValue.Value = stream.baseline + delivered
+                    result.GetBlockID.return_value = delivered
+                    result.GetTimeStamp.return_value = 1_001_200
+                    result.Array[1, 0] = delivered
+                    return stream.read()
                 if not isinstance(packet, Frame):
                     return packet
                 if camera.order == missed:
@@ -358,7 +385,8 @@ class AcquisitionTests(unittest.TestCase):
                 edge = camera.order if counted else delivered
                 result.ChunkCounterValue.Value = stream.baseline + edge
                 result.GetBlockID.return_value = delivered
-                result.GetTimeStamp.return_value = camera.order * 100
+                sample, phase = divmod(camera.order - 1, 2)
+                result.GetTimeStamp.return_value = 100 + sample * 1_000_000 + phase * 400
                 result.Array = packet.pixels
                 result.Array[1, 0] = delivered
                 return stream.read()
@@ -400,6 +428,13 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(len(rows), 7)
         self.assert_unpaired_originals(rows)
 
+    def test_shifted_basler_phase_with_exact_local_counts_stays_unpaired(self):
+        report, rows = self.capture_with_input_counter(missed=1, extra=True)
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertEqual(report['completed_samples'], 0)
+        self.assertEqual(len(rows), 8)
+        self.assert_unpaired_originals(rows)
+
     def test_complete_input_counter_run_confirms_all_ab_roles(self):
         report, rows = self.capture_with_input_counter()
         self.assertEqual(report['outcome'], 'success', report['faults'])
@@ -437,9 +472,9 @@ class AcquisitionTests(unittest.TestCase):
         prepare = RunDataset.prepare_confirmed_frame
 
         def full_disk(dataset, slot, order):
-            if order == 2:
-                raise OSError('disk full confirming frame')
             prepare(dataset, slot, order)
+            if order == 2:
+                raise OSError('disk full after publishing confirmed frame')
 
         with patch.object(RunDataset, 'prepare_confirmed_frame', full_disk):
             report, rows = self.capture_streams()
@@ -1635,6 +1670,36 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(len(rows), 7)
         self.assertIn('cam7 write failed at frame 3: disk full', report['faults'])
 
+    def test_replacement_writer_exit_recovers_published_tiff_identity(self):
+        with instrument_writer(DisconnectedReplacementDataset, first_exit=self.processes.Event()):
+            report, rows = self.capture()
+
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertIn('Writer recovery deadline expired.', report['faults'])
+        folder = Path(self.controller.snapshot(self.run_id).output_directory)
+        published = {path.relative_to(folder).as_posix() for path in folder.rglob('*.tif')}
+        self.assertEqual(published, {row['path'] for row in rows})
+        self.assertIn(('cam7', '2'), {(row['camera_slot'], row['acquisition_order']) for row in rows})
+
+    def test_confirmed_unpublished_frame_retries_after_acknowledged_error(self):
+        failed = False
+        save = RunDataset.save_frame
+
+        def interrupted(dataset, pixels, **identity):
+            nonlocal failed
+            if not failed and identity['acquisition_order'] == 4:
+                failed = True
+                raise OSError('temporary storage failure')
+            return save(dataset, pixels, **identity)
+
+        with patch.object(RunDataset, 'save_frame', interrupted):
+            report, rows = self.capture_streams()
+
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertIn('temporary storage failure', ' '.join(report['faults']))
+        self.assertEqual(len(rows), 8)
+        self.assertEqual(report['completed_samples'], 2)
+
     def test_failed_index_append_preserves_subsequent_rows(self):
         with instrument_writer(PartialIndexDataset):
             report, rows = self.capture()
@@ -1809,6 +1874,16 @@ class AcquisitionTests(unittest.TestCase):
     def test_stalled_final_report_releases_host_with_failed_snapshot(self):
         report = self.check_stalled_metadata('report')
         self.assertEqual(report['state'], 'Preparing')
+        before = self.controller.snapshot(self.run_id)
+        self.assertTrue(before.report_pending)
+        self.controller.retry_cleanup(self.run_id)
+        final = self.controller.snapshot(self.run_id)
+        self.assertFalse(final.report_pending)
+        folder = Path(final.output_directory)
+        recovered = yaml.safe_load((folder / 'run.yaml').read_bytes())
+        self.assertEqual(recovered['state'], final.state)
+        self.assertEqual(recovered['outcome'], final.outcome)
+        self.assertEqual(recovered['faults'], list(final.faults))
 
     def test_last_drain_confirmation_just_before_deadline(self):
         finish_time = None
@@ -2369,6 +2444,8 @@ class AcquisitionTests(unittest.TestCase):
         laser = read_record(SAMPLES / 'opensync.json')['laserProfiles'][0]
         laser['oscillators'][0]['qSwitchWidthUs'] = 200_000
         laser['oscillators'][1]['qSwitchWidthUs'] = 1_000
+        for oscillator in laser['oscillators']:
+            oscillator.update(fullPowerDelayUs=0, lowPowerDelayUs=0)
         self.document['opensync'].update(
             laser_profile=laser,
             outputs=[

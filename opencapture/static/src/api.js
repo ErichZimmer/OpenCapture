@@ -17,11 +17,19 @@ export async function request(path, method = 'GET', payload, signal) {
         throw new Error('The capture host could not be reached. Check the connection and try again.', {cause: error});
     }
 
-    const result = await response.json().catch(
-        function invalidResponse() {
-            return {};
-        }
-    );
+    if (response.status === 204) {
+        return;
+    }
+
+    let result;
+    try {
+        result = await response.json();
+    } catch (cause) {
+        const message = `Incomplete response from the capture host (HTTP ${response.status}).`;
+        const error = new Error(message, {cause});
+        error.status = response.status;
+        throw error;
+    }
 
     if (!response.ok) {
         const error = new Error(result.error ?? `The capture host returned HTTP ${response.status}.`);

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import yaml
 
+from .opensync_adapter import finite_settings
 from .profiles import PROFILE_CATEGORIES, validate_profile
 from .project_folders import (
     app_data_root,
@@ -481,6 +482,7 @@ def resolve_experiment(document, roots, directory=None):
         'sequence': sequence,
     }
     canonical = _canonical_numbers(snapshot)
+    finite_settings(canonical)
     return CapturePlan(json.dumps(canonical, sort_keys=True, allow_nan=False))
 
 

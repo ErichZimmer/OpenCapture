@@ -18,7 +18,6 @@ async function startWithPhysicalButton(page, start, projectUrl) {
 
 async function recoverFocusStart(page, focus) {
     let tokenUrl;
-    let lostCurrent = false;
     let retried = false;
 
     async function loseStartAndStatus(route) {
@@ -27,10 +26,11 @@ async function recoverFocusStart(page, focus) {
             tokenUrl = request.url();
             const accepted = await route.fetch();
             assert.equal(accepted.status(), 201);
-            await route.abort('failed');
-        } else if (tokenUrl && !lostCurrent && request.url().endsWith('/current')) {
-            lostCurrent = true;
-            await route.abort('failed');
+            await route.fulfill({
+                status: 201,
+                contentType: 'application/json',
+                body: '{"run_id":'
+            });
         } else if (request.method() === 'GET' && request.url() === tokenUrl && !retried) {
             retried = true;
             await route.abort('failed');
@@ -45,7 +45,7 @@ async function recoverFocusStart(page, focus) {
         const error = page.locator('html-import.oc-error');
         await error.getByRole('button', {name: 'OK'}).click();
         await focus.getByText('Mean squared image gradient', {exact: false}).waitFor();
-        assert.ok(lostCurrent && retried);
+        assert.ok(retried);
     } finally {
         await page.unroute('**/capture/*', loseStartAndStatus);
     }

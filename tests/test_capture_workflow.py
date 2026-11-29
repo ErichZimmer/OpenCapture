@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from html import unescape
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
@@ -17,6 +18,7 @@ from PIL import Image
 
 from opencapture import acquisition
 from opencapture.app import create_app
+from opencapture.dataset import open_dataset_input
 from opencapture.experiment import load_experiment
 from opencapture.simulated_acquisition import SimulatedDevices
 
@@ -169,6 +171,26 @@ class CaptureWorkflowTests(unittest.TestCase):
         plan = yaml.safe_load((folder / 'experiment.yaml').read_bytes())
         self.assertEqual(plan['capture']['start'], 'physical')
 
+    def test_apply_rejects_external_delay_shorter_than_flashlamp_lead(self):
+        manifest = self.folder / 'project.json'
+        project = json.loads(manifest.read_bytes())
+        project['acquisition'].update(
+            triggerMode='triggered',
+            repetitionFrequencyHz=None,
+            triggerDelayUs=1,
+        )
+        project['synchronizer']['trigger'] = 'rising'
+        manifest.write_text(json.dumps(project), encoding='utf-8')
+
+        with patch.object(SimulatedDevices, 'program') as program:
+            result = self.client.post(
+                self.project + '/capture/apply',
+                json={'revision': self.revision},
+            )
+        self.assertEqual(result.status_code, 422, result.data)
+        self.assertIn('pulse lead', result.get_json()['error'])
+        program.assert_not_called()
+
     def test_open_original_download_survives_confirmed_index_publication(self):
         ready = threading.Event()
         release = threading.Event()
@@ -198,6 +220,11 @@ class CaptureWorkflowTests(unittest.TestCase):
                 with (folder / 'frames.csv').open(newline='') as index:
                     original = next(csv.DictReader(index))
                 path = folder / original['path']
+                viewer = self.client.get(
+                    self.project + '/file',
+                    query_string={'folder': status['image_folder'], 'view': '1'},
+                )
+                href = viewer.get_data(as_text=True).split('<p><a href="')[1].split('"')[0]
                 response = self.client.get(
                     self.project + '/file',
                     query_string={'path': path.relative_to(self.folder).as_posix()},
@@ -216,13 +243,19 @@ class CaptureWorkflowTests(unittest.TestCase):
             self.assertIsNone(json.loads(image.tag_v2[270])['exposure_role'])
         response.close()
         self.assertFalse(path.exists())
+        confirmed = self.client.get(unescape(href))
+        self.addCleanup(confirmed.close)
+        with Image.open(BytesIO(confirmed.data)) as image:
+            metadata = json.loads(image.tag_v2[270])
+        self.assertEqual(metadata['camera_slot'], original['camera_slot'])
+        self.assertEqual(str(metadata['acquisition_order']), original['acquisition_order'])
+        self.assertEqual(metadata['exposure_role'], 'A')
 
     def test_focus_feedback_reconnect_stop_and_release(self):
         url = self.start(focus_camera='cam0')
         try:
-            status = self.wait(url, lambda row: row.get('focus') or row['outcome'])
-            self.assertIn('focus', status, status['faults'])
-            focus = status['focus']
+            status = self.wait(url, lambda row: row['cameras'][0]['saved'] or row['outcome'])
+            focus = self.client.get(url + '/focus').get_json()['focus']
             self.assertGreater(focus['score'], 0)
             with Image.open(BytesIO(base64.b64decode(focus['png']))) as image:
                 self.assertEqual(image.format, 'PNG')
@@ -245,6 +278,64 @@ class CaptureWorkflowTests(unittest.TestCase):
         self.assertFalse(Path(final['output_directory']).exists())
         other = self.start(start='physical')
         self.assertEqual(self.wait(other, lambda row: row['outcome'])['outcome'], 'success')
+
+    def test_stalled_image_lookup_leaves_stop_and_reconnect_responsive(self):
+        self.settings.update(sampleCount=100)
+        self.save()
+        url = self.start()
+        entered = threading.Event()
+        release = threading.Event()
+        def stalled(path):
+            if path.name == 'frames.csv':
+                entered.set()
+                if not release.wait(5):
+                    raise RuntimeError('Frame index read remained blocked.')
+            return open_dataset_input(path)
+
+        status = self.wait(url, lambda row: row['cameras'][0]['saved'])
+        with patch('opencapture.acquisition_api.open_dataset_input', stalled):
+            def view_image():
+                with self.app.test_client() as client:
+                    client.get(
+                        self.project + '/file',
+                        query_string={'folder': status['image_folder'], 'view': 1},
+                    )
+
+            reading = threading.Thread(target=view_image)
+            reading.start()
+            try:
+                self.assertTrue(entered.wait(2))
+                stopped = self.client.post(url + '/stop', json={}).get_json()
+                self.assertTrue(stopped['stop_requested'])
+                current = self.client.get(self.project + '/capture/current').get_json()
+                self.assertEqual(current['run']['run_id'], status['run_id'])
+                self.assertTrue(reading.is_alive())
+            finally:
+                release.set()
+                reading.join(5)
+                self.client.post(url + '/stop', json={})
+                self.wait(url, lambda row: row['state'] == 'Finalized')
+
+    def test_sharpness_rate_allows_camera_recovery(self):
+        catalog = self.folder / 'opensync.json'
+        definitions = json.loads(catalog.read_bytes())
+        definitions['cameraProfiles'][0].update(blindTimeUs=100_000, maxExposureUs=500_000)
+        catalog.write_text(json.dumps(definitions), encoding='utf-8')
+        self.settings.update(exposureUs=500_000)
+        self.save()
+
+        url = self.start(focus_camera='cam0')
+        try:
+            status = self.wait(url, lambda row: row['cameras'][0]['saved'] or row['outcome'])
+            self.assertTrue(status['cameras'][0]['saved'], status['faults'])
+            folder = Path(status['output_directory'])
+            plan = yaml.safe_load((folder / 'experiment.yaml').read_bytes())
+            frequency = plan['capture']['repetition_frequency_hz']
+            self.assertLessEqual(frequency, 1_000_000 / 600_000)
+        finally:
+            self.client.post(url + '/stop', json={})
+            self.wait(url, lambda row: row['state'] == 'Finalized')
+            self.client.post(url + '/close', json={})
 
     def test_run_identity_and_fault_reconnect(self):
         class Disconnected(SimulatedDevices):
