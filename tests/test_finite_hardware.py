@@ -416,10 +416,6 @@ class FiniteHardwareTests(unittest.TestCase):
 
     def test_browser_apply_and_run_report_period_fault_without_start(self):
         client, url, body, catalog, definitions, registry = self.hardware_project()
-        # Older saved projects have only an opaque registration and a port.
-        del definitions['devices'][0]['serial']
-        definitions['devices'][0]['port'] = self.devices[0]['port']
-        catalog.write_text(json.dumps(definitions), encoding='utf-8')
         override = {':PULS0:PER?': b'0.02;0,"No error"\r\n'}
         ports = [FirmwarePort(override), FirmwarePort(override)]
 
@@ -474,9 +470,10 @@ class FiniteHardwareTests(unittest.TestCase):
             return port
 
         with patch('opencapture.acquisition_hardware.Serial', side_effect=connect):
-            for mode in ('single_exposure', 'autocorrelation'):
+            for mode in ('single_exposure', 'autocorrelation', 'double_exposure_ab'):
                 with self.subTest(mode=mode):
-                    project['acquisition'].update(mode=mode, interframeUs=50)
+                    spacing = 500 if mode == 'double_exposure_ab' else 50
+                    project['acquisition'].update(mode=mode, interframeUs=spacing)
                     path.write_text(json.dumps(project), encoding='utf-8')
                     result = client.post(url + '/capture/apply', json=body).get_json()
                     self.assertFalse(result['ready'], result)
@@ -529,6 +526,58 @@ class FiniteHardwareTests(unittest.TestCase):
         current = next(row for row in devices if row['id'] == selected['id'])
         self.assertTrue(current['connected'])
         self.assertEqual(current['port'], 'COM24')
+
+    def test_apply_and_start_require_saved_identity_across_port_swap(self):
+        client, url, body, catalog, definitions, registry = self.hardware_project()
+        device = definitions['devices'][0]
+        device.pop('serial')
+        device['port'] = 'COM17'
+        definitions['cameraProfiles'][0]['triggerInput'] = 3
+        catalog.write_text(json.dumps(definitions), encoding='utf-8')
+
+        scan = registry.load.return_value.scan
+        pico = self.devices[0] | {'serial': 'XYZ'}
+        other = {
+            'id': 'opensync:OTHER',
+            'identity': 'OpenPIV,OpenSync,OTHER,2',
+            'serial': 'OTHER',
+            'port': 'COM24',
+        }
+        scan.return_value = ([pico, other], [])
+        with patch('opencapture.acquisition_hardware.Serial') as connect:
+            reply = client.post(url + '/capture/apply', json=body)
+            self.assertEqual(reply.status_code, 422)
+            self.assertIn('save the identified OpenSync', reply.get_json()['error'])
+            pico['port'], other['port'] = other['port'], pico['port']
+            run = url + '/capture/' + str(uuid4())
+            reply = client.post(run, json=body)
+            self.assertEqual(reply.status_code, 422)
+            connect.assert_not_called()
+
+        device['serial'] = 'XYZ'
+        catalog.write_text(json.dumps(definitions), encoding='utf-8')
+        with patch('opencapture.acquisition_hardware.Serial', return_value=FirmwarePort()) as connect:
+            reply = client.post(url + '/capture/apply', json=body)
+            self.assertTrue(reply.get_json()['ready'], reply.data)
+            self.assertEqual(connect.call_args.args[0], 'COM24')
+
+        pico['port'], other['port'] = other['port'], pico['port']
+        mismatch = FirmwarePort({':PULS0:PER?': b'0.02;0,"No error"\r\n'})
+        with patch('opencapture.acquisition_hardware.Serial', return_value=mismatch) as connect:
+            response = client.post(url + '/capture/' + str(uuid4()), json=body)
+            self.assertEqual(response.status_code, 201)
+            active_url = url + '/capture/' + response.get_json()['run_id']
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                status = client.get(active_url).get_json()
+                if status['state'] == 'Finalized':
+                    break
+                time.sleep(0.025)
+
+            self.assertEqual(status['outcome'], 'failure', status)
+            self.assertIn(':PULS0:PER?', ' '.join(status['faults']))
+            self.assertEqual(connect.call_args.args[0], 'COM17')
+            self.assertNotIn(':DEV:START', mismatch.history)
 
     def test_failed_apply_holds_lock_until_same_pico_can_be_disarmed(self):
         client, url, body, _, _, registry = self.hardware_project()

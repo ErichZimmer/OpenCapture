@@ -388,7 +388,7 @@ class HardwareDevices:
         self.capture = plan['capture']
 
         external = self.capture['timing'] == 'hardware'
-        lone_stream = len(plan['cameras']) == 1 and len(self.roles) == 1
+        lone_stream = len(plan['cameras']) == 1
         if external and lone_stream and self.capture['samples'] > 1:
             message = (
                 'One Basler camera cannot verify repeated external sample triggers. '

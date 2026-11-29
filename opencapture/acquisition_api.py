@@ -6,7 +6,7 @@ import base64
 import csv
 import tempfile
 import threading
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from dataclasses import asdict
 from functools import partial
 from io import TextIOWrapper
@@ -62,8 +62,17 @@ def indexed_frame(folder, *, latest=False, slot=None, order=None, relative=None)
     return image, selected
 
 
+def require_saved_synchronizer(plan):
+    if not plan['opensync']['device'].startswith('opensync:'):
+        message = (
+            'Refresh Assign Synchronizers and save the identified OpenSync '
+            'before applying settings or starting physical acquisition.'
+        )
+        raise ProjectError(message)
+
+
 def require_profile_inputs(plan):
-    for camera in plan.as_dict()['cameras']:
+    for camera in plan['cameras']:
         if 'triggerInput' not in camera['profile']:
             slot = camera['alias']
             message = (
@@ -113,11 +122,12 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
     source = 'simulated' if demo else 'hardware'
     sessions = {}
     latest = {}
+    pending_reports = set()
     guard = threading.Lock()
     admission = threading.Lock()
-    focus_handoff = threading.Lock()
-    preparing_focus = {}
-    closed_focus = {}
+    handoff = threading.Lock()
+    preparing = {}
+    finished = {}
     apply_guard = threading.Lock()
     pending_apply = None
 
@@ -166,6 +176,9 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
                 {'root': 'projects', 'folder': 'images'},
                 start=body.get('start', 'software'),
             ).as_dict()
+
+        if not demo:
+            require_saved_synchronizer(plan)
 
         result = {'source': source, 'ready': False, 'commands': []}
         if plan['opensync']['laser_profile']['kind'] == 'diode':
@@ -222,16 +235,30 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
         selected = {}
         captures = {}
         with guard:
-            if project in preparing_focus:
-                captures['sharpness'] = preparing_focus[project]
-
+            reports = [
+                (token, session(project, token))
+                for owner, token in pending_reports
+                if owner == project
+            ]
             for kind in ('run', 'sharpness'):
-                token = latest.get((project, kind))
+                key = project, kind
+                if key in preparing:
+                    captures[kind] = preparing[key]
+                    continue
+
+                token = latest.get(key)
                 if token is not None:
                     selected[kind] = session(project, token), token
 
         for kind, (active, token) in selected.items():
             captures[kind] = active.response(active.controller.snapshot(token))
+
+        if reports:
+            captures['pending_reports'] = [
+                active.response(active.controller.snapshot(token))
+                for token, active in reports
+            ]
+
         return jsonify(captures)
 
     def retire_focus(project, token):
@@ -252,7 +279,7 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
         terminal.pop('first_image')
         terminal['output_directory'] = None
         with guard:
-            closed_focus[project, token] = terminal
+            finished[project, token] = terminal
             del sessions[project, token]
             del latest[project, 'sharpness']
 
@@ -275,7 +302,9 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
                     )
 
                 if not demo:
-                    require_profile_inputs(plan)
+                    resolved = plan.as_dict()
+                    require_profile_inputs(resolved)
+                    require_saved_synchronizer(resolved)
 
                 controller = AcquisitionController(
                     roots,
@@ -286,15 +315,22 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
                 active = ProjectRun(controller, folder, scratch)
                 kind = 'sharpness' if focusing else 'run'
 
-                # Order cancellation against this UUID's admission. Project
-                # reads and unrelated status/stop requests use no handoff lock.
-                with focus_handoff if focusing else nullcontext():
-                    if focusing and (project, token) in closed_focus:
-                        scratch.cleanup()
-                        return jsonify(closed_focus[project, token])
+                # Project reads can block. Order just the hardware handoff
+                # against cancellation of the submitted UUID.
+                with handoff:
+                    if (project, token) in finished:
+                        if scratch is not None:
+                            scratch.cleanup()
+                        return jsonify(finished[project, token])
 
                     snapshot = controller.start(token, plan)
                     with guard:
+                        previous = latest.get((project, 'run'))
+                        if kind == 'run' and previous is not None:
+                            earlier = session(project, previous)
+                            if earlier.controller.snapshot(previous).report_pending:
+                                pending_reports.add((project, previous))
+
                         sessions[project, token] = active
                         latest[project, kind] = token
             except BaseException:
@@ -312,45 +348,63 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
         key = project, token
         with admission:
             with guard:
-                if key in closed_focus:
-                    return jsonify(closed_focus[key])
+                if key in finished:
+                    return jsonify(finished[key])
                 if key in sessions:
                     active = sessions[key]
                     return jsonify(active.response(active.controller.snapshot(token)))
 
             focusing = 'focus_camera' in body
-            if not focusing:
-                return prepare_run(project, token, body, focusing=False)
-
-            previous = latest.get((project, 'sharpness'))
+            kind = 'sharpness' if focusing else 'run'
+            project_key = project, kind
+            previous = latest.get(project_key)
             if previous is not None:
-                retire_focus(project, previous)
+                if focusing:
+                    retire_focus(project, previous)
+                else:
+                    active = session(project, previous)
+                    snapshot = active.controller.snapshot(previous)
+                    if snapshot.state != 'Finalized' or snapshot.cleanup_required:
+                        raise ProjectError('The capture host is busy.', 409)
 
             with guard:
-                if key in closed_focus:
-                    return jsonify(closed_focus[key])
+                if key in finished:
+                    return jsonify(finished[key])
 
-                preparing_focus[project] = {
+                preparing[project_key] = {
                     'run_id': token,
                     'state': 'Preparing',
                     'cameras': [],
                 }
+
             try:
-                return prepare_run(project, token, body, focusing=True)
+                return prepare_run(project, token, body, focusing)
+            except Exception as error:
+                with guard:
+                    if key not in sessions and key not in finished:
+                        finished[key] = {
+                            'run_id': token,
+                            'state': 'Finalized',
+                            'outcome': 'failure',
+                            'faults': [str(error)],
+                            'cameras': [],
+                        }
+                raise
             finally:
                 with guard:
-                    preparing_focus.pop(project, None)
+                    preparing.pop(project_key, None)
 
     @api.get('/<uuid:run_id>')
     def status(project, run_id):
         token = str(run_id)
         with guard:
-            if (project, token) in closed_focus:
-                return jsonify(closed_focus[project, token])
+            if (project, token) in finished:
+                return jsonify(finished[project, token])
 
-            pending = preparing_focus.get(project)
-            if pending and pending['run_id'] == token and (project, token) not in sessions:
-                return jsonify(pending)
+            for kind in ('run', 'sharpness'):
+                pending = preparing.get((project, kind))
+                if pending and pending['run_id'] == token:
+                    return jsonify(pending)
 
             active = session(project, token)
 
@@ -367,11 +421,11 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
         token = str(run_id)
         key = project, token
 
-        with focus_handoff if focusing else nullcontext():
+        with handoff:
             with guard:
-                if focusing and key not in sessions:
-                    if key not in closed_focus:
-                        closed_focus[key] = {
+                if key not in sessions:
+                    if key not in finished:
+                        finished[key] = {
                             'run_id': token,
                             'state': 'Finalized',
                             'outcome': 'abort',
@@ -380,10 +434,12 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
                             'cameras': [],
                         }
 
-                    pending = preparing_focus.get(project)
+                    kind = 'sharpness' if focusing else 'run'
+                    project_key = project, kind
+                    pending = preparing.get(project_key)
                     if pending and pending['run_id'] == token:
-                        del preparing_focus[project]
-                    return jsonify(closed_focus[key])
+                        del preparing[project_key]
+                    return jsonify(finished[key])
 
                 active = session(project, token)
                 if focusing and active.scratch is None:
@@ -393,6 +449,10 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
         if snapshot.cleanup_required or snapshot.report_pending:
             active.controller.retry_cleanup(token)
             snapshot = active.controller.snapshot(token)
+            if not snapshot.report_pending:
+                with guard:
+                    pending_reports.discard(key)
+
         return jsonify(active.response(snapshot))
 
     @api.get('/<uuid:run_id>/focus')
@@ -411,11 +471,11 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
         object_fields(payload(), ())
         token = str(run_id)
         with guard:
-            if (project, token) in closed_focus:
+            if (project, token) in finished:
                 return '', 204
 
         with admission:
-            if (project, token) not in closed_focus:
+            if (project, token) not in finished:
                 retire_focus(project, token)
 
         return '', 204

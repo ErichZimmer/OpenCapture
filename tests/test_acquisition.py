@@ -6,6 +6,7 @@ import os
 import signal
 import tempfile
 import threading
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
@@ -161,11 +162,6 @@ def instrument_writer(dataset_type=InstrumentedDataset, **settings):
 def gated_write(entered, release, identity):
     entered.set()
     release.wait()
-
-
-def require_stop(stopped, identity):
-    if not stopped.is_set():
-        raise RuntimeError('Writer started before the pending stop.')
 
 
 def fail_third_frame(identity):
@@ -350,6 +346,8 @@ class AcquisitionTests(unittest.TestCase):
         samples=2,
         drift_ppm=0,
         slow_idle=False,
+        missed_button_run=False,
+        offset_sample=0,
     ):
         paired = mode == 'double_exposure_ab'
         self.document['capture'].update(
@@ -372,6 +370,13 @@ class AcquisitionTests(unittest.TestCase):
 
         def status():
             nonlocal host_now
+            if missed_button_run:
+                if self.streams:
+                    host_now += 20_000_000
+                    if host_now - clock_start >= 80_000_000:
+                        self.sync.edges = self.sync.illuminated = self.sync.total
+                return 'IDLE'
+
             value = self.sync.status()
             if slow_idle and value == 'IDLE' and not self.sync.edges:
                 host_now += 30_000_000
@@ -410,9 +415,9 @@ class AcquisitionTests(unittest.TestCase):
 
                 sample, phase = divmod(camera.order - 1, len(roles))
                 offset = sample * period_us + phase * 500
-                if camera.slot == 'cam7' and sample == 0:
+                if camera.slot == 'cam7' and sample == offset_sample:
                     offset += first_offset_us
-                origin = (host_now - clock_start) // 1000
+                origin = 0 if missed_button_run else (host_now - clock_start) // 1000
                 result.GetTimeStamp.return_value = epoch + origin + 1_000 + offset
                 result.ChunkCounterValue.Value = 30 + camera.order
                 result.GetBlockID.return_value = camera.order
@@ -441,6 +446,20 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(len(rows), 4)
         self.assert_unpaired_originals(rows)
 
+    def test_later_timing_fault_preserves_verified_first_sample(self):
+        report, rows = self.timestamped_run(
+            'single_exposure',
+            50_000,
+            offset_sample=1,
+        )
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertEqual(report['completed_samples'], 1)
+        self.assertEqual(len(rows), 4)
+        first = [row for row in rows if row['acquisition_order'] == '1']
+        self.assertEqual({row['camera_slot'] for row in first}, {'cam0', 'cam7'})
+        self.assertTrue(all(row['sample'] == '1' for row in first))
+        self.assert_unpaired_originals([row for row in rows if row not in first])
+
     def test_frame_start_only_confirms_common_timed_samples(self):
         report, rows = self.timestamped_run('single_exposure', 0)
         self.assertEqual(report['outcome'], 'success', report['faults'])
@@ -460,6 +479,59 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(report['outcome'], 'success', report['faults'])
         self.assertEqual(len(rows), 8)
         self.assertEqual({row['exposure_role'] for row in rows}, {'A', 'B'})
+
+    def test_single_exposure_before_software_start_stays_unpaired(self):
+        self.document['cameras'].pop()
+        self.document['opensync']['outputs'][2] = 'unassigned'
+
+        report, rows = self.timestamped_run(
+            'single_exposure',
+            -10_000,
+            samples=1,
+            slow_idle=True,
+        )
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertIn('precedes the first programmed trigger', ' '.join(report['faults']))
+        self.assertEqual(len(rows), 1)
+        self.assert_unpaired_originals(rows)
+
+    def test_short_physical_run_transfers_after_idle_polls(self):
+        self.document['capture']['start'] = 'physical'
+        report, rows = self.timestamped_run(
+            'single_exposure',
+            0,
+            frequency=50,
+            missed_button_run=True,
+        )
+        self.assertEqual(report['outcome'], 'success', report['faults'])
+        self.assertEqual(report['completed_samples'], 2)
+        self.assertTrue(all(row['sample'] for row in rows))
+        self.devices.start.assert_not_called()
+
+    def test_slow_status_does_not_overflow_a_finite_camera_buffer(self):
+        self.document['capture'].update(
+            mode='single_exposure',
+            samples=24,
+            repetition_frequency_hz=50,
+        )
+        self.controller.drain_timeout = 0.5
+
+        def status():
+            self.elapsed += 0.03
+            return self.sync.status()
+
+        def finite_buffer(camera, read):
+            if self.sync.edges - camera.order > 4:
+                raise RuntimeError('Finite grab buffer overflowed.')
+            return read()
+
+        self.devices.status.side_effect = status
+        self.reads = dict.fromkeys(('cam7', 'cam0'), finite_buffer)
+        report, rows = self.capture_streams()
+
+        self.assertEqual(report['outcome'], 'success', report['faults'])
+        self.assertEqual(report['completed_samples'], 24)
+        self.assertEqual(len(rows), 48)
 
     def test_slow_idle_reply_precedes_software_start_timing_window(self):
         report, rows = self.timestamped_run('single_exposure', 0, frequency=50, slow_idle=True)
@@ -619,8 +691,8 @@ class AcquisitionTests(unittest.TestCase):
         self.use_frame_start_camera()
         publish = RunDataset.publish_confirmed_index
 
-        def lose_reply(dataset):
-            publish(dataset)
+        def lose_reply(dataset, samples):
+            publish(dataset, samples)
             raise OSError('lost index acknowledgement')
 
         with patch.object(RunDataset, 'publish_confirmed_index', lose_reply):
@@ -1414,25 +1486,42 @@ class AcquisitionTests(unittest.TestCase):
             self.assertEqual(labels[:2], [('1', 'A'), ('1', 'B')])
             self.assertTrue(all(label == ('', '') for label in labels[2:]))
 
-    def test_alignment_buffer_overflow_preserves_early_frames(self):
-        def delayed(camera, read):
-            return read() if camera.finishing else None
+    def test_fast_camera_writes_while_peer_is_still_waiting(self):
+        self.document['capture'].update(samples=12, interframe_us=20_000)
+        observed = []
+        deadline = time.monotonic() + 10
 
-        self.reads['cam7'] = delayed
-        self.document['capture'].update(samples=6, interframe_us=100_000)
-        with patch('opencapture.acquisition.MAX_PENDING_FRAMES_PER_CAMERA', 4):
+        def wait_for_fast_stream(camera, read):
+            if observed:
+                return read()
+
+            status = self.controller.snapshot(self.run_id)
+            fast = next(item for item in status.cameras if item.slot == 'cam0')
+            if fast.saved >= 5:
+                folder = Path(status.output_directory)
+                with (folder / 'frames.csv').open(newline='') as index:
+                    observed.extend(csv.DictReader(index))
+                return read()
+            return None
+
+        def advance(interval):
+            if self.sync.edges >= 6 and not observed:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError('The fast camera did not publish its frames.')
+                time.sleep(0.001)
+            else:
+                self.tick(interval)
+
+        self.pause = advance
+        self.reads['cam7'] = wait_for_fast_stream
+        with patch.object(acquisition, 'MAX_PENDING_FRAMES_PER_CAMERA', 4):
             report, rows = self.capture_streams()
 
-        self.assertEqual(report['outcome'], 'failure')
-        self.assertIn('cam0 sample alignment buffer overflow.', report['faults'])
-        self.devices.stop.assert_called_once()
-        self.assertEqual(len(rows), self.sync.edges * 2)
-        self.assertEqual(report['completed_samples'], 2)
-        for slot in self.streams:
-            stream = [row for row in rows if row['camera_slot'] == slot]
-            labels = [(row['sample'], row['exposure_role']) for row in stream]
-            self.assertEqual(labels[:4], [('1', 'A'), ('1', 'B'), ('2', 'A'), ('2', 'B')])
-            self.assertEqual(labels[4:], [('', '')])
+        self.assertGreaterEqual(len(observed), 5, report['faults'])
+        self.assertEqual({row['camera_slot'] for row in observed}, {'cam0'})
+        self.assertEqual(report['outcome'], 'success', report['faults'])
+        self.assertEqual(report['completed_samples'], 12)
+        self.assertEqual(len(rows), 48)
 
     def test_missing_frame_preserves_partial_sample(self):
         def lose_last(camera, read):
@@ -1492,25 +1581,35 @@ class AcquisitionTests(unittest.TestCase):
         self.assertTrue(any('unpaired_' in row['path'] for row in rows))
         self.devices.stop.assert_called_once()
 
-    def test_pending_stop_precedes_first_write_with_last_role_queued(self):
-        stopped = self.processes.Event()
+    def test_stop_after_first_indexed_frame_preserves_the_partial_pair(self):
+        self.document['capture']['interframe_us'] = 50_000
+        observed = []
+        deadline = time.monotonic() + 10
 
-        def stop_when_b_is_queued():
-            if self.sync.edges == 2 and self.streams['cam7'].order == 1:
+        def pause(interval):
+            if self.sync.edges != 1 or observed:
+                self.tick(interval)
+                return
+
+            if time.monotonic() >= deadline:
+                raise TimeoutError('The first camera frame was never indexed.')
+
+            snapshot = self.controller.snapshot(self.run_id)
+            if any(camera.saved for camera in snapshot.cameras):
+                folder = Path(snapshot.output_directory)
+                with (folder / 'frames.csv').open(newline='') as index:
+                    observed.extend(csv.DictReader(index))
                 self.controller.stop(self.run_id)
+            else:
+                time.sleep(0.001)
 
-        def stop():
-            self.sync.stop()
-            stopped.set()
-
-        self.on_tick = stop_when_b_is_queued
-        self.devices.stop.side_effect = stop
-        with instrument_writer(before=partial(require_stop, stopped)):
-            report, rows = self.capture()
-
-        self.assertEqual(report['outcome'], 'abort')
+        self.pause = pause
+        report, rows = self.capture()
+        self.assertTrue(observed)
+        self.assertEqual(report['outcome'], 'abort', report['faults'])
         self.devices.stop.assert_called_once()
-        self.assertEqual(len(rows), 4)
+        self.assertEqual(len(rows), 2)
+        self.assert_unpaired_originals(rows)
 
     def test_operator_stop_and_terminal_observation_while_write_is_blocked(self):
         writing = self.processes.Event()

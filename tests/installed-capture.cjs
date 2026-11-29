@@ -51,6 +51,71 @@ async function recoverFocusStart(page, focus) {
     }
 }
 
+async function verifyLostCaptureStart(page, start) {
+    let submission;
+
+    async function loseStart(route) {
+        if (route.request().method() === 'POST') {
+            submission = route.request();
+            await route.abort('failed');
+        } else {
+            await route.continue();
+        }
+    }
+
+    await page.route('**/capture/*', loseStart);
+    try {
+        await start.click();
+        await page.locator('html-import.oc-error').getByRole('button', {name: 'OK'}).click();
+        assert.ok(await start.isDisabled());
+        await page.reload();
+        await page.getByRole('button', {name: 'Stop Capture'}).click();
+        await page.waitForFunction(function cancelled() {
+            return document.querySelector('#capture-state').textContent === 'abort';
+        });
+
+        const late = await page.request.post(
+            submission.url(),
+            {data: submission.postDataJSON()}
+        );
+        const run = await late.json();
+        assert.equal(run.outcome, 'abort');
+        assert.equal(run.run_id, new URL(submission.url()).pathname.split('/').pop());
+    } finally {
+        await page.unrouteAll({behavior: 'wait'});
+    }
+}
+
+async function verifyFreshFocusPreview(page, focus) {
+    const start = focus.getByRole('button', {name: 'Start', exact: true});
+    const stop = focus.getByRole('button', {name: 'Stop', exact: true});
+    if (await stop.isEnabled()) {
+        await stop.click();
+    }
+
+    async function rejectArm(route) {
+        if (route.request().method() === 'POST') {
+            await route.fulfill({
+                status: 422,
+                contentType: 'application/json',
+                body: JSON.stringify({error: 'Camera could not arm'})
+            });
+        } else {
+            await route.continue();
+        }
+    }
+
+    await page.route('**/capture/*', rejectArm);
+    try {
+        await start.click();
+        await page.locator('html-import.oc-error').getByRole('button', {name: 'OK'}).click();
+        assert.ok(await focus.locator('.oc-focus-preview').isHidden());
+        assert.equal(await focus.getByText('Mean squared image gradient', {exact: false}).count(), 0);
+    } finally {
+        await page.unrouteAll({behavior: 'wait'});
+    }
+}
+
 async function verifyEarlyFocusClose(page, focus) {
     let delayedStart;
     let attempts = 0;
@@ -100,10 +165,9 @@ async function verifyEarlyFocusClose(page, focus) {
         assert.equal(attempts, 1);
     } finally {
         releaseClose();
-        await page.unroute('**/capture/**', intercept);
+        await focus.waitFor({state: 'detached'});
+        await page.unrouteAll({behavior: 'wait'});
     }
-
-    await focus.waitFor({state: 'detached'});
 }
 
 async function verifyInstalledWorkspace(url) {
@@ -138,6 +202,7 @@ async function verifyInstalledWorkspace(url) {
         await apply.getByRole('button', {name: 'Close', exact: true}).last().click();
 
         const start = page.getByRole('button', {name: 'Start Capture', exact: true});
+        await verifyLostCaptureStart(page, start);
         await startWithPhysicalButton(page, start, projectUrl);
         await page.locator('#capture-progress').waitFor();
         await page.reload();
@@ -174,6 +239,7 @@ async function verifyInstalledWorkspace(url) {
         await page.getByRole('menuitem', {name: 'Sharpness', exact: true}).click();
         const focus = page.locator('html-import.oc-sharpness');
         await recoverFocusStart(page, focus);
+        await verifyFreshFocusPreview(page, focus);
         await focus.getByRole('button', {name: 'Close', exact: true}).last().click();
         await focus.waitFor({state: 'detached'});
 

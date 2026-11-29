@@ -23,6 +23,8 @@ export function progressText(run) {
 
 export function bindCapture(element) {
     const panel = element.querySelector('#capture-progress');
+    const repairs = document.createElement('div');
+    panel.after(repairs);
     const state = element.querySelector('#capture-state');
     const folder = element.querySelector('#capture-folder');
     const image = element.querySelector('#capture-image');
@@ -36,16 +38,20 @@ export function bindCapture(element) {
     function draw(run) {
         panel.hidden = !run;
         active = run;
+        const needsCleanup = run?.cleanup_required || run?.report_pending;
         start.disabled = Boolean(run && (run.state !== 'Finalized' || run.cleanup_required));
         if (!run) {
             return;
         }
 
-        state.textContent = progressText(run);
+        if (run.samples === undefined) {
+            state.textContent = [run.outcome ?? run.state, ...(run.faults ?? [])].join(' · ');
+        } else {
+            state.textContent = progressText(run);
+        }
         folder.textContent = run.output_directory ?? '';
-        const pending = run.cleanup_required || run.report_pending;
-        stop.hidden = run.state === 'Finalized' && !pending;
-        stop.textContent = pending ? 'Retry cleanup' : 'Stop Capture';
+        stop.hidden = run.state === 'Finalized' && !needsCleanup;
+        stop.textContent = needsCleanup ? 'Retry cleanup' : 'Stop Capture';
         image.hidden = !run.image_folder;
         if (run.image_folder) {
             const path = '/api/projects/' + encodeURIComponent(project.id) + '/file';
@@ -53,24 +59,69 @@ export function bindCapture(element) {
         }
     }
 
+    function drawRepairs(reports, path) {
+        repairs.replaceChildren();
+
+        for (const report of reports) {
+            const retry = button(
+                'Retry cleanup · ' + report.output_directory,
+                async function retryReport() {
+                    retry.disabled = true;
+                    try {
+                        await request(path + '/' + report.run_id + '/stop', 'POST', {});
+                        await restore();
+                    } catch (error) {
+                        retry.disabled = false;
+                        await showError('Run report cleanup failed', error, retry);
+                    }
+                }
+            );
+            repairs.append(retry);
+        }
+    }
+
     async function restore() {
         const version = generation;
+        const path = capturePath(project);
+        const token = sessionStorage.getItem(path);
         clearTimeout(timer);
+
         try {
-            const latest = await request(capturePath(project) + '/current');
+            const latest = await request(path + '/current');
             if (version !== generation) {
                 return;
             }
 
-            draw(latest.run);
-            if (latest.run && latest.run.state !== 'Finalized') {
+            drawRepairs(latest.pending_reports ?? [], path);
+            let run = latest.run;
+            if (token && run?.run_id !== token) {
+                run = await request(path + '/' + token);
+                if (run?.run_id !== token) {
+                    throw new Error('The capture host did not confirm the run ID.');
+                }
+            }
+
+            if (version !== generation) {
+                return;
+            }
+
+            if (token && run.state === 'Finalized') {
+                sessionStorage.removeItem(path);
+                if (latest.run && latest.run.state !== 'Finalized') {
+                    run = latest.run;
+                }
+            }
+
+            draw(run);
+            if (run && run.state !== 'Finalized') {
                 timer = setTimeout(restore, 250);
             }
         } catch (error) {
             if (version === generation) {
                 panel.hidden = false;
-                state.textContent = error.message;
-                timer = setTimeout(restore, 1500);
+                const awaiting = token && error.status === 404;
+                state.textContent = awaiting ? 'Awaiting capture host' : error.message;
+                timer = setTimeout(restore, 500);
             }
         }
     }
@@ -83,11 +134,18 @@ export function bindCapture(element) {
             }
 
             const token = active.run_id;
+            const version = ++generation;
+            clearTimeout(timer);
             try {
                 await request(capturePath(project) + '/' + token + '/stop', 'POST', {});
-                await restore();
+                if (version === generation) {
+                    await restore();
+                }
             } catch (error) {
-                await showError('Capture stop could not be confirmed', error, stop);
+                if (version === generation) {
+                    void restore();
+                    await showError('Capture stop could not be confirmed', error, stop);
+                }
             }
         }
     );
@@ -96,14 +154,19 @@ export function bindCapture(element) {
         select: function selectProject(next) {
             generation++;
             project = next;
-            draw(null);
+            repairs.replaceChildren();
+            const token = sessionStorage.getItem(capturePath(next));
+            draw(token ? {run_id: token, state: 'Awaiting capture host'} : null);
             void restore();
         },
         start: async function startCapture(next, startMode) {
             generation++;
             const version = generation;
-            start.disabled = true;
+            const path = capturePath(next);
             const token = crypto.randomUUID();
+            sessionStorage.setItem(path, token);
+            draw({run_id: token, state: 'Awaiting capture host'});
+
             try {
                 const run = await request(
                     capturePath(next) + '/' + token,
@@ -113,11 +176,19 @@ export function bindCapture(element) {
                         start: startMode
                     }
                 );
-                if (generation === version) {
-                    draw(run);
+                if (run?.run_id !== token) {
+                    throw new Error('The capture host did not confirm the run ID.');
                 }
+            } catch (error) {
+                const rejected = !error.cause && [404, 409, 422].includes(error.status);
+                if (rejected && sessionStorage.getItem(path) === token) {
+                    sessionStorage.removeItem(path);
+                }
+                throw error;
             } finally {
-                await restore();
+                if (generation === version) {
+                    await restore();
+                }
             }
         }
     };

@@ -97,6 +97,9 @@ export async function showSharpness(workspace, trigger) {
             run_id: token,
             state: 'Awaiting capture host'
         };
+        preview.hidden = true;
+        preview.removeAttribute('src');
+        focus.textContent = '';
         draw();
 
         try {

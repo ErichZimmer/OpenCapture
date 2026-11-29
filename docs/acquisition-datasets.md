@@ -105,18 +105,17 @@ The snapshot includes the directory once allocation has been acknowledged.
 For each slot, `received` counts delivered images and `saved` counts
 successful TIFF and index writes, including unpaired images.
 
-A completed sample has every required role from every assigned stream.
-In Double Exposure the controller waits for matching A and B frames
-on all cameras before publishing the sample. It keeps polling faster
-cameras for frames and faults while a peer catches up. Each camera can
-buffer up to 32 frames awaiting a match. Exceeding that limit or
-receiving an unexpected index or role stops the sequence. During drain,
-buffered frames can still match their peers after an alignment overflow.
-If a faster camera reports a conflicting or extra frame, earlier samples
-can still complete when the slower cameras supply matching evidence.
-Unresolved frames retain their per-camera acquisition order with empty
-sample and role fields. Completed TIFFs remain available after a stop or
-failure.
+Each camera enqueues its own frames as they arrive. A delayed camera can
+catch up while the writer saves another camera's TIFFs. The initial index
+records each image by camera and acquisition order. The controller compares
+sample numbers, exposure roles and trigger timing independently of writing
+the pixels. A completed sample contains every planned role on every camera.
+
+After draining, the controller uses the saved rows to confirm the identities
+of complete samples. A missing, conflicting or extra frame leaves its
+original TIFF available for inspection. Earlier verified samples retain
+their identities. A write failure cannot count a missing TIFF toward a
+complete sample.
 
 Basler counters observe local camera inputs or accepted FrameStart events.
 A pulse that misses a camera input leaves no gap in its local counter.
@@ -137,16 +136,16 @@ checks successive sample starts against the programmed period and the
 synchronizer profile's qualified host-relative period tolerance. A timing
 conflict stops the sequence and leaves the provisional TIFFs unpaired.
 
-One physical camera taking multiple Single exposure or Autocorrelation
-samples with external timing has no independent sample reference. Apply
-and capture flag that configuration before programming the outputs.
+One physical camera taking repeated externally timed samples has no
+independent sample reference. Apply and capture report the limitation
+before programming the outputs, including in Double Exposure.
 
 After a verified completion the writer prepares the numbered TIFFs,
 atomically replaces the index, then removes the unpaired copies. The
 project tree and viewer resolve images using the run folder, camera and
 acquisition order. An open download finishes from its original file handle.
-Allow disk space for both copies during confirmation. A missing frame,
-overtrigger or early stop preserves the indexed unpaired images. Double
+Allow disk space for both copies during confirmation. The index retains
+unresolved exposures under their original unpaired names. Double
 Exposure requires an input-edge counter on every camera.
 
 Frames delivered before an ordered overtrigger or overflow can still
@@ -193,8 +192,10 @@ A late terminal status gives the cameras a fresh five seconds to release
 buffered frames. Those frames are saved as unpaired and the original
 stop deadline fault stays in the report.
 
-One writer process publishes TIFFs and index rows in order. When at least
-64 writes are outstanding, the controller pauses frame reads. Each stream
+The capture worker retrieves bounded batches of ready grab results between
+OpenSync status exchanges. One writer process publishes TIFFs and index
+rows in delivery order. When at least 64 writes are outstanding, the
+controller pauses frame reads. Each stream
 exposes pending overtrigger and overflow events through `read_event()` so
 the controller can still observe faults and stop the device. Time spent
 waiting for writer capacity is excluded from the camera drain window.
@@ -222,7 +223,8 @@ match confirms publication. If the report differs or is absent, the
 controller attempts to publish a failure report and exposes the failure
 through the CLI and snapshot. Unavailable storage can leave the previous
 report on disk. After storage recovers, use **Retry cleanup** on that run.
-It reconciles outstanding TIFFs and retained arrays, recounts the index,
+The project keeps the retry action and folder visible after a subsequent
+capture. The retry reconciles outstanding TIFFs and retained arrays, recounts the index,
 and publishes the corrected report with the original failure. The host can
 accept a new capture once its devices and writer have closed. A TIFF
 published before an interrupted index append stays in the dataset.

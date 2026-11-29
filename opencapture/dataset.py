@@ -744,7 +744,26 @@ class RunDataset:
         metadata.update(identity)
         _publish_tiff(self._run, Path(identity['path']), pixels, metadata)
 
-    def publish_confirmed_index(self):
+    def complete_samples(self, through):
+        expected = {
+            (slot, role) for slot in self._formats for role in self._roles
+        }
+        identities = {}
+        with self._run.open_output('frames.csv', 'rb') as stream:
+            with TextIOWrapper(stream, encoding='utf-8', newline='') as index:
+                for row in csv.DictReader(index):
+                    order = int(row['acquisition_order'])
+                    offset, phase = divmod(order - 1, len(self._roles))
+                    sample = offset + 1
+                    if sample <= through:
+                        identity = row['camera_slot'], self._roles[phase]
+                        identities.setdefault(sample, set()).add(identity)
+
+        return {
+            sample for sample, members in identities.items() if members == expected
+        }
+
+    def publish_confirmed_index(self, samples=None):
         relative = Path('frames.csv')
         first_image = None
         with _staged_output(self._run, relative, replace=True) as staged:
@@ -756,7 +775,9 @@ class RunDataset:
                     writer.writeheader()
                     for row in reader:
                         order = int(row['acquisition_order'])
-                        row.update(self._confirmed_identity(row['camera_slot'], order))
+                        sample = (order - 1) // len(self._roles) + 1
+                        if samples is None or sample in samples:
+                            row.update(self._confirmed_identity(row['camera_slot'], order))
                         if first_image is None:
                             first_image = self.folder / row['path']
                         writer.writerow(row)

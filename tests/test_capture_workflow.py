@@ -300,8 +300,16 @@ class CaptureWorkflowTests(unittest.TestCase):
         self.assertEqual(self.wait(other, lambda row: row['outcome'])['outcome'], 'success')
 
     def test_early_sharpness_stop_prevents_late_admission(self):
+        self.check_delayed_admission('sharpness', {'focus_camera': 'cam0'})
+
+    def test_early_recorded_stop_prevents_late_admission(self):
+        previous = self.start()
+        self.wait(previous, lambda run: run['state'] == 'Finalized')
+        self.check_delayed_admission('run', {})
+
+    def check_delayed_admission(self, kind, settings):
         url = self.project + '/capture/' + str(uuid4())
-        body = {'revision': self.revision, 'focus_camera': 'cam0'}
+        body = {'revision': self.revision, **settings}
         entered = threading.Event()
         release = threading.Event()
         capture_project = ProjectStore.capture_project
@@ -313,7 +321,7 @@ class CaptureWorkflowTests(unittest.TestCase):
                 raise RuntimeError('Project read remained blocked.')
             return capture_project(store, project, revision)
 
-        def request_focus():
+        def request_start():
             with self.app.test_client() as client:
                 replies.append(client.post(url, json=body))
 
@@ -321,18 +329,19 @@ class CaptureWorkflowTests(unittest.TestCase):
             patch.object(ProjectStore, 'capture_project', wait_for_project),
             patch.object(acquisition.AcquisitionController, 'start') as start,
         ):
-            worker = threading.Thread(target=request_focus)
+            worker = threading.Thread(target=request_start)
             worker.start()
             try:
                 self.assertTrue(entered.wait(2))
                 pending = self.client.get(url).get_json()
                 current = self.client.get(self.project + '/capture/current').get_json()
-                self.assertEqual(current['sharpness'], pending)
+                self.assertEqual(current[kind], pending)
                 self.assertEqual(pending['state'], 'Preparing')
 
-                stopped = self.client.post(url + '/stop', json={'sharpness': True}).get_json()
+                stopped = self.client.post(url + '/stop', json={'sharpness': kind == 'sharpness'}).get_json()
                 self.assertEqual(stopped['outcome'], 'abort')
-                self.assertEqual(self.client.post(url + '/close', json={}).status_code, 204)
+                if kind == 'sharpness':
+                    self.assertEqual(self.client.post(url + '/close', json={}).status_code, 204)
                 self.assertTrue(worker.is_alive())
             finally:
                 release.set()
@@ -341,6 +350,34 @@ class CaptureWorkflowTests(unittest.TestCase):
             self.assertEqual(replies[0].get_json(), stopped)
             self.assertEqual(self.client.post(url, json=body).get_json(), stopped)
             start.assert_not_called()
+
+    def test_earlier_report_can_be_retried_after_another_capture(self):
+        dataset_io = acquisition._Run.run_metadata_io
+
+        def fail_final_write(run, operation, *args):
+            if operation is acquisition._write_metadata and args[1].get('state') == 'Finalized':
+                raise OSError('disk offline')
+            return dataset_io(run, operation, *args)
+
+        with patch.object(acquisition._Run, 'run_metadata_io', fail_final_write):
+            first = self.start()
+            pending = self.wait(first, lambda run: run['state'] == 'Finalized')
+        self.assertTrue(pending['report_pending'])
+
+        second = self.start()
+        final = self.wait(second, lambda run: run['state'] == 'Finalized')
+        self.assertEqual(final['outcome'], 'success', final['faults'])
+        current = self.client.get(self.project + '/capture/current').get_json()
+        self.assertEqual(current['run']['run_id'], final['run_id'])
+        repair, = current['pending_reports']
+        self.assertEqual(repair['run_id'], pending['run_id'])
+
+        retried = self.client.post(first + '/stop', json={}).get_json()
+        self.assertFalse(retried['report_pending'])
+        report = Path(retried['output_directory']) / 'run.yaml'
+        self.assertEqual(yaml.safe_load(report.read_bytes())['run_id'], pending['run_id'])
+        current = self.client.get(self.project + '/capture/current').get_json()
+        self.assertNotIn('pending_reports', current)
 
     def test_cancel_unknown_focus_uuid_before_start_reaches_server(self):
         url = self.project + '/capture/' + str(uuid4())

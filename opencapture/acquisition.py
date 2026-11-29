@@ -146,11 +146,13 @@ class _Camera:
     stream: CameraStream | None = None
     received: int = 0
     saved: int = 0
+    saved_through: int = 0
     overtriggers: int = 0
     drained: bool = True
     frames_ended: bool = False
     excess_deadline: float | None = None
     pending: deque[tuple[int, Frame]] = field(default_factory=deque)
+    trigger_windows: deque[tuple[int, int] | None] = field(default_factory=deque)
 
     @property
     def retention_full(self):
@@ -172,16 +174,14 @@ class _FrameWrite:
     camera: _Camera
     order: int
     frame: Frame
-    verified: bool
-    ends_sample: bool
     future: Future | None = None
 
     def identity(self):
         return {
             'camera_slot': self.camera.slot,
             'acquisition_order': self.order,
-            'sample': self.frame.sample if self.verified else None,
-            'exposure_role': self.frame.role if self.verified else None,
+            'sample': None,
+            'exposure_role': None,
             'device_frame_id': self.frame.device_frame_id,
             'device_timestamp_ticks': self.frame.device_timestamp_ticks,
         }
@@ -304,8 +304,12 @@ def _prepare_confirmed_frame(slot, order):
     _writer_dataset.prepare_confirmed_frame(slot, order)
 
 
-def _publish_confirmed_index():
-    return _writer_dataset.publish_confirmed_index()
+def _indexed_samples(through):
+    return _writer_dataset.complete_samples(through)
+
+
+def _publish_confirmed_index(samples):
+    return _writer_dataset.publish_confirmed_index(samples)
 
 
 def _discard_frame_copy(slot, order, confirmed):
@@ -373,6 +377,7 @@ class _Run:
 
         self.requires_complete_sequence = False
         self.unverified_slots = set()
+        self.timed_samples = 0
         self.last_quiet_ns = None
         self.previous_trigger_end_ns = None
         self.previous_sample_window = None
@@ -392,16 +397,21 @@ class _Run:
         self.failed_frames = []
         self.writes = deque()
         self.last_write_progress = None
-        self.sample_write_failed = False
 
     def snapshot(self):
         folder = str(self.dataset.folder) if self.dataset else None
         owns_host = self.controller._active is self and self.controller.host.is_locked
+
+        completed = self.completed
+        if self.state != 'Finalized' and not self.requires_complete_sequence:
+            saved_through = min(camera.saved_through for camera in self.cameras)
+            completed = min(self.matched, saved_through // len(self.roles))
+
         return RunSnapshot(
             self.run_id,
             self.state,
             self.outcome,
-            self.completed,
+            completed,
             self.capture['samples'],
             folder,
             self.status,
@@ -493,17 +503,15 @@ class _Run:
                 if len(self.failed_frames) < MAX_QUEUED_WRITES:
                     self.failed_frames.append(write)
                 self.write_failed = True
-                self.sample_write_failed = True
             else:
                 write.camera.saved += 1
+                if write.order == write.camera.saved_through + 1:
+                    write.camera.saved_through = write.order
+
                 if self.first_image is None and path is not None:
                     self.first_image = str(path)
 
             self.writes.popleft()
-            if write.ends_sample:
-                if not (self.sample_write_failed or self.writer_restarted):
-                    self.completed += 1
-                self.sample_write_failed = False
             self.last_write_progress = perf_counter()
 
         if self.writes:
@@ -513,14 +521,11 @@ class _Run:
                 self.writer_expired = True
 
     def check_trigger_windows(self, phase):
-        windows = [
-            camera.pending[phase][1].trigger_window_ns for camera in self.cameras
-        ]
+        windows = [camera.trigger_windows.popleft() for camera in self.cameras]
         if not any(windows):
-            return
+            return False
         if not all(windows):
-            self.fault('Missing camera timing evidence for a common sample.')
-            return
+            raise ValueError('Missing camera timing evidence for a common sample.')
 
         earliest = max(start for start, end in windows)
         latest = min(end for start, end in windows)
@@ -529,30 +534,37 @@ class _Run:
         previous_end = self.previous_trigger_end_ns
         overlaps_previous = previous_end is not None and first_possible <= previous_end
         if earliest > latest or overlaps_previous:
-            self.fault('Camera timestamps do not identify a common, distinct sample trigger.')
-            return
+            message = 'Camera timestamps do not identify a common, distinct sample trigger.'
+            raise ValueError(message)
 
         self.previous_trigger_end_ns = last_possible
-        frequency = self.capture['repetition_frequency_hz']
-        if phase or frequency is None or self.capture['samples'] == 1:
-            return
+        if phase:
+            return True
 
-        period = 1_000_000_000 / frequency
+        frequency = self.capture['repetition_frequency_hz']
+        period = 1_000_000_000 / frequency if frequency else 0
         tolerance = period * self.period_tolerance
+        first_sample = self.previous_sample_window is None
+        if first_sample:
+            warm_up = self.capture['warm_up_triggers'] or 0
+            first = self.last_quiet_ns + self.first_edge_ns
+            first += warm_up * (period - tolerance)
+            if latest < first or earliest < self.last_quiet_ns:
+                raise ValueError('Camera exposure precedes the first programmed trigger.')
+
+        if not frequency or self.capture['samples'] == 1:
+            self.previous_sample_window = earliest, latest
+            return True
+
         # Separate even the longest single interval from two short ones.
         separation = period - 3 * tolerance
         if any(2 * (end - start) >= separation for start, end in windows):
-            self.fault('Camera timestamp uncertainty cannot distinguish adjacent samples.')
-            return
+            raise ValueError('Camera timestamp uncertainty cannot distinguish adjacent samples.')
 
-        if self.previous_sample_window is None:
-            warm_up = self.capture['warm_up_triggers'] or 0
-            origin = self.last_quiet_ns + self.first_edge_ns
-            first = origin + warm_up * (period - tolerance)
-            next_trigger = origin + (warm_up + 1) * (period - tolerance)
-            if latest < first or last_possible >= next_trigger:
-                self.fault('The first sample could belong to a later trigger.')
-                return
+        if first_sample:
+            next_trigger = first + period - tolerance
+            if self.capture['start'] == 'software' and last_possible >= next_trigger:
+                raise ValueError('The first sample could belong to a later trigger.')
         else:
             # Propagate only between successive observations so a bounded
             # clock-rate difference can accumulate over a long sequence.
@@ -560,47 +572,43 @@ class _Run:
             earliest = max(earliest, start + period - tolerance)
             latest = min(latest, end + period + tolerance)
             if earliest > latest:
-                self.fault('Measured camera timing conflicts with the programmed sample period.')
-                return
+                message = 'Measured camera timing conflicts with the programmed sample period.'
+                raise ValueError(message)
 
         self.previous_sample_window = earliest, latest
+        return True
 
     def queue_pending(self):
-        if self.writer_expired:
-            return
-
         roles = len(self.roles)
         while self.matched < self.match_through:
-            if any(len(camera.pending) < roles for camera in self.cameras):
-                return
+            if any(len(camera.trigger_windows) < roles for camera in self.cameras):
+                break
 
-            for phase in range(roles):
-                self.check_trigger_windows(phase)
+            try:
+                measured = [self.check_trigger_windows(phase) for phase in range(roles)]
+            except ValueError as error:
+                self.match_through = self.matched
+                self.fault(str(error))
+                break
 
-            for camera in self.cameras:
-                for index in range(roles):
-                    order, frame = camera.pending.popleft()
-                    last = camera is self.cameras[-1] and index == roles - 1
-                    verified = not self.requires_complete_sequence
-                    write = _FrameWrite(
-                        camera,
-                        order,
-                        frame,
-                        verified=verified,
-                        ends_sample=last and verified,
-                    )
-                    self.submit_frame(write)
             self.matched += 1
+            if all(measured) and self.timed_samples == self.matched - 1:
+                self.timed_samples = self.matched
+
+        if self.writer_expired or self.writer_closing:
+            return
 
         for camera in self.cameras:
             while camera.pending:
                 order, frame = camera.pending.popleft()
-                write = _FrameWrite(camera, order, frame, verified=False, ends_sample=False)
-                self.submit_frame(write)
+                self.submit_frame(_FrameWrite(camera, order, frame))
 
     def receive(self, camera, frame):
         camera.received += 1
         camera.pending.append((camera.received, frame))
+        if camera.received <= self.match_through * len(self.roles):
+            camera.trigger_windows.append(frame.trigger_window_ns)
+
         if frame.timing_error:
             self.fault(f'{camera.slot} trigger timing conflict: {frame.timing_error}')
 
@@ -611,6 +619,8 @@ class _Run:
         provisional = getattr(camera.stream, 'requires_complete_sequence', False)
         if provisional and frame.sample is None and frame.role is None:
             self.unverified_slots.add(camera.slot)
+            offset = (camera.received - 1) // len(self.roles)
+            self.match_through = min(self.match_through, offset)
             return
 
         offset, role_index = divmod(camera.received - 1, len(self.roles))
@@ -665,6 +675,9 @@ class _Run:
 
     def poll_cameras(self, *, observe_device=False):
         packets = []
+        budget = max(1, MAX_QUEUED_WRITES - len(self.writes))
+        batch = min(16, max(1, budget // len(self.cameras)))
+
         for camera in self.cameras:
             if camera.drained or camera.stream is None:
                 continue
@@ -678,50 +691,52 @@ class _Run:
                     camera.drained = True
                     continue
 
-            # Keep buffered identities until a peer supplies its matching
-            # frames. An overflow stops capture and limits further read-ahead.
             if self.writer_closing:
-                # Retain the disarmed camera's tail until writer exit is known.
                 can_read = not camera.retention_full
             else:
-                overflow = len(camera.pending) > MAX_PENDING_FRAMES_PER_CAMERA
-                can_read = not (self.writer_expired or self.writer_full or overflow)
+                can_read = not (self.writer_expired or self.writer_full)
 
-            packet = None
-            if can_read and not camera.frames_ended:
+            # Amortize serial status latency across ready grab results. During
+            # drain, charge each read against the individual stream deadline.
+            deadline = perf_counter() + 0.01 / len(self.cameras)
+            for _ in range(batch if observe_device else 1):
+                packet = None
                 try:
-                    packet = camera.stream.read()
+                    if can_read and not camera.frames_ended:
+                        packet = camera.stream.read()
+                    event = camera.stream.read_event()
                 except Exception as error:
-                    self.stream_failed(camera, error)
-                    continue
-            packets.append((camera, packet))
+                    packets.append((camera, packet, error))
+                    break
 
-        received = any(isinstance(packet, Frame) for _, packet in packets)
+                packets.append((camera, packet, event))
+                if not isinstance(packet, Frame) or event or packet.timing_error:
+                    break
+                if self.stop_requested.is_set() or perf_counter() >= deadline:
+                    break
+
+        received = any(isinstance(packet, Frame) for _, packet, _ in packets)
         if observe_device:
             self.observe_execution(received)
 
-        for camera, packet in packets:
-            try:
-                if packet is StreamEvent.DRAINED:
-                    camera.frames_ended = True
-                    if not (self.terminal or self.stop_sent or self.abort_source):
-                        self.fault(f'{camera.slot} ended before the synchronizer stopped.')
-                    complete = camera.received // len(self.roles)
-                    self.match_through = min(self.match_through, complete)
-                elif isinstance(packet, Frame):
-                    self.receive(camera, packet)
-                    if len(camera.pending) > MAX_PENDING_FRAMES_PER_CAMERA:
-                        self.fault(f'{camera.slot} sample alignment buffer overflow.')
-                elif packet is not None:
-                    self.camera_fault(camera, packet, ordered=True)
+        for camera, packet, event in packets:
+            if packet is StreamEvent.DRAINED:
+                camera.frames_ended = True
+                if not (self.terminal or self.stop_sent or self.abort_source):
+                    self.fault(f'{camera.slot} ended before the synchronizer stopped.')
+                complete = camera.received // len(self.roles)
+                self.match_through = min(self.match_through, complete)
+            elif isinstance(packet, Frame):
+                self.receive(camera, packet)
+            elif packet is not None:
+                self.camera_fault(camera, packet, ordered=True)
 
-                event = camera.stream.read_event()
-                if event is not None:
-                    self.camera_fault(camera, event, ordered=False)
-                elif camera.frames_ended:
-                    camera.drained = True
-            except Exception as error:
-                self.stream_failed(camera, error)
+            if isinstance(event, Exception):
+                self.stream_failed(camera, event)
+            elif event is not None:
+                self.camera_fault(camera, event, ordered=False)
+            elif camera.frames_ended:
+                camera.drained = True
 
         return received
 
@@ -761,16 +776,11 @@ class _Run:
 
     def observe_execution(self, received):
         previous = self.status
-        before_query = perf_counter_ns()
         try:
             status = self.observe()
         except Exception as error:
             self.fault(f'Cannot confirm synchronizer status: {error}')
             status = None
-
-        waiting_for_button = self.capture['start'] == 'physical' and not (self.started or received)
-        if waiting_for_button and status in QUIESCENT:
-            self.last_quiet_ns = before_query
 
         active = status in ('ARMING', 'RUNNING', 'DISARMING')
         if not self.started and (active or received):
@@ -968,6 +978,9 @@ class _Run:
 
         arm_sequence = getattr(self.devices, 'arm_sequence', None)
         if arm_sequence is not None and not self.stop_requested.is_set():
+            if not software and not self.started:
+                # IDLE after arming can already be the end of a short run.
+                self.last_quiet_ns = perf_counter_ns()
             arm_sequence()
 
         with self.controller.condition:
@@ -1191,7 +1204,7 @@ class _Run:
         queued = list(self.writes)
         for camera in self.cameras:
             for order, frame in camera.pending:
-                queued.append(_FrameWrite(camera, order, frame, verified=False, ends_sample=False))
+                queued.append(_FrameWrite(camera, order, frame))
 
         unpublished = self.reconcile_index(queued)
         if unpublished is None:
@@ -1220,53 +1233,67 @@ class _Run:
             self.reconcile_index(attempted)
 
     def confirm_complete_sequence(self):
-        if not self.requires_complete_sequence or self.faults or self.abort_source:
-            return
-        if not (self.started and self.terminal and self.status == 'IDLE'):
-            return
-        if self.matched != self.capture['samples'] or self.stop_requested.is_set():
-            return
-        for camera in self.cameras:
-            if camera.saved != camera.expected or camera.received != camera.expected:
-                return
+        through = self.matched
+        if self.requires_complete_sequence:
+            complete = (
+                self.started
+                and self.terminal
+                and self.status == 'IDLE'
+                and not self.abort_source
+                and not self.stop_requested.is_set()
+                and not self.faults
+                and all(
+                    camera.saved == camera.received == camera.expected
+                    for camera in self.cameras
+                )
+            )
+            if not complete:
+                # Without software START and a fixed cadence, an unseen
+                # external trigger can shift the index of a whole sample.
+                anchored = (
+                    self.capture['start'] == 'software'
+                    and self.capture['timing'] == 'free_run'
+                )
+                through = self.timed_samples if anchored else 0
 
-        if self.unverified_slots:
-            slots = ', '.join(sorted(self.unverified_slots))
-            self.fault(f'Sample trigger timing was not confirmed for {slots}.')
+            if self.unverified_slots and not self.abort_source:
+                slots = ', '.join(sorted(self.unverified_slots))
+                self.fault(f'Sample trigger timing was not confirmed for {slots}.')
+
+        if not through or self.completed or self.writer_closing or self.index_pending:
             return
 
-        prepared = {}
+        roles = len(self.roles)
+        samples = self.run_metadata_io(_indexed_samples, through)
+        if not samples:
+            return
+
+        prepared = []
         index_known = True
+        published = False
         try:
             for camera in self.cameras:
-                for order in range(1, camera.expected + 1):
-                    if self.stop_requested.is_set():
-                        return
-
-                    prepared[camera.slot] = order
-                    self.run_metadata_io(_prepare_confirmed_frame, camera.slot, order)
+                for sample in samples:
+                    for phase in range(roles):
+                        order = (sample - 1) * roles + phase + 1
+                        prepared.append((camera.slot, order))
+                        self.run_metadata_io(_prepare_confirmed_frame, camera.slot, order)
 
             index_known = False
-            first_image = self.run_metadata_io(_publish_confirmed_index)
+            first_image = self.run_metadata_io(_publish_confirmed_index, samples)
             self.first_image = str(first_image)
-            self.completed = self.matched
+            self.completed = len(samples)
+            published = True
             index_known = True
         except Exception as error:
             self.fault(f'Could not confirm frame identities: {error}')
             if not index_known:
-                # An index replacement can succeed before its reply is lost.
                 index_known = self.reconcile_index() is not None
+                published = self.completed == len(samples)
         finally:
             if index_known:
-                discard_confirmed = self.completed != self.matched
-                for slot, count in prepared.items():
-                    for order in range(1, count + 1):
-                        self.run_metadata_io(
-                            _discard_frame_copy,
-                            slot,
-                            order,
-                            discard_confirmed,
-                        )
+                for slot, order in prepared:
+                    self.run_metadata_io(_discard_frame_copy, slot, order, not published)
 
     def finalize(self):
         if self.stop_requested.is_set():
@@ -1523,6 +1550,7 @@ class AcquisitionController:
                             raise RuntimeError('Outstanding frames could not be reconciled.')
 
                         pending.finish_writes()
+                        pending.confirm_complete_sequence()
                         if pending.index_pending:
                             raise RuntimeError('The frame index is still unavailable.')
 
@@ -1559,6 +1587,7 @@ class AcquisitionController:
 
                     run.report_pending = True
                     run.finish_writes()
+                    run.confirm_complete_sequence()
                     if run.index_pending:
                         raise RuntimeError('The frame index is still unavailable.')
                     if errors:

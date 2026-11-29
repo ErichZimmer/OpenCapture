@@ -220,7 +220,9 @@ For a selected device with a discovery ID (`gentl:<vendor>:<serial>` or
 numbers are case-sensitive. An `opensync:` selector requires a nonempty
 serial after the prefix. Older projects with opaque IDs use the saved
 serial. OpenSync registrations without a saved serial use the serial in
-the discovery ID or, for an opaque ID, the saved port. The caller can
+the discovery ID or, for an opaque ID, the saved port. In the physical
+browser workflow, refresh and save the identified device to pin its serial
+before applying settings, starting a run, or using Sharpness. The caller can
 select `start` and `on_overtrigger` when resolving a project.
 
 An OpenSync profile can specify `clockDriftPpm`, the qualified maximum
