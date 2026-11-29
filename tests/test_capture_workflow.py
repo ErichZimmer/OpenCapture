@@ -284,6 +284,18 @@ class CaptureWorkflowTests(unittest.TestCase):
         self.assertEqual(str(metadata['acquisition_order']), original['acquisition_order'])
         self.assertEqual(metadata['exposure_role'], 'A')
 
+    def test_rejected_sharpness_start_returns_recoverable_fault_details(self):
+        url = self.project + '/capture/' + str(uuid4())
+        body = {'revision': self.revision - 1, 'focus_camera': 'cam0'}
+        rejected = self.client.post(url, json=body)
+        self.assertEqual(rejected.status_code, 409)
+
+        snapshot = self.client.get(url).get_json()
+        self.assertEqual(snapshot['outcome'], 'failure')
+        self.assertEqual(snapshot['cameras'], [])
+        self.assertEqual(snapshot['faults'], [rejected.get_json()['error']])
+        self.assertIn('Reload', snapshot['faults'][0])
+
     def test_focus_feedback_reconnect_stop_and_release(self):
         url = self.start(focus_camera='cam0')
         try:

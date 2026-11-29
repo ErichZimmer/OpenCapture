@@ -18,7 +18,7 @@ from flask import Blueprint, jsonify
 from .acquisition import AcquisitionController
 from .acquisition_hardware import HardwareDevices
 from .dataset import open_dataset_input
-from .experiment import load_project_plan
+from .experiment import load_project_plan, require_saved_synchronizer
 from .host import capture_host_lock
 from .project_folders import safe_child
 from .sharpness import focus_plan, focus_preview
@@ -60,15 +60,6 @@ def indexed_frame(folder, *, latest=False, slot=None, order=None, relative=None)
     for part in parts:
         image = safe_child(image, part)
     return image, selected
-
-
-def require_saved_synchronizer(plan):
-    if not plan['opensync']['device'].startswith('opensync:'):
-        message = (
-            'Refresh Assign Synchronizers and save the identified OpenSync '
-            'before applying settings or starting physical acquisition.'
-        )
-        raise ProjectError(message)
 
 
 def require_profile_inputs(plan):
@@ -304,7 +295,6 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
                 if not demo:
                     resolved = plan.as_dict()
                     require_profile_inputs(resolved)
-                    require_saved_synchronizer(resolved)
 
                 controller = AcquisitionController(
                     roots,

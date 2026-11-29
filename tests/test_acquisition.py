@@ -25,7 +25,7 @@ from opencapture import acquisition
 from opencapture.acquisition import AcquisitionController, Frame, StreamEvent, _serve_writer
 from opencapture.acquisition_hardware import BaslerStream
 from opencapture.calibration import CalibrationService
-from opencapture.dataset import RunDataset, read_frame
+from opencapture.dataset import RunDataset, open_dataset_input, read_frame
 from opencapture.experiment import load_experiment
 from opencapture.simulated_acquisition import SimulatedDevices
 from opencapture.store import SAMPLES, read_record
@@ -100,12 +100,12 @@ class StalledMetadataDataset(InstrumentedDataset):
 
         super().__init__(*args)
 
-    def reconcile_writes(self, outstanding):
+    def reconcile_writes(self, outstanding, progress=None):
         if self.operation == 'index':
             self.entered.set()
             self.release.acquire()
 
-        return super().reconcile_writes(outstanding)
+        return super().reconcile_writes(outstanding, progress)
 
     def write_yaml(self, name, document):
         final = document.get('state') == 'Finalized'
@@ -118,6 +118,53 @@ class StalledMetadataDataset(InstrumentedDataset):
         if final and self.operation == 'published':
             self.entered.set()
             self.release.acquire()
+
+
+class UnavailableIndex(InstrumentedDataset):
+    def reconcile_writes(self, outstanding, progress=None):
+        if not self.available.is_set():
+            raise OSError('index offline')
+
+        return super().reconcile_writes(outstanding, progress)
+
+
+class SlowIndexDataset(RunDataset):
+    def paced_rows(self, reader):
+        for row in reader:
+            time.sleep(0.7)
+            yield row
+
+    def complete_samples(self, through, progress=None):
+        reader = csv.DictReader
+        with patch.object(csv, 'DictReader', lambda index: self.paced_rows(reader(index))):
+            return super().complete_samples(through, progress)
+
+    def publish_confirmed_index(self, samples, progress=None):
+        reader = csv.DictReader
+
+        def read_rows(index):
+            for row in self.paced_rows(reader(index)):
+                if self.stall:
+                    self.release.acquire()
+                yield row
+
+        with patch.object(csv, 'DictReader', read_rows):
+            return super().publish_confirmed_index(samples, progress)
+
+
+class StalledTiffDataset(RunDataset):
+    def save_frame(self, pixels, **identity):
+        def stalled_encode(stream, *args, **kwargs):
+            stream.write(b'partial TIFF')
+            stream.flush()
+            self.entered.set()
+            self.release.acquire()
+
+        if self.entered.is_set():
+            return super().save_frame(pixels, **identity)
+
+        with patch('opencapture.dataset.iio.imwrite', stalled_encode):
+            return super().save_frame(pixels, **identity)
 
 
 class StalledWriterExit(RunDataset):
@@ -256,6 +303,8 @@ class AcquisitionTests(unittest.TestCase):
         # Run real TIFF and index writes on one thread for camera scenarios.
         # Writer faults, process cleanup and CLI tests use the spawned writer.
         class LocalWriter(ThreadPoolExecutor):
+            last_index_progress = 0.0
+
             def close(self, terminate, timeout):
                 self.shutdown(cancel_futures=terminate)
 
@@ -348,6 +397,7 @@ class AcquisitionTests(unittest.TestCase):
         slow_idle=False,
         missed_button_run=False,
         offset_sample=0,
+        deliver_on_drain=False,
     ):
         paired = mode == 'double_exposure_ab'
         self.document['capture'].update(
@@ -365,11 +415,12 @@ class AcquisitionTests(unittest.TestCase):
 
         clock_start = 1_000_000_000
         host_now = clock_start
+        start_observation = clock_start
         roles = ('A', 'B') if paired else (mode,)
         period_us = round(1_000_000 / (frequency or 10) * (1 + drift_ppm / 1_000_000))
 
         def status():
-            nonlocal host_now
+            nonlocal host_now, start_observation
             if missed_button_run:
                 if self.streams:
                     host_now += 20_000_000
@@ -380,9 +431,15 @@ class AcquisitionTests(unittest.TestCase):
             value = self.sync.status()
             if slow_idle and value == 'IDLE' and not self.sync.edges:
                 host_now += 30_000_000
+            if value == 'ARMING':
+                start_observation = host_now
+            if value == 'IDLE' and self.sync.edges:
+                end_us = (samples - 1) * period_us + 2_000
+                host_now = start_observation + end_us * 1000
             return value
 
         self.devices.status.side_effect = status
+
         def open_stream(assignment):
             camera = self.open_camera(assignment)
             stream = BaslerStream(assignment, roles, Mock(), self.document['capture'])
@@ -407,6 +464,8 @@ class AcquisitionTests(unittest.TestCase):
             read = camera.read
 
             def deliver_buffered():
+                if deliver_on_drain and not camera.finishing:
+                    return None
                 if self.sync.illuminated < self.sync.total:
                     return None
                 frame = read()
@@ -417,7 +476,7 @@ class AcquisitionTests(unittest.TestCase):
                 offset = sample * period_us + phase * 500
                 if camera.slot == 'cam7' and sample == offset_sample:
                     offset += first_offset_us
-                origin = 0 if missed_button_run else (host_now - clock_start) // 1000
+                origin = (start_observation - clock_start) // 1000
                 result.GetTimeStamp.return_value = epoch + origin + 1_000 + offset
                 result.ChunkCounterValue.Value = 30 + camera.order
                 result.GetBlockID.return_value = camera.order
@@ -494,6 +553,31 @@ class AcquisitionTests(unittest.TestCase):
         self.assertIn('precedes the first programmed trigger', ' '.join(report['faults']))
         self.assertEqual(len(rows), 1)
         self.assert_unpaired_originals(rows)
+
+    def test_post_idle_trigger_cannot_replace_a_missing_single_exposure(self):
+        self.document['cameras'].pop()
+        self.document['opensync']['outputs'][2] = 'unassigned'
+
+        report, rows = self.timestamped_run(
+            'single_exposure',
+            10_000,
+            samples=1,
+            deliver_on_drain=True,
+        )
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertIn('before OpenSync stopped', ' '.join(report['faults']))
+        self.assertEqual(len(rows), 1)
+        self.assert_unpaired_originals(rows)
+
+    def test_pre_idle_exposure_remains_valid_when_delivered_during_drain(self):
+        report, rows = self.timestamped_run(
+            'single_exposure',
+            0,
+            samples=1,
+            deliver_on_drain=True,
+        )
+        self.assertEqual(report['outcome'], 'success', report['faults'])
+        self.assertEqual([row['sample'] for row in rows], ['1', '1'])
 
     def test_short_physical_run_transfers_after_idle_polls(self):
         self.document['capture']['start'] = 'physical'
@@ -691,8 +775,8 @@ class AcquisitionTests(unittest.TestCase):
         self.use_frame_start_camera()
         publish = RunDataset.publish_confirmed_index
 
-        def lose_reply(dataset, samples):
-            publish(dataset, samples)
+        def lose_reply(dataset, samples, progress=None):
+            publish(dataset, samples, progress)
             raise OSError('lost index acknowledgement')
 
         with patch.object(RunDataset, 'publish_confirmed_index', lose_reply):
@@ -1803,6 +1887,54 @@ class AcquisitionTests(unittest.TestCase):
             self.assertEqual(orders, ['1', '2', '3', '4'])
             self.assertEqual(counts['saved'], len(orders))
 
+    def test_interrupted_tiff_encoder_reclaims_only_owned_staging(self):
+        self.controller.write_timeout = 1
+        entered = self.processes.Event()
+        release = self.processes.Semaphore(0)
+        with instrument_writer(StalledTiffDataset, entered=entered, release=release):
+            self.controller.start(self.run_id, self.plan())
+            try:
+                self.assertTrue(entered.wait(8))
+                folder = Path(self.controller.snapshot(self.run_id).output_directory)
+                (staged,) = folder.rglob('*.tmp')
+                with open_dataset_input(staged) as stream:
+                    self.assertEqual(stream.read(), b'partial TIFF')
+
+                unrelated = staged.with_name('operator.tmp')
+                unrelated.write_bytes(b'keep')
+                report, rows = self.results()
+            finally:
+                release.release()
+                self.controller.wait(self.run_id)
+
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertTrue(rows)
+        self.assertEqual(list(folder.rglob('*.tmp')), [unrelated])
+        self.assertEqual(unrelated.read_bytes(), b'keep')
+
+    def test_progressing_csv_scan_and_rewrite_can_exceed_five_seconds_each(self):
+        with instrument_writer(SlowIndexDataset, stall=False):
+            report, rows = self.capture()
+
+        self.assertEqual(report['outcome'], 'success', report['faults'])
+        self.assertEqual(len(rows), 8)
+        self.assertTrue(all(row['sample'] for row in rows))
+
+    def test_stalled_index_replacement_times_out_and_reclaims_staging(self):
+        self.controller.write_timeout = 1.5
+        release = self.processes.Semaphore(0)
+        try:
+            with instrument_writer(SlowIndexDataset, stall=True, release=release):
+                report, rows = self.capture()
+        finally:
+            release.release()
+
+        folder = Path(self.controller.snapshot(self.run_id).output_directory)
+        self.assertIn('Dataset I/O deadline expired', ' '.join(report['faults']))
+        self.assertEqual(list(folder.rglob('*.tmp')), [])
+        self.assertEqual(len(rows), 8)
+        self.assert_unpaired_originals(rows)
+
     def test_stalled_unpublished_frame_is_retried_from_retained_pixels(self):
         entered = self.processes.Event()
         release = self.processes.Semaphore(0)
@@ -2402,11 +2534,19 @@ class AcquisitionTests(unittest.TestCase):
         def buffered(camera, read):
             return read() if camera.finishing else None
 
+        def open_camera(assignment):
+            stream = self.open_camera(assignment)
+            stream.stop_accepting_triggers = Mock()
+            return stream
+
+        self.devices.open_camera.side_effect = open_camera
         self.reads = {'cam0': buffered, 'cam7': buffered}
         self.devices.status.side_effect = status
         report, rows = self.capture_streams()
 
         self.devices.stop.assert_called_once()
+        for stream in self.streams.values():
+            stream.stop_accepting_triggers.assert_called_once()
         self.assertEqual(report['outcome'], 'failure')
         self.assertFalse(report['terminal_confirmed'])
         self.assertEqual(report['completed_samples'], 0)
@@ -2708,6 +2848,42 @@ class AcquisitionTests(unittest.TestCase):
         with calibration.host:
             self.assertFalse(self.controller.host.is_locked)
 
+    def test_stalled_camera_close_finalizes_with_one_owned_cleanup(self):
+        entered = threading.Event()
+        release = threading.Event()
+
+        def open_camera(assignment):
+            stream = self.open_camera(assignment)
+            if stream.slot == 'cam7':
+                close = stream.close
+
+                def restore_settings():
+                    entered.set()
+                    release.wait(15)
+                    close()
+
+                stream.close = Mock(side_effect=restore_settings)
+            return stream
+
+        self.devices.open_camera.side_effect = open_camera
+        self.controller.start(self.run_id, self.plan())
+        try:
+            self.assertTrue(entered.wait(10))
+            final = self.controller.wait(self.run_id)
+            self.assertEqual(final.outcome, 'failure')
+            self.assertTrue(final.cleanup_required)
+            self.assertIn('cleanup still pending for cam7', ' '.join(final.faults))
+            with self.assertRaisesRegex(ProjectError, 'pending'):
+                self.controller.retry_cleanup(self.run_id)
+            with self.assertRaisesRegex(ProjectError, 'busy'):
+                self.controller.start('another', self.plan())
+        finally:
+            release.set()
+            self.controller.retry_cleanup(self.run_id)
+
+        self.streams['cam7'].close.assert_called_once()
+        self.assertFalse(self.controller.snapshot(self.run_id).cleanup_required)
+
     def test_failed_lock_release_publishes_failed_snapshot_and_report(self):
         plan = self.plan()
         with patch.object(self.controller.host, 'release', side_effect=OSError('unlock failed')):
@@ -2850,7 +3026,7 @@ class AcquisitionTests(unittest.TestCase):
                     self.assertEqual(len(rows), 4 if paired else 2)
                     self.assertTrue(all('unpaired_' in row['path'] for row in rows))
 
-    def check_cleanup_with_buffered_tail(self, samples, capacity):
+    def check_cleanup_with_buffered_tail(self, samples, capacity, *, offline_index=False):
         self.document['capture']['samples'] = samples
         entered = self.processes.Event()
         release = self.processes.Semaphore(0)
@@ -2875,16 +3051,21 @@ class AcquisitionTests(unittest.TestCase):
         self.reads = {'cam0': buffered_tail, 'cam7': buffered_tail}
         self.devices.stop.side_effect = stop_with_pair_buffered
 
-        with (
-            instrument_writer(after=stall),
-            patch.object(acquisition, 'MAX_PENDING_FRAMES_PER_CAMERA', capacity),
-        ):
+        available = self.processes.Event()
+        if offline_index:
+            writer = instrument_writer(UnavailableIndex, available=available, after=stall)
+            uncertain_exit = nullcontext()
+        else:
+            writer = instrument_writer(after=stall)
+            uncertain_exit = patch.object(
+                acquisition._DatasetWriter,
+                'close',
+                side_effect=OSError('writer exit unconfirmed'),
+            )
+
+        with writer, patch.object(acquisition, 'MAX_PENDING_FRAMES_PER_CAMERA', capacity):
             try:
-                with patch.object(
-                    acquisition._DatasetWriter,
-                    'close',
-                    side_effect=OSError('writer exit unconfirmed'),
-                ):
+                with uncertain_exit:
                     self.controller.start(self.run_id, plan)
                     final = self.controller.wait(self.run_id)
 
@@ -2897,6 +3078,7 @@ class AcquisitionTests(unittest.TestCase):
                 self.assertEqual([camera.received for camera in final.cameras], [retained] * 2)
                 self.assertTrue(all(camera.finishing for camera in self.streams.values()))
 
+                available.set()
                 self.controller.retry_cleanup(self.run_id)
             finally:
                 release.release()
@@ -2904,7 +3086,8 @@ class AcquisitionTests(unittest.TestCase):
         report, rows = self.results()
         snapshot = self.controller.snapshot(self.run_id)
         self.assertEqual(report['outcome'], 'failure')
-        self.assertIn('writer exit unconfirmed', ' '.join(snapshot.faults))
+        cause = 'index offline' if offline_index else 'writer exit unconfirmed'
+        self.assertIn(cause, ' '.join(snapshot.faults))
         self.assertEqual(report['completed_samples'], snapshot.completed_samples)
         self.assertEqual(snapshot.completed_samples, samples)
         self.assertEqual(len(rows), samples * 4)
@@ -2914,6 +3097,9 @@ class AcquisitionTests(unittest.TestCase):
             self.assertEqual(counts.saved, counts.received)
             self.assertEqual(report['cameras'][counts.slot]['saved'], counts.saved)
         self.assertFalse(self.processes.active_children())
+
+    def test_unavailable_index_retains_frames_released_only_during_drain(self):
+        self.check_cleanup_with_buffered_tail(3, 2, offline_index=True)
 
     def test_cleanup_reconciles_and_finishes_unacknowledged_frames(self):
         self.check_cleanup_with_buffered_tail(2, acquisition.MAX_PENDING_FRAMES_PER_CAMERA)

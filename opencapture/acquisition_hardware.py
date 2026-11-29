@@ -46,6 +46,7 @@ class BaslerStream:
         self.last_edge = 0
         self.finish_deadline = None
         self.finished = False
+        self.triggers_cut_off = False
 
     def _set_feature(self, name, value):
         try:
@@ -249,9 +250,9 @@ class BaslerStream:
             if self.finish_deadline is None:
                 return None
 
-            if self.frame_start_counter:
-                # Without a live line counter, allow the full exposure and
-                # transfer window after the synchronizer stops.
+            if self.frame_start_counter or self.triggers_cut_off:
+                # Line counters may still count external signals after a
+                # camera cutoff. Allow in-flight exposure and transfer.
                 if time.monotonic() < self.finish_deadline:
                     return None
             else:
@@ -308,6 +309,24 @@ class BaslerStream:
             sample, role = self._pair_identity(edge, timestamp)
             error = self.diagnostics.get('pairing_error')
             return Frame(sample, role, pixels, frame_id, timestamp, window, error)
+
+    def stop_accepting_triggers(self):
+        if self.camera is None or not self.camera.IsGrabbing():
+            return
+
+        try:
+            # Stop exposures on the device while leaving pylon's host
+            # grab queue available to RetrieveResult during the drain.
+            self.camera.AcquisitionStop.Execute()
+        except Exception as error:
+            self.camera.StopGrabbing()
+            message = (
+                f'{self.serial}: camera acquisition stop failed. '
+                f'Grab buffers may have been lost: {error}'
+            )
+            raise RuntimeError(message) from error
+
+        self.triggers_cut_off = True
 
     def finish(self):
         if self.camera is None or not self.camera.IsGrabbing():

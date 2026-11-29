@@ -7,8 +7,12 @@ export function capturePath(project) {
 }
 
 export function progressText(run) {
-    const count = run.completed_samples + '/' + run.samples + ' samples';
     const state = run.outcome ?? run.state;
+    if (run.samples === undefined) {
+        return [state, ...(run.faults ?? [])].join(' · ');
+    }
+
+    const count = run.completed_samples + '/' + run.samples + ' samples';
     const status = run.device_status ?? '';
     const saved = run.cameras.reduce(
         function countSaved(total, camera) {
@@ -44,11 +48,7 @@ export function bindCapture(element) {
             return;
         }
 
-        if (run.samples === undefined) {
-            state.textContent = [run.outcome ?? run.state, ...(run.faults ?? [])].join(' · ');
-        } else {
-            state.textContent = progressText(run);
-        }
+        state.textContent = progressText(run);
         folder.textContent = run.output_directory ?? '';
         stop.hidden = run.state === 'Finalized' && !needsCleanup;
         stop.textContent = needsCleanup ? 'Retry cleanup' : 'Stop Capture';
@@ -107,7 +107,15 @@ export function bindCapture(element) {
 
             if (token && run.state === 'Finalized') {
                 sessionStorage.removeItem(path);
-                if (latest.run && latest.run.state !== 'Finalized') {
+                if (latest.run?.run_id !== token && run.samples !== undefined) {
+                    const current = await request(path + '/current');
+                    if (version !== generation) {
+                        return;
+                    }
+
+                    drawRepairs(current.pending_reports ?? [], path);
+                    run = current.run ?? run;
+                } else if (latest.run && latest.run.state !== 'Finalized') {
                     run = latest.run;
                 }
             }

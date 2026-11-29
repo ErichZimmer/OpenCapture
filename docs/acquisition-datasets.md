@@ -128,6 +128,9 @@ interpolates exposure time between those latches and applies the camera
 profile's measured trigger delay and jitter. The resulting windows for
 each trigger must overlap across cameras and be distinct from those for
 the preceding trigger. Double Exposure checks A across all cameras, then B.
+A frame delivered during drain can be confirmed when its common trigger
+window ends by the observed terminal status. A later or ambiguous trigger
+keeps that sample unpaired.
 
 On each camera, A-to-B spacing must agree with the interframe time within
 twice the qualified trigger jitter plus one camera clock tick. The gap
@@ -189,8 +192,10 @@ reading recoverable frames as unpaired.
 If a camera read crosses the five-second drain deadline, its frames are
 saved as unpaired. The run fails and the controller allows another five
 seconds to recover buffered frames. If the device stop could not be
-confirmed, the controller disarms the cameras, reads their buffered frames
-as unpaired and keeps polling the synchronizer during recovery.
+confirmed, the Basler adapter issues AcquisitionStop on the camera.
+The host grab queue remains open for buffered results while the controller
+continues polling OpenSync. A rejected camera cutoff falls back to stopping
+the grab and records possible buffer loss.
 A late terminal status gives the cameras a fresh five seconds to release
 buffered frames. Those frames are saved as unpaired and the original
 stop deadline fault stays in the report.
@@ -216,9 +221,13 @@ only if both its row and its final TIFF are absent. It also saves frames
 released during drain. Writer shutdown allows five seconds each for
 graceful exit, termination and a hard kill, as needed.
 
-Index reconciliation and final report publication each have a five-second
-I/O deadline. If reconciliation fails, the saved
-counts reflect acknowledged writes and the report records the fault.
+Index reconciliation, sample confirmation and the atomic index rewrite
+allow five seconds without a completed row. Final report publication
+has a five-second I/O deadline. A replacement writer reclaims the
+previous writer's staging file in each dataset directory before retrying.
+
+If reconciliation fails, the saved counts reflect acknowledged writes and
+the report records the fault.
 If final report publication loses its acknowledgement, the controller
 reads back the intended report. A read error gets one more read on a
 fresh writer connection, with the same deadline per attempt. An exact
@@ -246,12 +255,18 @@ return the current snapshot.
 
 A device, dataset, writer or host cleanup error finalizes the run with
 a failure. The controller keeps the reservation while cleanup is
-uncertain. Call `retry_cleanup(run_id)` on that controller after resolving
-the error. If the previous writer's exit was uncertain, cleanup confirms
-its exit and reconciles outstanding writes against `frames.csv` and the
-published TIFFs. While awaiting confirmation, the controller reads up to
-32 pending frames per disarmed camera. If that buffer fills, it keeps
-the camera sessions open. Cleanup resumes their drain after the writer
+uncertain. A stalled device close returns a cleanup-pending failure
+after the drain timeout. Retry waits for the same close operation. The
+CLI retains the host and automatically retries while it is reserved.
+Reconnect the identified Pico or restore access to the device or storage.
+In the browser, choose **Retry cleanup**. An embedding application calls
+`retry_cleanup(run_id)` after resolving the error.
+
+If the previous writer's exit was uncertain, cleanup confirms its exit and
+reconciles outstanding writes against `frames.csv` and the published TIFFs.
+While awaiting writer exit or index reconciliation, the controller reads
+up to 32 pending frames per disarmed camera. If that buffer fills, it
+keeps the camera sessions open. Cleanup resumes their drain after the writer
 can accept frames again. It saves retained frames whose files and rows
 are both absent, updates the counts in `run.yaml` and the snapshot, then
 releases the host. The final report retains the original failure.

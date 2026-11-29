@@ -1,10 +1,13 @@
 import argparse
 import json
 import os
+import signal
 import sys
 from functools import partial
 from importlib import import_module
 from pathlib import Path
+from threading import current_thread, main_thread
+from time import sleep
 from uuid import uuid4
 
 from filelock import Timeout
@@ -119,11 +122,7 @@ def _run_capture(plan, roots, simulate):
             return 1
 
     if snapshot.cleanup_required or snapshot.report_pending:
-        try:
-            controller.retry_cleanup(run_id)
-        except ProjectError as error:
-            print(f'Cleanup remains pending for {run_id}: {error}', file=sys.stderr)
-        snapshot = controller.snapshot(run_id)
+        snapshot = _finish_cleanup(controller, snapshot)
 
     print(f'Finalized {snapshot.outcome} {snapshot.completed_samples}/{snapshot.samples}')
     if snapshot.output_directory:
@@ -134,6 +133,36 @@ def _run_capture(plan, roots, simulate):
         print(f'Last observed device status: {snapshot.device_status}', file=sys.stderr)
 
     return 0 if snapshot.outcome == 'success' and not snapshot.cleanup_required else 1
+
+
+def _finish_cleanup(controller, snapshot):
+    # The stop intent has already been handled. Keep the owning process
+    # alive through retries, including while a disconnected Pico returns.
+    interrupt = None
+    if current_thread() is main_thread():
+        interrupt = signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+    try:
+        while True:
+            try:
+                controller.retry_cleanup(snapshot.run_id)
+            except ProjectError as error:
+                print(f'Cleanup pending for {snapshot.run_id}: {error}', file=sys.stderr)
+
+            snapshot = controller.snapshot(snapshot.run_id)
+            if not snapshot.cleanup_required:
+                return snapshot
+
+            print(
+                'Host reserved. Restore the device or storage connection. '
+                'Cleanup will retry in two seconds.',
+                file=sys.stderr,
+                flush=True,
+            )
+            sleep(2)
+    finally:
+        if interrupt is not None:
+            signal.signal(signal.SIGINT, interrupt)
 
 
 def _adapter_registry():

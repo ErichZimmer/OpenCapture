@@ -1,5 +1,8 @@
 import io
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -296,12 +299,60 @@ class FiniteHardwareTests(unittest.TestCase):
         self.assertEqual(port.values[':PULS0:STAT'], '0')
         self.assertFalse(controller.host.is_locked)
 
+    def test_physical_cli_rejects_a_port_only_plan_before_discovery(self):
+        self.document['opensync']['device'] = 'COM17'
+        self.plan()
+        with redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit):
+            main(['run', str(self.root / 'plan.yaml'), '--projects', str(self.root)])
+
+        self.assertIn('opensync:<serial>', errors.getvalue())
+        self.scan.assert_not_called()
+        self.assertEqual(list(self.root.rglob('experiment.yaml')), [])
+
     def test_cli_recovers_owned_sync_on_replacement_port(self):
         first = FirmwarePort()
         moved = FirmwarePort()
         moved.values[':DEV:STAT'] = 'RUNNING'
         move = self.devices[0] | {'port': 'COM23'}
-        self.scan.side_effect = [(self.devices, []), ([move], [])]
+        foreign = {
+            'id': 'opensync:SECOND',
+            'serial': 'SECOND',
+            'identity': 'OpenPIV,OpenSync,SECOND,2',
+            'port': 'COM17',
+        }
+        scans = 0
+        competing = []
+
+        def swap_ports():
+            nonlocal scans
+            scans += 1
+            if scans == 1:
+                return self.devices, []
+            if scans == 2:
+                return [foreign], []
+
+            # Probe ownership from a separate CLI after the failed retry.
+            command = [
+                sys.executable,
+                '-B',
+                '-m',
+                'opencapture',
+                'run',
+                str(self.root / 'plan.yaml'),
+                '--simulate',
+                '--projects',
+                str(self.root),
+            ]
+            attempt = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            competing.append(attempt)
+            return [foreign, move], []
+
+        self.scan.side_effect = swap_ports
         write = first.write
 
         def disconnect(data):
@@ -312,8 +363,9 @@ class FiniteHardwareTests(unittest.TestCase):
 
         self.plan()
         with (
+            patch.dict(os.environ, OPENCAPTURE_HOST_LOCK=str(self.root / 'host.lock')),
             patch.object(first, 'write', disconnect),
-            patch('opencapture.acquisition_hardware.Serial', side_effect=[first, moved]),
+            patch('opencapture.acquisition_hardware.Serial', side_effect=[first, moved]) as connect,
             patch('opencapture.__main__._adapter_registry', return_value=None),
             redirect_stdout(io.StringIO()),
             redirect_stderr(io.StringIO()),
@@ -321,6 +373,10 @@ class FiniteHardwareTests(unittest.TestCase):
             result = main(['run', str(self.root / 'plan.yaml'), '--projects', str(self.root)])
 
         self.assertEqual(result, 1)
+        self.assertEqual(len(competing), 1)
+        self.assertNotEqual(competing[0].returncode, 0)
+        self.assertIn('capture host is busy', competing[0].stderr)
+        self.assertEqual([call.args[0] for call in connect.call_args_list], ['COM17', 'COM23'])
         self.assertEqual(moved.history.count(':DEV:STOP'), 1)
         self.assertEqual(moved.values[':PULS0:STAT'], '0')
         self.assertFalse(moved.is_open)
@@ -332,6 +388,27 @@ class FiniteHardwareTests(unittest.TestCase):
         self.assertEqual(report['last_device_status'], 'ABORTED')
         last = report['opensync_apply'][-1]
         self.assertEqual((last['command'], last['reply']), (':PULS0:STAT?', '0'))
+
+        frozen = report_path.with_name('experiment.yaml')
+        plan = yaml.safe_load(frozen.read_bytes())
+        self.assertEqual(plan['opensync']['device'], 'opensync:XYZ')
+
+        self.scan.side_effect = None
+        self.scan.return_value = [foreign, move], []
+        replay = FirmwarePort()
+        replay.values[':DEV:STAT'] = 'PROGRAM FAILURE'
+        with (
+            patch('opencapture.acquisition_hardware.Serial', return_value=replay) as reconnect,
+            patch('opencapture.__main__._adapter_registry', return_value=None),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
+        ):
+            result = main(['run', str(frozen), '--projects', str(self.root)])
+
+        self.assertEqual(result, 1)
+        self.assertEqual(reconnect.call_args.args[0], 'COM23')
+        self.assertEqual(replay.history[0], '*IDN?')
+        self.assertNotIn(':DEV:START', replay.history)
 
     def test_explicit_diode_energy_is_rejected_during_plan_validation(self):
         for energy in (0, 100):

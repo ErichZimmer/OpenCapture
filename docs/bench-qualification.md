@@ -6,7 +6,7 @@ Simulation covers the three image modes. Physical qualification requires the ope
 
 The Windows offline installation used Python 3.12.14 and
 `opencapture-0.3.0-py3-none-any.whl` with SHA-256
-`3b9c4573fa490d71d76d0cf160759d92ff99e574a33cf8fdc05e380c92941eaa`.
+`6d50038aa44bc7a09a28335de31820aadeec2bd963631f5eec882625632a53c3`.
 The offline verifier installed this wheel with the hardware extra and
 copied the same bytes to `.venv/verified-wheel/` in the implementation
 worktree.
@@ -17,7 +17,7 @@ Use a fresh PowerShell session to recreate the temporary environment.
 The simulation output under `.venv/verified-wheel/four-camera` is retained.
 
 ```powershell
-$check = Join-Path $PWD '.venv\v-g4oedyqn'
+$check = Join-Path $PWD '.venv\v-crulvegf'
 New-Item -ItemType Directory -Force $check | Out-Null
 $env:USERPROFILE = $check
 $envDir = Join-Path $check 'e'
@@ -31,20 +31,22 @@ $env:OPENCAPTURE_HOST_LOCK = Join-Path $check 'host.lock'
 & $py -I -B -m pip --isolated --disable-pip-version-check install --no-index --find-links $wheelhouse "${wheel}[hardware]"
 & $py -I -B -m opencapture.assets
 $outputDir = Join-Path $PWD '.venv\verified-wheel\four-camera'
-$plan = Join-Path $outputDir 'run_babadb933d2945189e60f43f87ccd387\experiment.yaml'
+$plan = Join-Path $outputDir 'run_f3a9ee1082de485580fdc0fc8961adbd\experiment.yaml'
 & $cli validate $plan --projects $outputDir
 & $cli run $plan --simulate --projects $outputDir
 & $py -I -B -m opencapture serve --demo --projects (Join-Path $check 'demo') --port 5107
 ```
 
 The installed CLI produced 2 single-exposure, 16 A/B and 2
-autocorrelation TIFFs in the three mode checks. A separate four-camera
-run confirmed every TIFF's pixels, bit depth and ImageDescription
-against its CSV row. Run `c7ca513d-0a19-4199-ab7a-a1a8b21fe188`
-saved two pairs per camera using Mono8, Mono10, Mono12 and Mono16.
-The original `images/cam3/pair_000002_b.tif` contained the 16-bit
-pixels `[[3, 2], [4, 65535]]`. The retained dataset is
-`.venv/verified-wheel/four-camera/run_f3a9ee1082de485580fdc0fc8961adbd`.
+autocorrelation TIFFs in the three mode checks. The supplied replay
+dataset is `.venv/verified-wheel/four-camera/run_f3a9ee1082de485580fdc0fc8961adbd`.
+The commands above used its effective YAML to produce run
+`a7f5c20a-240e-427c-840a-2360a16df9a0` in
+`.venv/verified-wheel/four-camera/run_89741cb9f3054145b45f76e4b36b5400`.
+All four cameras saved two complete pairs. Each TIFF matched the source
+TIFF byte for byte. Pixel and index checks covered Mono8, Mono10, Mono12
+and Mono16. The cam3 B frame for sample 2 contained the 16-bit pixels
+`[[3, 2], [4, 65535]]`.
 
 All 94 packaged application files matched the worktree byte for byte.
 The installed asset verifier checked 21 vendor files and nine starter
@@ -55,9 +57,9 @@ failure. Stop sent one STOP command. Continue sent zero. A separate
 fixture supplied the invalid exposure role `single`, and the controller
 preserved those images as unpaired.
 
-The source fixture suite ran 320 tests in 402.032 seconds with 10 skips.
-The clean installation ran 54 project, capture and calibration tests in
-60.946 seconds with one skip. Flask's test client opened an indexed TIFF
+The source fixture suite ran 330 tests in 431.361 seconds with 10 skips.
+The clean installation ran 57 project, capture, calibration and physical-CLI
+fixture tests in 77.334 seconds with one skip. Flask's test client opened an indexed TIFF
 through the project viewer and replayed the browser's effective YAML
 through the installed CLI. The saved plan included the project's
 `on_overtrigger: continue` preference. The two captures produced the
@@ -66,7 +68,9 @@ same frame index and TIFF bytes.
 The installed Flask server reported listening at `http://127.0.0.1:5107`.
 Windows denied the loopback HTTP client connection with error 10013.
 The five Playwright regression files could not load the Playwright
-dependency in this worktree. An earlier wheel, built from
+dependency in this worktree. A Node component fixture verified the
+Sharpness fault text and the current run's folder and TIFF link after
+reconnect. The full browser scenarios still need Playwright. An earlier wheel, built from
 commit `85733ce9473bddcd80217baea2282eb9a1fe787b`, has independent
 operator evidence for the installed capture and Sharpness scenario and
 all five browser regressions. Ruff was unavailable for the configured
@@ -108,6 +112,7 @@ for this wheel.
 | Browser stop and image | Select **Single exposure**, **Save TIFFs** and 100 samples. Click **Start Capture**, wait for the first indexed frame, and choose **Stop Capture**. Record the terminal device status, abort source, counts and run folder. Open **Open saved TIFF**, download the original, and compare its pixels and ImageDescription to its CSV row. | Awaiting bench |
 | Software completion | Select two samples. Verify success, final IDLE and exact counts on each camera. Reopen the project and locate the run under **images**. | Awaiting bench |
 | Physical Run/Stop | Select **Physical button**. Click **Start Capture**, wait for **Armed**, then press the device Run button within the start deadline. Press its Stop button during a longer run. Inspect the reported transition and saved partial images. | Awaiting bench |
+| Stop with lost status | During a controlled short run, interrupt the Pico connection. Verify that the Basler stops accepting exposures and that previously accepted TIFFs drain. Reconnect the same Pico, confirm stop and camera settings restoration, then verify that a second capture can acquire the host. | Awaiting bench |
 | Frame count fault | On a finite run with a reproducible extra camera edge, record the STOP command and terminal status under the default policy. Repeat with **Continue after frame count faults** selected. Inspect both run reports and open the unpaired TIFFs. | Awaiting bench |
 | Single exposure timing | Measure one camera edge and one illumination pulse per sample, with illumination inside the open shutter. Record the traces and TIFF count. | Awaiting bench |
 | Double Exposure timing | Set an interframe time that allows camera recovery. Measure distinct A and B triggers and lighting pulses. Check two indexed, correctly ordered TIFFs per camera per pair. | Awaiting bench |

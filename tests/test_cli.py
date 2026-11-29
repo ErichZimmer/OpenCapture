@@ -250,9 +250,14 @@ class CommandTests(unittest.TestCase):
         )
         close = RunDataset.close
 
+        attempts = 0
+
         def lost_close_acknowledgement(dataset):
+            nonlocal attempts
             close(dataset)
-            raise OSError('dataset close acknowledgement lost')
+            attempts += 1
+            if attempts <= 2:
+                raise OSError('dataset close acknowledgement lost')
 
         with (
             patch('opencapture.__main__.AcquisitionController', return_value=controller),

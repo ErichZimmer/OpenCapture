@@ -285,7 +285,8 @@ web calibration utility and discovery share `OPENCAPTURE_HOST_LOCK`.
 ## Capturing on the bench
 
 Run `opencapture run experiment.yaml --projects DIRECTORY` for a physical
-capture. Use the `opensync:<serial>` ID from `opencapture devices`.
+capture. Physical capture requires the `opensync:<serial>` ID from
+`opencapture devices` so a replay selects the same Pico after a port change.
 A native assignment is resolved on the current port and checked against
 the complete identification reply when the serial connection is opened.
 For a legacy assignment with only a port, reconnect the original Pico at

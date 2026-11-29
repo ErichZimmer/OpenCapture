@@ -126,6 +126,44 @@ class BaslerStreamTests(unittest.TestCase):
         stream.finish_deadline = 0
         self.assertIs(stream.read(), StreamEvent.DRAINED)
 
+    def test_device_cutoff_preserves_buffered_results_despite_continuing_edges(self):
+        stream = self.open()
+        stream.arm()
+        accepting = True
+        buffered = [21, 22]
+        result = Mock()
+        result.GetNumberOfSkippedImages.return_value = 0
+        result.Array = np.array([[1]], dtype=np.uint16)
+
+        def stop_exposures():
+            nonlocal accepting
+            accepting = False
+
+        def input_edge(_):
+            if accepting:
+                buffered.append(self.camera.CounterValue.Value + 1)
+            self.camera.CounterValue.Value += 1
+            return bool(buffered)
+
+        def retrieve(*args):
+            result.ChunkCounterValue.Value = buffered.pop(0)
+            return nullcontext(result)
+
+        self.camera.AcquisitionStop.Execute.side_effect = stop_exposures
+        self.camera.GetGrabResultWaitObject.return_value.Wait.side_effect = input_edge
+        self.camera.RetrieveResult.side_effect = retrieve
+
+        stream.stop_accepting_triggers()
+        stream.finish()
+        self.assertIsNotNone(stream.read().pixels)
+        self.assertIsNotNone(stream.read().pixels)
+        self.camera.StopGrabbing.assert_not_called()
+
+        stream.finish_deadline = 0
+        self.assertIs(stream.read(), StreamEvent.DRAINED)
+        self.camera.AcquisitionStop.Execute.assert_called_once()
+        self.camera.StopGrabbing.assert_called_once()
+
     def test_frame_start_counter_cannot_identify_ab_roles(self):
         self.camera.CounterEventSource = Feature('FrameStart', ['FrameStart'])
         with self.assertRaisesRegex(RuntimeError, 'Double Exposure.*Line2'):

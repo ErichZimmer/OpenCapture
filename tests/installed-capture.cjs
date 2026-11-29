@@ -16,6 +16,67 @@ async function startWithPhysicalButton(page, start, projectUrl) {
     assert.equal(await selector.inputValue(), 'physical');
 }
 
+async function verifyReconnectAfterAnotherRun(page, projectUrl, start) {
+    const location = page.url();
+    const second = await page.context().newPage();
+
+    async function disconnectStatus(route) {
+        await route.abort('failed');
+    }
+
+    await page.route('**/capture/current', disconnectStatus);
+    try {
+        const admission = page.waitForResponse(
+            function acceptedSubmission(response) {
+                return response.request().method() === 'POST'
+                    && response.url().startsWith(projectUrl + '/capture/');
+            }
+        );
+        await startWithPhysicalButton(page, start, projectUrl);
+        const response = await admission;
+        assert.equal(response.status(), 201);
+        const run = await response.json();
+        const remembered = await page.evaluate(
+            function rememberedSubmission(key) {
+                return sessionStorage.getItem(key);
+            },
+            new URL(projectUrl).pathname + '/capture'
+        );
+        assert.equal(remembered, run.run_id);
+        await page.goto('about:blank');
+        await second.goto(location);
+        await second.waitForFunction(function firstRunFinalized() {
+            return document.querySelector('#capture-state')?.textContent.startsWith('success · 2/2');
+        });
+
+        const firstFolder = await second.locator('#capture-folder').innerText();
+        await second.getByRole('button', {name: 'Start Capture', exact: true}).click();
+        await second.waitForFunction(
+            function secondRunFinalized(previousFolder) {
+                const folder = document.querySelector('#capture-folder').textContent;
+                const state = document.querySelector('#capture-state').textContent;
+                return folder !== previousFolder && state.startsWith('success · 2/2');
+            },
+            firstFolder
+        );
+
+        const latestFolder = await second.locator('#capture-folder').innerText();
+        const latestImage = await second.locator('#capture-image').getAttribute('href');
+        await page.unroute('**/capture/current', disconnectStatus);
+        await page.goto(location);
+        await page.waitForFunction(
+            function restoredCurrentFolder(expected) {
+                return document.querySelector('#capture-folder')?.textContent === expected;
+            },
+            latestFolder
+        );
+        assert.equal(await page.locator('#capture-image').getAttribute('href'), latestImage);
+    } finally {
+        await page.unroute('**/capture/current', disconnectStatus);
+        await second.close();
+    }
+}
+
 async function recoverFocusStart(page, focus) {
     let tokenUrl;
     let retried = false;
@@ -93,22 +154,22 @@ async function verifyFreshFocusPreview(page, focus) {
         await stop.click();
     }
 
-    async function rejectArm(route) {
-        if (route.request().method() === 'POST') {
-            await route.fulfill({
-                status: 422,
-                contentType: 'application/json',
-                body: JSON.stringify({error: 'Camera could not arm'})
-            });
-        } else {
+    async function submitStaleRevision(route) {
+        const request = route.request();
+        if (request.method() !== 'POST') {
             await route.continue();
+            return;
         }
+
+        const body = request.postDataJSON();
+        body.revision -= 1;
+        await route.continue({postData: JSON.stringify(body)});
     }
 
-    await page.route('**/capture/*', rejectArm);
+    await page.route('**/capture/*', submitStaleRevision);
     try {
         await start.click();
-        await page.locator('html-import.oc-error').getByRole('button', {name: 'OK'}).click();
+        await focus.getByText('failure · Project changed. Reload before starting capture.').waitFor();
         assert.ok(await focus.locator('.oc-focus-preview').isHidden());
         assert.equal(await focus.getByText('Mean squared image gradient', {exact: false}).count(), 0);
     } finally {
@@ -218,12 +279,7 @@ async function verifyInstalledWorkspace(url) {
 
         const start = page.getByRole('button', {name: 'Start Capture', exact: true});
         await verifyLostCaptureStart(page, start);
-        await startWithPhysicalButton(page, start, projectUrl);
-        await page.locator('#capture-progress').waitFor();
-        await page.reload();
-        await page.waitForFunction(function finalized() {
-            return document.querySelector('#capture-state').textContent.startsWith('success · 2/2');
-        });
+        await verifyReconnectAfterAnotherRun(page, projectUrl, start);
 
         const dataset = await page.locator('#capture-folder').innerText();
         const opened = page.waitForEvent('popup');

@@ -43,7 +43,8 @@ export async function showSharpness(workspace, trigger) {
             camera.value = run.cameras[0].slot;
         }
 
-        state.textContent = run?.cameras?.length ? progressText(run) : (run?.state ?? 'Idle');
+        state.textContent = run ? progressText(run) : 'Idle';
+
         if (run?.focus) {
             preview.src = 'data:image/png;base64,' + run.focus.png;
             preview.hidden = false;

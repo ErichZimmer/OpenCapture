@@ -425,8 +425,8 @@ def _rename_frame(parent, stream, staged, target):
 
 
 @contextmanager
-def _staged_output(directory, relative, replace=False):
-    staged = relative.with_name(f'{uuid4().hex}.tmp')
+def _staged_output(directory, relative, stage_name, replace=False):
+    staged = relative.with_name(stage_name)
     parent = directory.fileno()
     with directory.open_output(staged, 'xb') as stream:
         try:
@@ -452,8 +452,8 @@ def _yaml_bytes(document):
     return text.encode('utf-8')
 
 
-def _publish_tiff(directory, relative, pixels, metadata):
-    with _staged_output(directory, relative) as stream:
+def _publish_tiff(directory, relative, pixels, metadata, stage_name):
+    with _staged_output(directory, relative, stage_name) as stream:
         iio.imwrite(
             stream,
             pixels,
@@ -544,6 +544,7 @@ class RunDataset:
             self._formats[camera['alias']] = camera['pixel_format']
 
         selection = snapshot['destination']
+        self._stage_name = f'{uuid4().hex}.tmp'
         self.folder, self._run = _allocate_run(roots, selection)
         try:
             with closing(self._run.create_directory('images')) as images:
@@ -592,6 +593,22 @@ class RunDataset:
                 raise ProjectError('The capture directory changed after validation.')
             yield directory
 
+    def reclaim_staging(self):
+        # The replacement writer has exclusive ownership of these names
+        # after the previous process exits. Never enumerate user files.
+        parents = [Path('.')]
+        if self._per_camera:
+            parents.extend(Path('images', slot) for slot in self._formats)
+        else:
+            parents.append(Path('images'))
+
+        with self._metadata_directory('run.yaml') as directory:
+            for parent in parents:
+                try:
+                    directory.remove_output(parent / self._stage_name)
+                except FileNotFoundError:
+                    continue
+
     def write_yaml(self, name, document):
         """
         Publish experiment.yaml once or atomically update run.yaml.
@@ -604,7 +621,12 @@ class RunDataset:
 
         contents = _yaml_bytes(document)
         with self._metadata_directory(name) as directory:
-            with _staged_output(directory, Path(name), replace=name == 'run.yaml') as stream:
+            with _staged_output(
+                directory,
+                Path(name),
+                self._stage_name,
+                replace=name == 'run.yaml',
+            ) as stream:
                 stream.write(contents)
 
     def report_matches(self, report):
@@ -633,7 +655,7 @@ class RunDataset:
         saved, completed, _ = self.reconcile_writes(())
         return saved, completed
 
-    def reconcile_writes(self, outstanding):
+    def reconcile_writes(self, outstanding, progress=None):
         """
         Recount the index and identify safe retries after writer exit.
 
@@ -654,6 +676,8 @@ class RunDataset:
             if self.first_image is None:
                 self.first_image = self.folder / path
             saved[slot] += 1
+            if progress is not None:
+                progress()
             if not sample:
                 return
 
@@ -742,9 +766,9 @@ class RunDataset:
                 pixels = np.array(image)
 
         metadata.update(identity)
-        _publish_tiff(self._run, Path(identity['path']), pixels, metadata)
+        _publish_tiff(self._run, Path(identity['path']), pixels, metadata, self._stage_name)
 
-    def complete_samples(self, through):
+    def complete_samples(self, through, progress=None):
         expected = {
             (slot, role) for slot in self._formats for role in self._roles
         }
@@ -759,14 +783,17 @@ class RunDataset:
                         identity = row['camera_slot'], self._roles[phase]
                         identities.setdefault(sample, set()).add(identity)
 
+                    if progress is not None:
+                        progress()
+
         return {
             sample for sample, members in identities.items() if members == expected
         }
 
-    def publish_confirmed_index(self, samples=None):
+    def publish_confirmed_index(self, samples=None, progress=None):
         relative = Path('frames.csv')
         first_image = None
-        with _staged_output(self._run, relative, replace=True) as staged:
+        with _staged_output(self._run, relative, self._stage_name, replace=True) as staged:
             with self._run.open_output(relative, 'rb') as original:
                 reader = csv.DictReader(TextIOWrapper(original, encoding='utf-8', newline=''))
                 output = TextIOWrapper(staged, encoding='utf-8', newline='', write_through=True)
@@ -781,6 +808,8 @@ class RunDataset:
                         if first_image is None:
                             first_image = self.folder / row['path']
                         writer.writerow(row)
+                        if progress is not None:
+                            progress()
                 finally:
                     output.detach()
 
@@ -848,7 +877,7 @@ class RunDataset:
             'device_frame_id': device_frame_id,
             'device_timestamp_ticks': device_timestamp_ticks,
         }
-        _publish_tiff(self._run, relative, pixels, metadata)
+        _publish_tiff(self._run, relative, pixels, metadata, self._stage_name)
 
         _write_index_row(self._run, [metadata[key] for key in _INDEX_FIELDS])
 

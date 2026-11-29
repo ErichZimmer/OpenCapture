@@ -23,6 +23,7 @@ import numpy as np
 from filelock import Timeout
 
 from .dataset import RunDataset
+from .experiment import require_saved_synchronizer
 from .host import capture_host_lock
 from .opensync_adapter import finite_waveform
 from .validation import ProjectError, settings_changes
@@ -187,6 +188,15 @@ class _FrameWrite:
         }
 
 
+def _close_device(device, future):
+    try:
+        status = device.close()
+    except Exception as error:
+        future.set_exception(error)
+    else:
+        future.set_result(status)
+
+
 def _timestamp():
     return datetime.now(timezone.utc).isoformat()
 
@@ -198,6 +208,15 @@ def _serve_writer(connection, dataset):
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     _writer_dataset = dataset
 
+    last_progress = perf_counter()
+
+    def row_completed():
+        nonlocal last_progress
+        now = perf_counter()
+        if now - last_progress >= 0.05:
+            connection.send(None)
+            last_progress = now
+
     with connection:
         connection.send(None)
         while True:
@@ -205,6 +224,9 @@ def _serve_writer(connection, dataset):
                 operation, args, kwargs = connection.recv()
             except EOFError:
                 return
+
+            if operation in (_indexed_samples, _publish_confirmed_index, _recover_index):
+                kwargs['progress'] = row_completed
 
             try:
                 value = operation(*args, **kwargs)
@@ -231,6 +253,7 @@ class _DatasetWriter:
         self.connection, child = context.Pipe()
         self.process = context.Process(target=_serve_writer, args=(child, dataset))
         self.transport = ThreadPoolExecutor(max_workers=1)
+        self.last_index_progress = 0.0
 
         try:
             self.process.start()
@@ -253,7 +276,12 @@ class _DatasetWriter:
     def exchange(self, operation, args, kwargs):
         try:
             self.connection.send((operation, args, kwargs))
-            ok, value = self.connection.recv()
+            reply = self.connection.recv()
+            while reply is None:
+                self.last_index_progress = perf_counter()
+                reply = self.connection.recv()
+
+            ok, value = reply
         except (EOFError, OSError) as error:
             raise _WriterDisconnected('Lost the dataset writer connection.') from error
 
@@ -296,6 +324,10 @@ def _allocate_dataset(plan, roots, image_layout):
     return _writer_dataset
 
 
+def _reclaim_staging():
+    _writer_dataset.reclaim_staging()
+
+
 def _write_frame(pixels, identity):
     return _writer_dataset.save_frame(pixels, **identity)
 
@@ -304,20 +336,20 @@ def _prepare_confirmed_frame(slot, order):
     _writer_dataset.prepare_confirmed_frame(slot, order)
 
 
-def _indexed_samples(through):
-    return _writer_dataset.complete_samples(through)
+def _indexed_samples(through, progress=None):
+    return _writer_dataset.complete_samples(through, progress)
 
 
-def _publish_confirmed_index(samples):
-    return _writer_dataset.publish_confirmed_index(samples)
+def _publish_confirmed_index(samples, progress=None):
+    return _writer_dataset.publish_confirmed_index(samples, progress)
 
 
 def _discard_frame_copy(slot, order, confirmed):
     _writer_dataset.discard_frame_copy(slot, order, confirmed=confirmed)
 
 
-def _recover_index(outstanding):
-    counts = _writer_dataset.reconcile_writes(outstanding)
+def _recover_index(outstanding, progress=None):
+    counts = _writer_dataset.reconcile_writes(outstanding, progress)
     return *counts, _writer_dataset.first_image
 
 
@@ -355,6 +387,7 @@ class _Run:
         self.stop_requested = threading.Event()
         self.devices: CaptureDevices | None = None
         self.unclosed_devices = []
+        self.close_futures = {}
         self.drain_deferred = False
         self.dataset = None
         self.dataset_closed = False
@@ -380,6 +413,7 @@ class _Run:
         self.unverified_slots = set()
         self.timed_samples = 0
         self.last_quiet_ns = None
+        self.terminal_observed_ns = None
         self.previous_trigger_end_ns = None
         self.previous_sample_window = None
         sync_profile = self.document['opensync']['profile']
@@ -538,6 +572,9 @@ class _Run:
             message = 'Camera timestamps do not identify a common, distinct sample trigger.'
             raise ValueError(message)
 
+        if self.terminal_observed_ns is not None and latest > self.terminal_observed_ns:
+            raise ValueError('Camera trigger was not confirmed before OpenSync stopped.')
+
         self.previous_trigger_end_ns = last_possible
         if phase:
             return True
@@ -695,18 +732,20 @@ class _Run:
                     camera.drained = True
                     continue
 
-            if self.writer_closing:
-                can_read = not camera.retention_full
-            else:
-                can_read = not (self.writer_expired or self.writer_full)
+            reads = batch if observe_device else 1
+            if self.writer_closing or self.writer_expired:
+                available = MAX_PENDING_FRAMES_PER_CAMERA - len(camera.pending)
+                reads = min(reads, max(0, available))
+            elif self.writer_full:
+                reads = 0
 
             # Amortize serial status latency across ready grab results. During
             # drain, charge each read against the individual stream deadline.
             deadline = perf_counter() + 0.01 / len(self.cameras)
-            for _ in range(batch if observe_device else 1):
+            for _ in range(max(1, reads)):
                 packet = None
                 try:
-                    if can_read and not camera.frames_ended:
+                    if reads and not camera.frames_ended:
                         packet = camera.stream.read()
                     event = camera.stream.read_event()
                 except Exception as error:
@@ -760,11 +799,13 @@ class _Run:
         return 0.0
 
     def finish_streams(self):
+        source_quiet = self.terminal
         disarm = getattr(self.devices, 'disarm_sequence', None)
-        if self.terminal and disarm is not None:
+        if source_quiet and disarm is not None:
             try:
                 disarm()
             except Exception as error:
+                source_quiet = False
                 self.fault(f'Synchronizer disarm failed: {error}')
                 self.match_through = self.matched
 
@@ -773,6 +814,11 @@ class _Run:
                 continue
 
             try:
+                if not source_quiet:
+                    cutoff = getattr(camera.stream, 'stop_accepting_triggers', None)
+                    if cutoff is not None:
+                        cutoff()
+
                 camera.stream.finish()
             except Exception as error:
                 self.fault(f'{camera.slot} drain failed: {error}')
@@ -782,6 +828,7 @@ class _Run:
         previous = self.status
         try:
             status = self.observe()
+            observed_ns = perf_counter_ns()
         except Exception as error:
             self.fault(f'Cannot confirm synchronizer status: {error}')
             status = None
@@ -803,6 +850,8 @@ class _Run:
 
         execution_ended = self.started or self.stop_sent or self.abort_source == 'synchronizer'
         if status == 'ABORTED' or (status == 'IDLE' and execution_ended):
+            if not self.terminal:
+                self.terminal_observed_ns = observed_ns
             self.terminal = True
         elif status not in (None, 'IDLE') and not (active or aborting):
             self.fault(f'Unexpected synchronizer status: {status}')
@@ -852,8 +901,10 @@ class _Run:
                 deadline += now - paused_at
 
             unread = [camera for camera in self.cameras if not camera.drained]
-            if self.writer_closing:
+            if self.writer_closing or self.writer_expired:
                 deferred = sum(camera.retention_full for camera in unread)
+            else:
+                deferred = 0
 
             if now > deadline:
                 self.fault('Drain deadline expired before all cameras confirmed completion.')
@@ -1022,6 +1073,9 @@ class _Run:
         self.writer = _DatasetWriter(self.dataset)
         try:
             self.writer.wait_ready()
+            if self.dataset is not None:
+                cleanup = self.writer.submit(_reclaim_staging)
+                cleanup.result(timeout=self.controller.write_timeout)
         except Exception:
             self.close_writer(terminate=True)
             raise
@@ -1039,12 +1093,19 @@ class _Run:
         if self.writer is None:
             self.open_writer()
 
+        timeout = self.controller.write_timeout
+        started = perf_counter()
         result = self.writer.submit(operation, *args)
         try:
-            return result.result(timeout=self.controller.write_timeout)
-        except TimeoutError as error:
-            self.close_writer(terminate=True)
-            raise RuntimeError('Dataset I/O deadline expired.') from error
+            remaining = timeout
+            while not result.done():
+                wait([result], timeout=remaining)
+                progress = self.writer.last_index_progress
+                remaining = max(started, progress) + timeout - perf_counter()
+                if remaining <= 0 and not result.done():
+                    raise RuntimeError('Dataset I/O deadline expired.')
+
+            return result.result()
         except Exception:
             self.close_writer(terminate=True)
             raise
@@ -1099,14 +1160,42 @@ class _Run:
                 self.request_stop()
 
     def close_devices(self, devices):
-        errors = []
+        owned = [device for device in devices if device is not None]
         self.unclosed_devices = []
-        for device in devices:
-            if device is None:
+        if not owned:
+            return []
+
+        # Keep each in-flight close across retries. A stalled settings
+        # restore must not prevent the synchronizer or other cameras closing.
+        for device in owned:
+            if id(device) in self.close_futures:
                 continue
 
+            future = Future()
+            self.close_futures[id(device)] = future
+            worker = threading.Thread(
+                target=_close_device,
+                args=(device, future),
+                name='capture-device-cleanup',
+            )
             try:
-                status = device.close()
+                worker.start()
+            except RuntimeError as error:
+                future.set_exception(error)
+
+        wait(self.close_futures.values(), timeout=self.controller.drain_timeout)
+        errors = []
+        for device in owned:
+            future = self.close_futures[id(device)]
+            if not future.done():
+                self.unclosed_devices.append(device)
+                name = getattr(device, 'slot', 'OpenSync')
+                errors.append(f'Device cleanup still pending for {name}.')
+                continue
+
+            del self.close_futures[id(device)]
+            try:
+                status = future.result()
                 if device is self.devices and status in QUIESCENT:
                     self.status = status
                     self.terminal = True
@@ -1430,6 +1519,9 @@ class AcquisitionController:
                 raise ProjectError('The capture host is busy.', 409)
 
             run = _Run(run_id, plan, self)
+            if self.capture_source == 'hardware':
+                require_saved_synchronizer(run.document)
+
             if not run.capture['save_tiffs']:
                 raise ProjectError('Enable Save TIFFs to run a recorded capture.')
 
@@ -1488,7 +1580,7 @@ class AcquisitionController:
             except Exception as error:
                 run.fault(f'Could not drain writer: {error}')
 
-            if not (run.writer_closing or run.index_pending):
+            if not (run.writer_closing or run.index_pending or run.drain_deferred):
                 try:
                     run.close_dataset()
                 except Exception as error:
@@ -1587,6 +1679,8 @@ class AcquisitionController:
                     if run.drain_deferred:
                         run.queue_pending()
                         run.drain_streams()
+                        if run.drain_deferred:
+                            raise RuntimeError('Camera buffers still await the dataset writer.')
                         errors = run.close_capture_devices()
 
                     run.report_pending = True

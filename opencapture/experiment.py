@@ -343,6 +343,15 @@ def _channels(value, count, choices):
     return value
 
 
+def require_saved_synchronizer(plan):
+    if not plan['opensync']['device'].startswith('opensync:'):
+        message = (
+            'Use the opensync:<serial> selector from opencapture devices or '
+            'refresh Assign Synchronizers and save the identified OpenSync.'
+        )
+        raise ProjectError(message)
+
+
 def _opensync(value, capture, files):
     fields = ('device', 'profile', 'laser_profile', 'outputs', 'trigger', 'gate')
     object_fields(value, (*fields, 'sequence_profile'), fields)
