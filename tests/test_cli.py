@@ -25,7 +25,12 @@ from opencapture.adapter_registry import AdapterRegistry
 from opencapture.dataset import RunDataset, read_frame
 from opencapture.simulated_acquisition import SimulatedDevices
 from opencapture.user_state import UserState
-from tests.test_acquisition import LostReportAcknowledgement, instrument_writer
+from tests.test_acquisition import (
+    LostReportAcknowledgement,
+    UnavailableIndex,
+    exit_after_committed_frame,
+    instrument_writer,
+)
 from tests.test_experiment import experiment_document, redirected_app_data
 
 
@@ -130,6 +135,83 @@ class CommandTests(unittest.TestCase):
         self.destination.mkdir()
         self.path = self.root / 'experiment.yaml'
         self.argv = ['validate', str(self.path), '--projects', str(self.root)]
+
+    def test_cli_preserves_eight_frames_through_two_failed_storage_retries(self):
+        document = experiment_document()
+        document['capture']['samples'] = 2
+        camera = copy.deepcopy(document['cameras'][0])
+        document['cameras'].append({**camera, 'alias': 'cam0', 'serial': '42'})
+        document['opensync']['outputs'][2] = 'camera-0'
+        self.path.write_text(yaml.safe_dump(document), encoding='utf-8')
+        available = multiprocessing.get_context('spawn').Event()
+        retries = []
+
+        class ShortBurst(SimulatedDevices):
+            def start(self):
+                self.edges = self.illuminated = self.total
+                self.state = 'IDLE'
+
+        def restore_storage(interval):
+            retries.append(interval)
+            self.assertLessEqual(len(retries), 2)
+            if len(retries) == 2:
+                available.set()
+
+        with (
+            instrument_writer(
+                UnavailableIndex,
+                available=available,
+                after=exit_after_committed_frame,
+            ),
+            patch('opencapture.__main__.SimulatedDevices', ShortBurst),
+            patch('opencapture.__main__.sleep', restore_storage),
+            patch.dict(os.environ, OPENCAPTURE_HOST_LOCK=str(self.root / 'host.lock')),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()) as errors,
+        ):
+            code = main(['run', str(self.path), '--simulate', '--projects', str(self.root)])
+
+        self.assertEqual(code, 1)
+        self.assertEqual(len(retries), 2)
+        self.assertIn('Dataset recovery pending', errors.getvalue())
+        (folder,) = self.destination.iterdir()
+        report = yaml.safe_load((folder / 'run.yaml').read_bytes())
+        with (folder / 'frames.csv').open(newline='') as index:
+            rows = list(csv.DictReader(index))
+
+        self.assertEqual(len(rows), 8)
+        for row in rows:
+            pixels = read_frame(folder / row['path'])
+            self.assertEqual(pixels[1, 0], int(row['acquisition_order']))
+        self.assertEqual([item['saved'] for item in report['cameras'].values()], [4, 4])
+
+    def test_cli_reports_provisional_hardware_frames_before_confirmation(self):
+        class ProvisionalCameraRig(SimulatedDevices):
+            def __init__(self, selector, *, registry):
+                super().__init__(selector)
+                self.transcript = []
+                self.diagnostics = {}
+
+            def open_camera(self, assignment):
+                stream = super().open_camera(assignment)
+                stream.requires_complete_sequence = True
+                return stream
+
+        document = experiment_document()
+        document['opensync']['device'] = 'opensync:fixture'
+        document['capture'].update(mode='single_exposure', repetition_frequency_hz=2)
+        self.path.write_text(yaml.safe_dump(document), encoding='utf-8')
+
+        with (
+            patch('opencapture.__main__._adapter_registry', return_value=None),
+            patch('opencapture.__main__.HardwareDevices', ProvisionalCameraRig),
+            patch.dict(os.environ, OPENCAPTURE_HOST_LOCK=str(self.root / 'host.lock')),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            code = main(['run', str(self.path), '--projects', str(self.root)])
+
+        self.assertEqual(code, 0)
+        self.assertRegex(output.getvalue(), r'Acquiring 0/3 samples, \d+ received, [1-9]\d* saved')
 
     def test_run_all_modes_with_four_camera_streams(self):
         document = experiment_document()

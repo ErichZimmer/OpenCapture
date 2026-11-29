@@ -6,7 +6,7 @@ Simulation covers the three image modes. Physical qualification requires the ope
 
 The Windows offline installation used Python 3.12.14 and
 `opencapture-0.3.0-py3-none-any.whl` with SHA-256
-`6d50038aa44bc7a09a28335de31820aadeec2bd963631f5eec882625632a53c3`.
+`cbd13a0613ab390b2f065dd8ca31856eed5201775dbde9f3d40a573dafa79bb3`.
 The offline verifier installed this wheel with the hardware extra and
 copied the same bytes to `.venv/verified-wheel/` in the implementation
 worktree.
@@ -17,7 +17,7 @@ Use a fresh PowerShell session to recreate the temporary environment.
 The simulation output under `.venv/verified-wheel/four-camera` is retained.
 
 ```powershell
-$check = Join-Path $PWD '.venv\v-crulvegf'
+$check = Join-Path $PWD '.venv\v-ibs6pvx_'
 New-Item -ItemType Directory -Force $check | Out-Null
 $env:USERPROFILE = $check
 $envDir = Join-Path $check 'e'
@@ -41,8 +41,8 @@ The installed CLI produced 2 single-exposure, 16 A/B and 2
 autocorrelation TIFFs in the three mode checks. The supplied replay
 dataset is `.venv/verified-wheel/four-camera/run_f3a9ee1082de485580fdc0fc8961adbd`.
 The commands above used its effective YAML to produce run
-`a7f5c20a-240e-427c-840a-2360a16df9a0` in
-`.venv/verified-wheel/four-camera/run_89741cb9f3054145b45f76e4b36b5400`.
+`93294e59-0bca-4573-9f54-27eee123df72` in
+`.venv/verified-wheel/four-camera/run_5c70dffaa3c94b22b22c2770ed29abd3`.
 All four cameras saved two complete pairs. Each TIFF matched the source
 TIFF byte for byte. Pixel and index checks covered Mono8, Mono10, Mono12
 and Mono16. The cam3 B frame for sample 2 contained the 16-bit pixels
@@ -57,23 +57,31 @@ failure. Stop sent one STOP command. Continue sent zero. A separate
 fixture supplied the invalid exposure role `single`, and the controller
 preserved those images as unpaired.
 
-The source fixture suite ran 330 tests in 431.361 seconds with 10 skips.
-The clean installation ran 57 project, capture, calibration and physical-CLI
-fixture tests in 77.334 seconds with one skip. Flask's test client opened an indexed TIFF
-through the project viewer and replayed the browser's effective YAML
-through the installed CLI. The saved plan included the project's
-`on_overtrigger: continue` preference. The two captures produced the
+The source fixture suite ran 341 tests in 453.979 seconds with 10 skips
+for POSIX behavior and directory links unavailable on this Windows host.
+An earlier suite run overlapped source edits and reached the ten-minute
+limit.
+The clean installation ran 55 project, capture and calibration fixture
+tests in 58.971 seconds with one skip. Six additional installed-wheel
+tests passed for CLI progress, storage retries, Pico reconnection and
+stalled Basler save, restore and stop operations. Flask's test client
+opened an indexed TIFF through the project viewer and replayed the
+browser's effective YAML through the installed CLI. The saved plan
+included the project's `on_overtrigger: continue` preference. The two captures produced the
 same frame index and TIFF bytes.
 
 The installed Flask server reported listening at `http://127.0.0.1:5107`.
 Windows denied the loopback HTTP client connection with error 10013.
 The five Playwright regression files could not load the Playwright
-dependency in this worktree. A Node component fixture verified the
-Sharpness fault text and the current run's folder and TIFF link after
-reconnect. The full browser scenarios still need Playwright. An earlier wheel, built from
-commit `85733ce9473bddcd80217baea2282eb9a1fe787b`, has independent
-operator evidence for the installed capture and Sharpness scenario and
-all five browser regressions. Ruff was unavailable for the configured
+dependency in this worktree. Two Flask clients verified Sharpness
+admission, monitor, stop and close after a competing start. A Node
+component fixture exercised the dialog after a rejected start whose ID
+returned HTTP 404 and after a lost start acknowledgement. The final
+wheel still needs a browser run on a host with loopback access and
+Playwright. The operator's Edge
+record for commit `eb3029a2a45ae63b594adf28189fb426dc242f93` covers
+the previous wheel. The final browser test uses an explicit context so
+both project tabs can share it. Ruff was unavailable for the configured
 format and lint checks.
 
 ## Physical qualification

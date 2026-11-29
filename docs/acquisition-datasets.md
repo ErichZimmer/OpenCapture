@@ -129,8 +129,11 @@ profile's measured trigger delay and jitter. The resulting windows for
 each trigger must overlap across cameras and be distinct from those for
 the preceding trigger. Double Exposure checks A across all cameras, then B.
 A frame delivered during drain can be confirmed when its common trigger
-window ends by the observed terminal status. A later or ambiguous trigger
-keeps that sample unpaired.
+window ends before the host sends the query that returns terminal status.
+This excludes the time spent waiting for the firmware's reply and error
+acknowledgement. If a software-started burst finishes between polls, the
+first post-start IDLE bounds its trigger window. A later active status
+establishes execution. A later IDLE alone cannot extend the window.
 
 On each camera, A-to-B spacing must agree with the interframe time within
 twice the qualified trigger jitter plus one camera clock tick. The gap
@@ -147,7 +150,10 @@ After a verified completion the writer prepares the numbered TIFFs,
 atomically replaces the index, then removes the unpaired copies. The
 project tree and viewer resolve images using the run folder, camera and
 acquisition order. An open download finishes from its original file handle.
-Allow disk space for both copies during confirmation. The index retains
+Allow disk space for both copies during confirmation. If the index
+acknowledgement is lost, cleanup reads the published index before
+removing either copy. A locked TIFF can be retried after other unused
+copies have been removed. The index retains
 unresolved exposures under their original unpaired names. Double
 Exposure requires an input-edge counter on every camera.
 
@@ -187,8 +193,9 @@ the controller issues the command and includes acknowledgement time.
 
 After a terminal observation, each stream can deliver in-flight frames
 until it confirms the frame stream has ended and its diagnostic queue is
-empty. A failed finish signal is recorded and the controller continues
-reading recoverable frames as unpaired.
+empty. A failed frame read, diagnostic read or finish signal is recorded.
+The controller continues draining the camera and retains recoverable
+frames with uncertain roles as unpaired.
 If a camera read crosses the five-second drain deadline, its frames are
 saved as unpaired. The run fails and the controller allows another five
 seconds to recover buffered frames. If the device stop could not be
@@ -257,8 +264,12 @@ A device, dataset, writer or host cleanup error finalizes the run with
 a failure. The controller keeps the reservation while cleanup is
 uncertain. A stalled device close returns a cleanup-pending failure
 after the drain timeout. Retry waits for the same close operation. The
-CLI retains the host and automatically retries while it is reserved.
-Reconnect the identified Pico or restore access to the device or storage.
+CLI automatically retries while hardware cleanup or dataset recovery is
+pending. It keeps the retained frames in memory during a storage outage
+even after the host is free. Reconnect the identified Pico or restore
+access to the device or storage. A camera that exceeds its setup deadline
+also keeps the host reserved until the same setup operation settles and
+its buffers and settings have been recovered.
 In the browser, choose **Retry cleanup**. An embedding application calls
 `retry_cleanup(run_id)` after resolving the error.
 

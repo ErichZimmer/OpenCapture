@@ -1,11 +1,20 @@
+import copy
+import tempfile
+import threading
 import unittest
 from contextlib import nullcontext
+from pathlib import Path
 from unittest.mock import Mock
 
 import numpy as np
+import yaml
 
-from opencapture.acquisition import StreamEvent
+from opencapture.acquisition import AcquisitionController, StreamEvent
 from opencapture.acquisition_hardware import BaslerStream
+from opencapture.experiment import load_experiment
+from opencapture.simulated_acquisition import SimulatedDevices
+from opencapture.validation import ProjectError
+from tests.test_experiment import experiment_document
 
 
 class Feature:
@@ -162,7 +171,113 @@ class BaslerStreamTests(unittest.TestCase):
         stream.finish_deadline = 0
         self.assertIs(stream.read(), StreamEvent.DRAINED)
         self.camera.AcquisitionStop.Execute.assert_called_once()
+        self.camera.StopGrabbing.assert_not_called()
+        stream.close()
         self.camera.StopGrabbing.assert_called_once()
+
+    def check_stalled_camera_operation(self, operation):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        document = experiment_document()
+        document['destination']['folder'] = ''
+        document['capture'].update(mode='single_exposure', samples=1)
+        peer = copy.deepcopy(document['cameras'][0])
+        document['cameras'][0]['alias'] = 'cam0'
+        document['cameras'].append({**peer, 'serial': '123'})
+        document['opensync']['outputs'][2] = 'camera-0'
+        experiment = root / 'plan.yaml'
+        experiment.write_text(yaml.safe_dump(document), encoding='utf-8')
+        plan = load_experiment(experiment, {'projects': root})
+
+        entered = threading.Event()
+        release = threading.Event()
+
+        def stall(*args):
+            entered.set()
+            if not release.wait(15):
+                raise RuntimeError('The fixture did not release the camera.')
+
+        sdk = self.sdk
+        calls = {
+            'save': sdk.FeaturePersistence.Save,
+            'restore': sdk.FeaturePersistence.Load,
+            'stop': self.camera.StopGrabbing,
+        }
+        calls[operation].side_effect = stall
+        if operation == 'restore':
+            self.camera.ExposureMode.SetValue = Mock(side_effect=OSError('feature failed'))
+        self.camera.IsGrabbing.side_effect = lambda: self.camera.StartGrabbing.called
+        self.camera.GetGrabResultWaitObject.return_value.Wait.return_value = False
+
+        class PartialRig(SimulatedDevices):
+            def program_until_stopped(self, resolved, cancelled):
+                self.cancelled = cancelled
+                self.program(resolved)
+
+            def open_camera(self, assignment):
+                if assignment['serial'] == '123':
+                    return BaslerStream(
+                        assignment,
+                        self.roles,
+                        sdk,
+                        cancel_preparation=self.cancelled,
+                    )
+                return super().open_camera(assignment)
+
+            def stop(self):
+                super().stop()
+                # The healthy peer has one exposure waiting for transfer.
+                self.edges = self.illuminated = 1
+
+        controller = AcquisitionController(
+            {'projects': root},
+            PartialRig,
+            root / 'host.lock',
+            start_timeout=0.5,
+            drain_timeout=0.2,
+        )
+        controller.start('blocked-sdk', plan)
+        try:
+            self.assertTrue(entered.wait(8))
+            if operation == 'save':
+                controller.stop('blocked-sdk')
+            with controller.condition:
+                finalized = controller.condition.wait_for(
+                    lambda: controller.snapshot('blocked-sdk').state == 'Finalized',
+                    timeout=5,
+                )
+            self.assertTrue(finalized)
+
+            final = controller.snapshot('blocked-sdk')
+            self.assertEqual(final.outcome, 'failure')
+            self.assertTrue(final.cleanup_required)
+            healthy = next(camera for camera in final.cameras if camera.slot == 'cam0')
+            self.assertEqual(healthy.saved, 1, final)
+            if operation == 'restore':
+                self.assertIn('feature failed', ' '.join(final.faults))
+            with self.assertRaisesRegex(ProjectError, 'busy'):
+                controller.start('other', plan)
+            with self.assertRaisesRegex(ProjectError, 'pending'):
+                controller.retry_cleanup('blocked-sdk')
+        finally:
+            release.set()
+            controller.retry_cleanup('blocked-sdk')
+
+        self.assertFalse(controller.host.is_locked)
+        calls[operation].assert_called_once()
+        self.camera.Close.assert_called_once()
+        if operation == 'save':
+            self.camera.StartGrabbing.assert_not_called()
+
+    def test_second_camera_snapshot_can_stall_during_stop(self):
+        self.check_stalled_camera_operation('save')
+
+    def test_partial_setup_failure_restores_camera_under_bounded_cleanup(self):
+        self.check_stalled_camera_operation('restore')
+
+    def test_stalled_stop_grabbing_allows_peer_drain_and_cleanup_retry(self):
+        self.check_stalled_camera_operation('stop')
 
     def test_frame_start_counter_cannot_identify_ab_roles(self):
         self.camera.CounterEventSource = Feature('FrameStart', ['FrameStart'])

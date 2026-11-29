@@ -112,6 +112,27 @@ async function recoverFocusStart(page, focus) {
     }
 }
 
+async function verifyCompetingSharpnessStart(page, focus) {
+    const second = await page.context().newPage();
+    try {
+        await second.goto(page.url());
+        await second.getByRole('button', {name: 'Utilities', exact: true}).click();
+        await second.getByRole('menuitem', {name: 'Sharpness', exact: true}).click();
+        const other = second.locator('html-import.oc-sharpness');
+        const secondStart = other.getByRole('button', {name: 'Start', exact: true});
+        await secondStart.waitFor();
+
+        await recoverFocusStart(page, focus);
+        await secondStart.click();
+        await second.locator('html-import.oc-error').getByRole('button', {name: 'OK'}).click();
+        await other.getByText('Mean squared image gradient', {exact: false}).waitFor();
+        assert.ok(await secondStart.isDisabled());
+        assert.ok(await other.getByRole('button', {name: 'Stop', exact: true}).isEnabled());
+    } finally {
+        await second.close();
+    }
+}
+
 async function verifyLostCaptureStart(page, start) {
     let submission;
 
@@ -240,7 +261,8 @@ async function verifyInstalledWorkspace(url) {
     });
 
     try {
-        const page = await browser.newPage();
+        const context = await browser.newContext();
+        const page = await context.newPage();
         await page.goto(target.href);
         await page.waitForFunction(function loadedDemo() {
             return document.title === 'Jet experiment · OpenCapture';
@@ -309,7 +331,7 @@ async function verifyInstalledWorkspace(url) {
         await page.getByRole('button', {name: 'Utilities', exact: true}).click();
         await page.getByRole('menuitem', {name: 'Sharpness', exact: true}).click();
         const focus = page.locator('html-import.oc-sharpness');
-        await recoverFocusStart(page, focus);
+        await verifyCompetingSharpnessStart(page, focus);
         await verifyFreshFocusPreview(page, focus);
         await focus.getByRole('button', {name: 'Close', exact: true}).last().click();
         await focus.waitFor({state: 'detached'});

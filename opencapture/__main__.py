@@ -105,10 +105,15 @@ def _run_capture(plan, roots, simulate):
             if snapshot.state == 'Finalized':
                 break
 
-            progress = (snapshot.state, snapshot.completed_samples)
+            received = sum(camera.received for camera in snapshot.cameras)
+            saved = sum(camera.saved for camera in snapshot.cameras)
+            progress = (snapshot.state, snapshot.completed_samples, received, saved)
             if progress != previous:
                 count = f'{snapshot.completed_samples}/{snapshot.samples}'
-                print(f'{snapshot.state} {count}', flush=True)
+                print(
+                    f'{snapshot.state} {count} samples, {received} received, {saved} saved',
+                    flush=True,
+                )
                 previous = progress
 
             # Periodically return to Python to dispatch console interrupts.
@@ -150,12 +155,15 @@ def _finish_cleanup(controller, snapshot):
                 print(f'Cleanup pending for {snapshot.run_id}: {error}', file=sys.stderr)
 
             snapshot = controller.snapshot(snapshot.run_id)
-            if not snapshot.cleanup_required:
+            if not (snapshot.cleanup_required or snapshot.report_pending):
                 return snapshot
 
+            if snapshot.cleanup_required:
+                reason = 'Host reserved. Restore the device or storage connection.'
+            else:
+                reason = 'Dataset recovery pending. Restore the storage connection.'
             print(
-                'Host reserved. Restore the device or storage connection. '
-                'Cleanup will retry in two seconds.',
+                f'{reason} Cleanup will retry in two seconds.',
                 file=sys.stderr,
                 flush=True,
             )

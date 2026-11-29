@@ -1,5 +1,6 @@
 import copy
 import csv
+import io
 import json
 import multiprocessing
 import os
@@ -27,6 +28,7 @@ from opencapture.acquisition_hardware import BaslerStream
 from opencapture.calibration import CalibrationService
 from opencapture.dataset import RunDataset, open_dataset_input, read_frame
 from opencapture.experiment import load_experiment
+from opencapture.opensync_adapter import exchange_scpi
 from opencapture.simulated_acquisition import SimulatedDevices
 from opencapture.store import SAMPLES, read_record
 from opencapture.validation import ProjectError
@@ -396,6 +398,8 @@ class AcquisitionTests(unittest.TestCase):
         drift_ppm=0,
         slow_idle=False,
         missed_button_run=False,
+        missed_software_run=False,
+        delayed_ack=False,
         offset_sample=0,
         deliver_on_drain=False,
     ):
@@ -419,9 +423,18 @@ class AcquisitionTests(unittest.TestCase):
         roles = ('A', 'B') if paired else (mode,)
         period_us = round(1_000_000 / (frequency or 10) * (1 + drift_ppm / 1_000_000))
 
+        def start():
+            nonlocal host_now, start_observation
+            start_observation = host_now
+            self.sync.start()
+            host_now += 2_000_000
+
+        if missed_software_run:
+            self.devices.start.side_effect = start
+
         def status():
             nonlocal host_now, start_observation
-            if missed_button_run:
+            if missed_button_run or (missed_software_run and self.devices.start.called):
                 if self.streams:
                     host_now += 20_000_000
                     if host_now - clock_start >= 80_000_000:
@@ -433,9 +446,22 @@ class AcquisitionTests(unittest.TestCase):
                 host_now += 30_000_000
             if value == 'ARMING':
                 start_observation = host_now
-            if value == 'IDLE' and self.sync.edges:
+            if value == 'DISARMING':
                 end_us = (samples - 1) * period_us + 2_000
                 host_now = start_observation + end_us * 1000
+
+            if delayed_ack and value == 'IDLE' and self.sync.edges:
+                response = io.BytesIO(b'IDLE\r\n0,"OK"\r\n')
+                port = Mock()
+
+                def read_byte(size):
+                    nonlocal host_now
+                    if response.tell() == len(b'IDLE\r\n'):
+                        host_now += 20_000_000
+                    return response.read(size)
+
+                port.read.side_effect = read_byte
+                return exchange_scpi(port, ':DEV:STAT?')
             return value
 
         self.devices.status.side_effect = status
@@ -568,6 +594,46 @@ class AcquisitionTests(unittest.TestCase):
         self.assertIn('before OpenSync stopped', ' '.join(report['faults']))
         self.assertEqual(len(rows), 1)
         self.assert_unpaired_originals(rows)
+
+    def test_edge_during_split_idle_acknowledgement_stays_unpaired(self):
+        self.document['cameras'].pop()
+        self.document['opensync']['outputs'][2] = 'unassigned'
+
+        report, rows = self.timestamped_run(
+            'single_exposure',
+            10_000,
+            samples=1,
+            deliver_on_drain=True,
+            delayed_ack=True,
+        )
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertEqual(len(rows), 1)
+        self.assert_unpaired_originals(rows)
+
+    def test_repeated_idle_does_not_extend_software_trigger_window(self):
+        self.document['cameras'].pop()
+        self.document['opensync']['outputs'][2] = 'unassigned'
+
+        report, rows = self.timestamped_run(
+            'single_exposure',
+            50_000,
+            samples=1,
+            missed_software_run=True,
+        )
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertFalse(report['started'])
+        self.assertEqual(len(rows), 1)
+        self.assert_unpaired_originals(rows)
+
+    def test_short_software_run_accepts_timestamp_before_first_idle(self):
+        report, rows = self.timestamped_run(
+            'single_exposure',
+            0,
+            samples=1,
+            missed_software_run=True,
+        )
+        self.assertEqual(report['outcome'], 'success', report['faults'])
+        self.assertEqual([row['sample'] for row in rows], ['1', '1'])
 
     def test_pre_idle_exposure_remains_valid_when_delivered_during_drain(self):
         report, rows = self.timestamped_run(
@@ -788,6 +854,56 @@ class AcquisitionTests(unittest.TestCase):
         names = {file.relative_to(folder).as_posix() for file in folder.rglob('*.tif')}
         self.assertEqual(names, {row['path'] for row in rows})
         self.assertTrue(all(row['sample'] for row in rows))
+
+    def test_uncertain_index_and_failed_reread_retains_copy_cleanup(self):
+        self.use_frame_start_camera()
+        publish = RunDataset.publish_confirmed_index
+
+        def lose_reply(dataset, samples, progress=None):
+            publish(dataset, samples, progress)
+            raise OSError('lost index acknowledgement')
+
+        with (
+            patch.object(RunDataset, 'publish_confirmed_index', lose_reply),
+            patch.object(RunDataset, 'reconcile_writes', side_effect=OSError('index offline')),
+        ):
+            report, rows = self.capture_streams()
+
+        final = self.controller.snapshot(self.run_id)
+        folder = Path(final.output_directory)
+        self.assertTrue(final.report_pending)
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertEqual(len(list(folder.rglob('*.tif'))), 2 * len(rows))
+
+        self.controller.retry_cleanup(self.run_id)
+        final = self.controller.snapshot(self.run_id)
+        self.assertFalse(final.report_pending)
+        self.assertEqual(final.completed_samples, 2)
+        names = {file.relative_to(folder).as_posix() for file in folder.rglob('*.tif')}
+        self.assertEqual(names, {row['path'] for row in rows})
+
+    def test_locked_provisional_tiff_does_not_block_other_removals(self):
+        self.use_frame_start_camera()
+        discard = RunDataset.discard_frame_copy
+
+        def sharing_violation(dataset, slot, order, *, confirmed):
+            if (slot, order) == ('cam7', 1):
+                raise PermissionError('TIFF is open')
+            discard(dataset, slot, order, confirmed=confirmed)
+
+        with patch.object(RunDataset, 'discard_frame_copy', sharing_violation):
+            report, rows = self.capture_streams()
+
+        final = self.controller.snapshot(self.run_id)
+        folder = Path(final.output_directory)
+        self.assertTrue(final.report_pending)
+        self.assertIn('TIFF is open', ' '.join(report['faults']))
+        self.assertEqual(len(list(folder.rglob('*.tif'))), len(rows) + 1)
+
+        self.controller.retry_cleanup(self.run_id)
+        self.assertFalse(self.controller.snapshot(self.run_id).report_pending)
+        names = {file.relative_to(folder).as_posix() for file in folder.rglob('*.tif')}
+        self.assertEqual(names, {row['path'] for row in rows})
 
     def test_alignment_write_failure_preserves_index_and_originals(self):
         self.use_frame_start_camera()
@@ -1666,6 +1782,41 @@ class AcquisitionTests(unittest.TestCase):
                     roles = [row['exposure_role'] for row in stream[:2]]
                     self.assertEqual(roles, ['single_exposure'] * 2)
                     self.assertEqual(report['completed_samples'], 2)
+
+    def test_transient_camera_errors_preserve_remaining_buffered_frames(self):
+        for method in ('read', 'read_event'):
+            with self.subTest(method=method):
+                self.run_id = str(uuid4())
+                self.devices.reset_mock()
+                self.sync.state = 'IDLE'
+
+                def open_camera(assignment):
+                    camera = self.open_camera(assignment)
+                    if camera.slot != 'cam7':
+                        return camera
+
+                    poll = getattr(camera, method)
+                    failed = False
+
+                    def lose_first_poll():
+                        nonlocal failed
+                        if self.sync.edges and not failed:
+                            failed = True
+                            raise OSError('transient grab error')
+                        return poll()
+
+                    setattr(camera, method, lose_first_poll)
+                    return camera
+
+                self.devices.open_camera.side_effect = open_camera
+                report, rows = self.capture_streams()
+                self.assertEqual(report['outcome'], 'failure')
+                self.assertIn('transient grab error', ' '.join(report['faults']))
+                self.devices.stop.assert_called_once()
+                retained = [row for row in rows if row['camera_slot'] == 'cam7']
+                self.assertEqual(len(retained), self.sync.edges)
+                self.assertGreater(len(retained), 0)
+                self.assert_unpaired_originals(retained)
 
     def test_camera_disconnect_preserves_other_stream(self):
         def disconnect(camera, read):

@@ -23,12 +23,13 @@ from .opensync_adapter import CommandRejected, apply_finite_sequence, exchange_s
 class BaslerStream:
     requires_complete_sequence = True
 
-    def __init__(self, assignment, roles, pylon, capture=None):
+    def __init__(self, assignment, roles, pylon, capture=None, cancel_preparation=None):
         self.slot = assignment['alias']
         self.serial = assignment['serial']
         self.assignment = assignment
         self.roles = roles
         self.capture = capture
+        self.cancel_preparation = cancel_preparation
         self.clock_anchor = None
         self.timestamp_hz = None
         self.previous_ticks = None
@@ -125,8 +126,10 @@ class BaslerStream:
     @contextmanager
     def camera_session(self):
         assigned = [{'deviceId': self.slot, 'serial': self.serial}]
+        # The run owns this stream before opening. Its bounded close also
+        # restores a partial configuration if open_devices raises.
+        self.adapter.open_devices(assigned, camera_events=True)
         try:
-            self.adapter.open_devices(assigned, camera_events=True)
             yield self.adapter.devices[self.slot]
         finally:
             self.adapter.close()
@@ -135,6 +138,9 @@ class BaslerStream:
         session = ExitStack()
         self.camera = session.enter_context(self.camera_session())
         self.session = session
+        if self.cancel_preparation is not None and self.cancel_preparation.is_set():
+            return
+
         self._configure()
 
         camera = self.camera
@@ -180,6 +186,9 @@ class BaslerStream:
             except Exception as error:
                 message = f'{self.serial}: cannot latch the camera timestamp: {error}'
                 raise RuntimeError(message) from error
+
+        if self.cancel_preparation is not None and self.cancel_preparation.is_set():
+            return
 
         camera.StartGrabbing(self.pylon.GrabStrategy_OneByOne)
         if not self.frame_start_counter:
@@ -264,7 +273,8 @@ class BaslerStream:
                 elif observed < self.last_edge:
                     self.events.append(StreamEvent.OVERFLOW)
 
-            self.camera.StopGrabbing()
+            # StopGrabbing flushes the host queue and can block in the SDK.
+            # The controller's close worker owns it after the final result.
             self.finished = True
             return StreamEvent.DRAINED
 
@@ -319,11 +329,7 @@ class BaslerStream:
             # grab queue available to RetrieveResult during the drain.
             self.camera.AcquisitionStop.Execute()
         except Exception as error:
-            self.camera.StopGrabbing()
-            message = (
-                f'{self.serial}: camera acquisition stop failed. '
-                f'Grab buffers may have been lost: {error}'
-            )
+            message = f'{self.serial}: cannot confirm the camera trigger cutoff: {error}'
             raise RuntimeError(message) from error
 
         self.triggers_cut_off = True
@@ -403,6 +409,7 @@ class HardwareDevices:
         self.program_until_stopped(plan, None)
 
     def program_until_stopped(self, plan, stop_requested):
+        self.cancel_preparation = stop_requested
         self.roles = plan['sequence']['frame_roles']
         self.capture = plan['capture']
 
@@ -448,7 +455,13 @@ class HardwareDevices:
         except ImportError as error:
             raise RuntimeError('Install the OpenCapture hardware extra and Basler pylon.') from error
 
-        stream = BaslerStream(assignment, self.roles, pylon, self.capture)
+        stream = BaslerStream(
+            assignment,
+            self.roles,
+            pylon,
+            self.capture,
+            self.cancel_preparation,
+        )
         self.diagnostics[stream.slot] = stream.diagnostics
         return stream
 

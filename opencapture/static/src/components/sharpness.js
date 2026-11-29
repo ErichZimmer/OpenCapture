@@ -26,6 +26,7 @@ export async function showSharpness(workspace, trigger) {
 
     let run = current.sharpness;
     let timer;
+    let rejectedToken;
     let closing = false;
     let stopping = false;
     const start = button('Start', startSequence);
@@ -69,6 +70,7 @@ export async function showSharpness(workspace, trigger) {
             }
 
             run = snapshot;
+            rejectedToken = undefined;
             draw();
             if (run.cameras.length) {
                 const latest = await request(path + '/' + token + '/focus');
@@ -78,7 +80,28 @@ export async function showSharpness(workspace, trigger) {
                 }
             }
         } catch (error) {
-            if (!closing && !stopping && run?.run_id === token) {
+            if (closing || stopping || run?.run_id !== token) {
+                return;
+            }
+
+            if (error.status === 404 && rejectedToken === token) {
+                try {
+                    const current = await request(path + '/current');
+                    if (closing || stopping || run?.run_id !== token) {
+                        return;
+                    }
+
+                    run = current.sharpness;
+                    rejectedToken = undefined;
+                    draw();
+                    if (run) {
+                        timer = setTimeout(poll, 0);
+                    }
+                    return;
+                } catch (refreshError) {
+                    state.textContent = refreshError.message;
+                }
+            } else {
                 state.textContent = error.status === 404 ? 'Awaiting capture host' : error.message;
             }
         }
@@ -120,9 +143,13 @@ export async function showSharpness(workspace, trigger) {
                 await poll();
             }
         } catch (error) {
+            if (error.status === 409 && run?.run_id === token) {
+                rejectedToken = token;
+            }
+
             await poll();
-            if (!closing && !stopping && run?.run_id === token && run.state !== 'Finalized') {
-                await showError('Sharpness could not start', error, stop);
+            if (!closing && !stopping && (run?.run_id !== token || run.state !== 'Finalized')) {
+                await showError('Sharpness could not start', error, start.disabled ? stop : start);
             }
         }
     }
