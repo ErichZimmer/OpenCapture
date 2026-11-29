@@ -162,7 +162,7 @@ class FiniteHardwareTests(unittest.TestCase):
 
         ports = [stale, foreign, replacement]
         with patch('opencapture.acquisition_hardware.Serial', side_effect=ports) as connect:
-            devices = HardwareDevices('opensync:XYZ', registry=registry)
+            devices = HardwareDevices('COM17', registry=registry)
             devices.program(self.plan())
             devices.arm_sequence()
             stale.overrides[':DEV:STAT?'] = b''
@@ -293,6 +293,37 @@ class FiniteHardwareTests(unittest.TestCase):
         self.assertEqual(moved.values[':PULS0:STAT'], '0')
         self.assertFalse(moved.is_open)
 
+        (report_path,) = self.root.rglob('run.yaml')
+        report = yaml.safe_load(report_path.read_bytes())
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertTrue(report['terminal_confirmed'])
+        self.assertEqual(report['last_device_status'], 'ABORTED')
+        last = report['opensync_apply'][-1]
+        self.assertEqual((last['command'], last['reply']), (':PULS0:STAT?', '0'))
+
+    def test_explicit_diode_energy_is_rejected_during_plan_validation(self):
+        for energy in (0, 100):
+            with self.subTest(energy=energy):
+                self.document['capture']['pulse_energy_percent'] = energy
+                with self.assertRaisesRegex(ProjectError, 'fixed pulse width'):
+                    self.plan()
+
+        self.scan.assert_not_called()
+
+    def test_legacy_diode_snapshot_replays_the_frozen_waveform(self):
+        plan = self.plan()
+        plan['capture']['pulse_energy_percent'] = 25
+        path = self.root / 'experiment.yaml'
+        path.write_text(yaml.safe_dump(plan), encoding='utf-8')
+        loaded = load_experiment(path, {'projects': self.root}).as_dict()
+        self.assertEqual(loaded['sequence'], plan['sequence'])
+        self.assertNotIn('pulse_energy_percent', loaded['capture'])
+
+        plan['sequence']['events_per_sample'][0]['illumination_duration_us'] = 5
+        path.write_text(yaml.safe_dump(plan), encoding='utf-8')
+        with self.assertRaisesRegex(ProjectError, 'recorded diode waveform'):
+            load_experiment(path, {'projects': self.root})
+
     def test_period_mismatch_unsupported_and_timeout_gate_start(self):
         for reply, comparison in (
             (b'200000;0,"No error"\r\n', 'mismatch'),
@@ -353,6 +384,10 @@ class FiniteHardwareTests(unittest.TestCase):
 
     def test_browser_apply_and_run_report_period_fault_without_start(self):
         client, url, body, catalog, definitions, registry = self.hardware_project()
+        # Older saved projects have only an opaque registration and a port.
+        del definitions['devices'][0]['serial']
+        definitions['devices'][0]['port'] = self.devices[0]['port']
+        catalog.write_text(json.dumps(definitions), encoding='utf-8')
         override = {':PULS0:PER?': b'0.02;0,"No error"\r\n'}
         ports = [FirmwarePort(override), FirmwarePort(override)]
 
@@ -390,6 +425,37 @@ class FiniteHardwareTests(unittest.TestCase):
 
         report = yaml.safe_load((Path(status['output_directory']) / 'run.yaml').read_bytes())
         self.assertIn(actual, report['opensync_apply'])
+
+    def test_saving_an_identified_legacy_port_pins_the_project_serial(self):
+        client, url, body, catalog, definitions, registry = self.hardware_project()
+        saved = definitions['devices'][0]
+        del saved['serial']
+        saved['port'] = 'COM17'
+        catalog.write_text(json.dumps(definitions), encoding='utf-8')
+        record = self.devices[0] | {'serial': 'XYZ', 'name': 'OpenSync', 'connected': True}
+
+        # Only the OpenSync scanner supplies a serial device.
+        def load_scanner(adapter):
+            scanner = Mock()
+            scanner.scan.return_value = ([record], []) if adapter == 'opensync' else ([], [])
+            return scanner
+
+        registry.load.side_effect = load_scanner
+        result = client.get(url + '/devices').get_json()
+        assignment = result['project']['synchronizer']
+        payload = {**body, 'synchronizer': assignment}
+        response = client.put(url + '/synchronizer', json=payload)
+        self.assertEqual(response.status_code, 200, response.data)
+        persisted = response.get_json()['project']['setupRecords']['devices']
+        selected = next(row for row in persisted if row['id'] == assignment['deviceId'])
+        self.assertEqual(selected['serial'], 'XYZ')
+
+        record['port'] = 'COM24'
+        refreshed = client.get(url + '/devices').get_json()
+        devices = refreshed['opensync']['devices']
+        current = next(row for row in devices if row['id'] == selected['id'])
+        self.assertTrue(current['connected'])
+        self.assertEqual(current['port'], 'COM24')
 
     def test_failed_apply_holds_lock_until_same_pico_can_be_disarmed(self):
         client, url, body, _, _, registry = self.hardware_project()

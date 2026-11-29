@@ -36,6 +36,13 @@ def with_saved_records(definitions, project):
     return result
 
 
+def _restore_unique_aliases(devices, claims):
+    for native, aliases in claims.items():
+        if len(aliases) == 1:
+            alias = aliases[0]
+            devices[alias] = {**devices.pop(native), 'id': alias}
+
+
 def reconcile_camera_ids(devices, saved, assigned):
     # Keep a v1 alias only when it and one discovered device identify each other unambiguously.
     candidates = {}
@@ -58,10 +65,33 @@ def reconcile_camera_ids(devices, saved, assigned):
         if serial and len(matches) == 1 and matches[0] not in assigned:
             claims.setdefault(matches[0], []).append(alias)
 
-    for native, aliases in claims.items():
-        if len(aliases) == 1:
-            alias = aliases[0]
-            devices[alias] = {**devices.pop(native), 'id': alias}
+    _restore_unique_aliases(devices, claims)
+
+
+def reconcile_synchronizer_ids(devices, saved, assigned):
+    claims = {}
+    for row in saved:
+        alias = row['id']
+        if alias not in assigned or alias in devices or alias.startswith('opensync:'):
+            continue
+
+        serial = row.get('serial')
+        field = 'serial' if serial else 'port'
+        value = row.get(field)
+        matches = [
+            key
+            for key, device in devices.items()
+            if (
+                value
+                and device.get(field) == value
+                and device.get('serial')
+                and device.get('identity')
+            )
+        ]
+        if len(matches) == 1 and matches[0] not in assigned:
+            claims.setdefault(matches[0], []).append(alias)
+
+    _restore_unique_aliases(devices, claims)
 
 
 def workspace_catalog(saved, project, library, inventory, demo):
@@ -89,8 +119,11 @@ def workspace_catalog(saved, project, library, inventory, demo):
     for key in DEVICE_TYPES:
         found = saved[key] if demo else inventory[key]
         devices = {row['id']: {**row, 'connected': True} for row in found}
-        if not demo and key == 'cameraDevices':
-            reconcile_camera_ids(devices, saved[key], assigned[key])
+        if not demo:
+            if key == 'cameraDevices':
+                reconcile_camera_ids(devices, saved[key], assigned[key])
+            else:
+                reconcile_synchronizer_ids(devices, saved[key], assigned[key])
 
         for row in saved[key]:
             if row['id'] in assigned[key] and row['id'] not in devices:

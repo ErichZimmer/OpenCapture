@@ -116,23 +116,22 @@ class BaslerAdapter:
             frame.info['sensorBits'] = int(camera.PixelFormat.Value.removeprefix('Mono'))
             return frame
 
-    def _latch(self, device):
+    def timestamp_latch(self, device):
         camera = self.devices[device]
+        before = time.perf_counter_ns()
+        camera.TimestampLatch.Execute()
+        while not camera.TimestampLatch.IsDone():
+            if time.perf_counter_ns() - before > 100_000_000:
+                raise RuntimeError('The Basler timestamp latch did not complete.')
+            time.sleep(0.0002)
 
-        # The exposure timestamp and this latch use the same camera clock. Bracket
-        # the completed latch on the host, including transport/driver uncertainty.
+        ticks = int(camera.TimestampLatchValue.Value)
+        return before, time.perf_counter_ns(), ticks
+
+    def _latch(self, device):
         candidates = []
         for _ in range(3):
-            before = time.perf_counter_ns()
-            camera.TimestampLatch.Execute()
-
-            while not camera.TimestampLatch.IsDone():
-                if time.perf_counter_ns() - before > 100000000:
-                    raise RuntimeError('The Basler timestamp latch did not complete.')
-                time.sleep(0.0002)
-
-            ticks = int(camera.TimestampLatchValue.Value)
-            after = time.perf_counter_ns()
+            before, after, ticks = self.timestamp_latch(device)
             candidates.append((after - before, before, after, ticks))
 
         span, before, after, ticks = min(candidates)

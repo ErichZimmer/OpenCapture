@@ -469,6 +469,15 @@ def resolve_experiment(document, roots, directory=None):
         cameras = _cameras(document['cameras'], files)
         files.verify_references()
 
+    if opensync['laser_profile']['kind'] == 'diode':
+        if 'pulse_energy_percent' in document['capture']:
+            message = (
+                'Diode profiles use a fixed pulse width. Remove '
+                'pulse_energy_percent or select a flashlamp profile.'
+            )
+            raise ProjectError(message)
+        del capture['pulse_energy_percent']
+
     sequence = plan_sequence(capture, cameras, opensync)
 
     snapshot = {
@@ -506,9 +515,25 @@ def load_experiment(path, roots):
     with _open_input(path) as (source, _):
         contents = _read_input_bytes(source, path, MAX_YAML_BYTES)
     document = _parse_yaml(path, contents)
+    archived_diode_sequence = None
     if isinstance(document, dict) and 'sequence' in document:
-        # Rebuild derived fields when replaying an effective YAML snapshot.
-        document.pop('sequence')
+        # Older snapshots recorded a default percentage alongside the
+        # fixed diode waveform. Replay only that previously frozen waveform.
+        sequence = document.pop('sequence')
+        sync = document.get('opensync')
+        laser = sync.get('laser_profile') if isinstance(sync, dict) else None
+        capture = document.get('capture')
+        if (
+            isinstance(laser, dict)
+            and laser.get('kind') == 'diode'
+            and isinstance(capture, dict)
+            and 'pulse_energy_percent' in capture
+        ):
+            if not isinstance(sequence, dict):
+                raise ProjectError('The recorded diode sequence is missing.')
+            archived_diode_sequence = sequence
+            del capture['pulse_energy_percent']
+
         if isinstance(document.get('destination'), dict):
             document['destination'].pop('path', None)
         if isinstance(document.get('cameras'), list):
@@ -517,7 +542,13 @@ def load_experiment(path, roots):
                     camera.pop('expected_frames', None)
                     camera.pop('opensync_output', None)
 
-    return resolve_experiment(document, roots, directory)
+    plan = resolve_experiment(document, roots, directory)
+    if archived_diode_sequence is not None:
+        if archived_diode_sequence != plan.as_dict()['sequence']:
+            message = 'The recorded diode waveform differs from the resolved sequence.'
+            raise ProjectError(message)
+
+    return plan
 
 
 def _saved_camera_serial(device):
@@ -565,6 +596,10 @@ def _project_document(project, ids, destination, start, on_overtrigger):
     saved_settings = project.get('acquisition', ACQUISITION_DEFAULTS)
     settings = acquisition_settings(saved_settings)
     capture = {field: settings[key] for field, key in CAPTURE_SETTINGS.items()}
+    laser = ids['laserProfiles'][sync['laserProfileId']]
+    if laser['kind'] == 'diode':
+        del capture['pulse_energy_percent']
+
     if settings['triggerMode'] == 'free':
         capture.update(
             timing='free_run',
@@ -620,7 +655,7 @@ def _project_document(project, ids, destination, start, on_overtrigger):
         'opensync': {
             'device': _saved_opensync_selector(sync_device),
             'profile': profile,
-            'laser_profile': ids['laserProfiles'][sync['laserProfileId']],
+            'laser_profile': laser,
             'outputs': sync['outputs'],
             **inputs,
         },

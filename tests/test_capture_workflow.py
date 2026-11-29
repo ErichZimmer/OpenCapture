@@ -20,7 +20,10 @@ from opencapture import acquisition
 from opencapture.app import create_app
 from opencapture.dataset import open_dataset_input
 from opencapture.experiment import load_experiment
+from opencapture.opensync_adapter import finite_settings
 from opencapture.simulated_acquisition import SimulatedDevices
+from opencapture.store import ProjectStore
+from opencapture.validation import ProjectError
 
 
 class CaptureWorkflowTests(unittest.TestCase):
@@ -220,6 +223,11 @@ class CaptureWorkflowTests(unittest.TestCase):
                 with (folder / 'frames.csv').open(newline='') as index:
                     original = next(csv.DictReader(index))
                 path = folder / original['path']
+                parent = path.parent.relative_to(self.folder).as_posix()
+                listing = self.client.get(self.project + '/files', query_string={'path': parent})
+                entries = listing.get_json()['entries']
+                entry = next(item for item in entries if item['name'] == path.name)
+                tree_link = entry['view']
                 viewer = self.client.get(
                     self.project + '/file',
                     query_string={'folder': status['image_folder'], 'view': '1'},
@@ -243,6 +251,9 @@ class CaptureWorkflowTests(unittest.TestCase):
             self.assertIsNone(json.loads(image.tag_v2[270])['exposure_role'])
         response.close()
         self.assertFalse(path.exists())
+        tree_viewer = self.client.get(tree_link)
+        self.assertEqual(tree_viewer.status_code, 200, tree_viewer.data)
+        self.assertIn(b'Download original TIFF', tree_viewer.data)
         confirmed = self.client.get(unescape(href))
         self.addCleanup(confirmed.close)
         with Image.open(BytesIO(confirmed.data)) as image:
@@ -276,6 +287,15 @@ class CaptureWorkflowTests(unittest.TestCase):
         self.assertEqual(final['outcome'], 'abort')
         self.assertTrue(final['terminal_confirmed'])
         self.assertFalse(Path(final['output_directory']).exists())
+        with patch.object(SimulatedDevices, 'start') as start:
+            body = {'revision': self.revision, 'focus_camera': 'cam0'}
+            replay = self.client.post(url, json=body)
+            self.assertEqual(replay.status_code, 200, replay.data)
+            self.assertEqual(replay.get_json()['state'], 'Finalized')
+            current = self.client.get(self.project + '/capture/current').get_json()
+            self.assertNotIn('sharpness', current)
+            start.assert_not_called()
+
         other = self.start(start='physical')
         self.assertEqual(self.wait(other, lambda row: row['outcome'])['outcome'], 'success')
 
@@ -316,6 +336,39 @@ class CaptureWorkflowTests(unittest.TestCase):
                 self.client.post(url + '/stop', json={})
                 self.wait(url, lambda row: row['state'] == 'Finalized')
 
+    def test_competing_project_read_leaves_stop_and_reconnect_responsive(self):
+        self.settings.update(sampleCount=100)
+        self.save()
+        url = self.start()
+        entered = threading.Event()
+        release = threading.Event()
+        self.wait(url, lambda row: row['cameras'][0]['saved'])
+
+        def stalled_read(store, identifier, revision):
+            entered.set()
+            release.wait(5)
+            raise ProjectError('Competing project is unavailable.', 409)
+
+        def competing_start():
+            with self.app.test_client() as client:
+                client.post('/api/projects/other/capture/' + str(uuid4()), json={'revision': 1})
+
+        with patch.object(ProjectStore, 'capture_project', stalled_read):
+            worker = threading.Thread(target=competing_start)
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(2))
+                stopped = self.client.post(url + '/stop', json={}).get_json()
+                self.assertTrue(stopped['stop_requested'])
+                current = self.client.get(self.project + '/capture/current').get_json()['run']
+                self.assertEqual(current['run_id'], stopped['run_id'])
+                self.assertTrue(worker.is_alive())
+            finally:
+                release.set()
+                worker.join(5)
+                self.client.post(url + '/stop', json={})
+                self.wait(url, lambda row: row['state'] == 'Finalized')
+
     def test_sharpness_rate_allows_camera_recovery(self):
         catalog = self.folder / 'opensync.json'
         definitions = json.loads(catalog.read_bytes())
@@ -332,6 +385,62 @@ class CaptureWorkflowTests(unittest.TestCase):
             plan = yaml.safe_load((folder / 'experiment.yaml').read_bytes())
             frequency = plan['capture']['repetition_frequency_hz']
             self.assertLessEqual(frequency, 1_000_000 / 600_000)
+        finally:
+            self.client.post(url + '/stop', json={})
+            self.wait(url, lambda row: row['state'] == 'Finalized')
+            self.client.post(url + '/close', json={})
+
+    def test_diode_apply_and_sharpness_use_the_selected_pulse_width_and_spacing(self):
+        manifest = self.folder / 'project.json'
+        project = json.loads(manifest.read_bytes())
+        project['synchronizer']['laserProfileId'] = 'laser-openlds'
+        outputs = project['synchronizer']['outputs']
+        outputs[:4] = ['diode-1', 'unassigned', 'unassigned', 'unassigned']
+        manifest.write_text(json.dumps(project), encoding='utf-8')
+
+        catalog = self.folder / 'opensync.json'
+        definitions = json.loads(catalog.read_bytes())
+        lasers = definitions['laserProfiles']
+        diode = next(profile for profile in lasers if profile['kind'] == 'diode')
+        diode.update(minDurationUs=8, minSeparationUs=750_000)
+        catalog.write_text(json.dumps(definitions), encoding='utf-8')
+
+        program = SimulatedDevices.program
+        waveforms = []
+
+        def inspect_waveform(devices, plan):
+            waveforms.append(dict(finite_settings(plan))[':PULS1:BUF'])
+            program(devices, plan)
+
+        with patch.object(SimulatedDevices, 'program', inspect_waveform):
+            for energy in (0, 100):
+                self.settings.update(
+                    mode='single_exposure',
+                    pulseEnergyPercent=energy,
+                    repetitionFrequencyHz=1,
+                )
+                self.save()
+                applied = self.client.post(
+                    self.project + '/capture/apply',
+                    json={'revision': self.revision},
+                )
+                result = applied.get_json()
+                self.assertTrue(result['ready'], result)
+                self.assertIn('8 µs', result['illumination'])
+                self.assertIn('unsupported', result['illumination'])
+
+        self.assertEqual(waveforms, ['ON,8US,OFF,0.044US'] * 2)
+
+        url = self.start(focus_camera='cam0')
+        try:
+            status = self.wait(url, lambda row: row['cameras'][0]['saved'] or row['outcome'])
+            self.assertTrue(status['cameras'][0]['saved'], status['faults'])
+            effective = Path(status['output_directory']) / 'experiment.yaml'
+            plan = yaml.safe_load(effective.read_bytes())
+            self.assertNotIn('pulse_energy_percent', plan['capture'])
+            self.assertLessEqual(plan['capture']['repetition_frequency_hz'], 1_000_000 / 750_000)
+            event = plan['sequence']['events_per_sample'][0]
+            self.assertEqual(event['illumination_duration_us'], 8)
         finally:
             self.client.post(url + '/stop', json={})
             self.wait(url, lambda row: row['state'] == 'Finalized')

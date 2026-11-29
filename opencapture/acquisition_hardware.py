@@ -3,9 +3,11 @@ Open the selected OpenSync and externally triggered Basler streams.
 
 The acquisition controller or utility holds the capture-host lock for
 the lifetime of these connections. Camera edge counters identify frames
-relative to each camera's own input. Roles require a complete sequence.
+relative to each camera's own input. Sample confirmation also requires
+timing evidence from the armed streams.
 """
 
+import math
 import time
 from collections import deque
 from contextlib import ExitStack, contextmanager
@@ -27,6 +29,7 @@ class BaslerStream:
         self.assignment = assignment
         self.roles = roles
         self.capture = capture
+        self.clock_anchor = None
         self.timestamp_hz = None
         self.previous_ticks = None
         self.timing_tolerance_us = None
@@ -162,6 +165,21 @@ class BaslerStream:
                     )
                     raise RuntimeError(message)
 
+        if self.capture is not None and len(self.roles) == 1:
+            profile = self.assignment['profile']
+            if profile['triggerDelayUs'] is None or profile['triggerJitterUs'] is None:
+                message = (
+                    f'{self.serial}: qualify trigger delay and jitter in the '
+                    'camera profile to align hardware samples.'
+                )
+                raise RuntimeError(message)
+
+            try:
+                self.clock_anchor = self.adapter.timestamp_latch(self.slot)
+            except Exception as error:
+                message = f'{self.serial}: cannot latch the camera timestamp: {error}'
+                raise RuntimeError(message) from error
+
         camera.StartGrabbing(self.pylon.GrabStrategy_OneByOne)
         if not self.frame_start_counter:
             if camera.CounterStatus.Value != 'CounterActive':
@@ -178,6 +196,23 @@ class BaslerStream:
         if self.events:
             return self.events.popleft()
         return None
+
+    def _trigger_window(self, ticks):
+        # Interpolate on the camera clock between two host-bracketed
+        # latches. Camera epochs and transport latency differ by stream.
+        first_lo, first_hi, first_ticks = self.clock_anchor
+        last_lo, last_hi, last_ticks = self.adapter.timestamp_latch(self.slot)
+        if not first_ticks < ticks <= last_ticks:
+            raise RuntimeError('Exposure timestamp is outside the camera clock latches.')
+
+        span = last_ticks - first_ticks
+        offset = ticks - first_ticks
+        profile = self.assignment['profile']
+        delay = profile['triggerDelayUs'] * 1000
+        jitter = profile['triggerJitterUs'] * 1000
+        early = first_lo + (last_lo - first_lo) * offset // span
+        late = first_hi + (last_hi - first_hi) * offset // span + 1
+        return math.floor(early - delay - jitter), math.ceil(late - delay + jitter)
 
     def _pair_identity(self, edge, ticks):
         if self.timestamp_hz is None or self.timing_fault:
@@ -263,8 +298,18 @@ class BaslerStream:
                 self.timing_fault = True
 
             self.last_edge = edge
+            if self.clock_anchor is not None and not self.timing_fault:
+                try:
+                    window = self._trigger_window(timestamp)
+                except Exception as error:
+                    self.timing_fault = True
+                    self.diagnostics['pairing_error'] = str(error)
+                else:
+                    return Frame(edge, self.roles[0], pixels, frame_id, timestamp, window)
+
             sample, role = self._pair_identity(edge, timestamp)
-            return Frame(sample, role, pixels, frame_id, timestamp)
+            error = self.diagnostics.get('pairing_error')
+            return Frame(sample, role, pixels, frame_id, timestamp, timing_error=error)
 
     def finish(self):
         if self.camera is None or not self.camera.IsGrabbing():
@@ -287,6 +332,7 @@ class HardwareDevices:
         self.identity = None
         self.transcript = [] if transcript is None else transcript
         self.owns_sequence = False
+        self.cleanup_status = None
         self.diagnostics = {}
         self.session = ExitStack()
         self.port = self.session.enter_context(self.serial_session())
@@ -296,18 +342,22 @@ class HardwareDevices:
         scan = self.registry.load('opensync').scan if self.registry is not None else scan_opensync
         found, issues = scan()
         matches = []
+        native = self.selector.startswith('opensync:')
         for device in found:
             serial = device.get('serial')
-            selector = f'opensync:{serial}' if serial else device['id']
-            if selector == self.selector or (
-                not self.selector.startswith('opensync:') and device['id'] == self.selector
-            ):
+            canonical = f'opensync:{serial}' if serial else device['id']
+            legacy = not native and self.selector in (device['id'], device['port'])
+            same_identity = self.identity is not None and device['identity'] == self.identity
+            if canonical == self.selector or legacy or same_identity:
                 matches.append(device)
 
         if len(matches) != 1:
             detail = ' '.join(issues)
-            message = f'OpenSync {self.selector!r} is unavailable. {detail}'
-            raise RuntimeError(message.strip())
+            message = (
+                f'OpenSync {self.selector!r} is unavailable or ambiguous. '
+                'Refresh Assign Synchronizers and save the identified device.'
+            )
+            raise RuntimeError(f'{message} {detail}'.strip())
 
         device = matches[0]
         port = Serial(device['port'], baudrate=19200, timeout=0.75, write_timeout=0.75)
@@ -315,9 +365,11 @@ class HardwareDevices:
             identity = exchange_scpi(port, '*IDN?', self.transcript)
             changed = self.identity is not None and identity != self.identity
             reported = opensync_identity(identity)
-            wrong_serial = self.selector.startswith('opensync:') and (
-                reported is None or self.selector != f'opensync:{reported[0]}'
-            )
+            if reported is None:
+                raise RuntimeError('The selected port did not identify as OpenSync.')
+
+            canonical = f'opensync:{reported[0]}'
+            wrong_serial = native and self.selector != canonical
             if changed or wrong_serial or identity != device['identity']:
                 raise RuntimeError('OpenSync identity changed after discovery.')
 
@@ -325,6 +377,7 @@ class HardwareDevices:
                 exchange_scpi(port, command, self.transcript)
 
             self.identity = identity
+            self.selector = canonical
             yield port
         finally:
             port.close()
@@ -393,7 +446,7 @@ class HardwareDevices:
         if not self.owns_sequence:
             return
 
-        status = self.status()
+        status = exchange_scpi(self.port, ':DEV:STAT?', self.transcript)
         if status not in QUIESCENT:
             raise RuntimeError(f'OpenSync has not confirmed stop: {status}.')
 
@@ -401,6 +454,7 @@ class HardwareDevices:
         if exchange_scpi(self.port, ':PULS0:STAT?', self.transcript) != '0':
             raise RuntimeError('OpenSync clock disable could not be confirmed.')
         self.owns_sequence = False
+        return status
 
     def close(self):
         reconnect = self.owns_sequence and not self.port.is_open
@@ -418,7 +472,9 @@ class HardwareDevices:
                     time.sleep(0.025)
                     status = self.status()
 
-            self.disarm_sequence()
+            if self.owns_sequence:
+                self.cleanup_status = self.disarm_sequence()
+            return self.cleanup_status
         finally:
             self.session.close()
             if self.port.is_open:

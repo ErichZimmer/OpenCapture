@@ -101,7 +101,7 @@ function readFolderOnOpen(list, id, path) {
                     readFolderOnOpen(treeFolder(children, entry.name, false), id, relative);
                 } else {
                     const link = htmlElement('a', 'ws-tree-file', entry.name);
-                    link.href = base + '/file?view=1&path=' + encodeURIComponent(relative);
+                    link.href = entry.view ?? (base + '/file?view=1&path=' + encodeURIComponent(relative));
                     link.target = '_blank';
                     link.rel = 'noopener';
                     link.prepend(icon('file'));
@@ -310,7 +310,8 @@ export function mountWorkspace(element, actions) {
 
     function applySampleSettings() {
         const exposure = acquisitionNumbers.exposureUs.valueAsNumber;
-        const energy = acquisitionNumbers.pulseEnergyPercent.valueAsNumber;
+        const energyInput = acquisitionNumbers.pulseEnergyPercent;
+        const energy = energyInput.disabled ? 25 : energyInput.valueAsNumber;
         if (Number.isFinite(exposure) && exposure > 0 && Number.isFinite(energy) && energy >= 0) {
             const gain = Math.min(2.8, Math.sqrt(exposure / 300) * Math.sqrt(energy / 25));
             canvas.style.filter = `brightness(${gain})`;
@@ -520,6 +521,13 @@ export function mountWorkspace(element, actions) {
         const renamed = snapshot?.project.name !== next.project.name;
         const sampleFramesChanged = snapshot?.project.sampleFrames !== next.project.sampleFrames;
         snapshot = next;
+
+        const laser = findDevice(next.opensync.laserProfiles, next.project.synchronizer.laserProfileId);
+        const fixedPulse = laser?.kind === 'diode';
+        acquisitionNumbers.pulseEnergyPercent.disabled = fixedPulse;
+        element.querySelector('#energy-label').textContent = fixedPulse
+            ? 'Pulse energy (unsupported for diode)'
+            : 'Pulse energy (%)';
 
         if (changed) {
             capture.select(next.project);

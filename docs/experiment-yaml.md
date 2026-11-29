@@ -122,8 +122,12 @@ offsets must preserve the programmed spacing between light pulses.
   timing at that interval.
 - `start` independently selects `software` (default) or `physical` run
   start. `on_overtrigger` accepts `stop` (default) or `continue`.
-- `pulse_energy_percent` defaults to 25 and accepts whole percentages from
-  0 to 100. `warm_up_triggers` is optional. Both trigger counts use the
+- Flashlamp profiles accept a whole `pulse_energy_percent` from 0 to 100,
+  with a default of 25. Diode profiles use their fixed pulse width. Omit
+  the percentage for a diode. The workspace disables that field and Apply
+  shows the programmed duration. Older effective YAML with a recorded
+  diode waveform can be replayed when that waveform matches the plan.
+- `warm_up_triggers` is optional. Both trigger counts use the
   saved project's integer range of 0 through 2⁵³ − 1. `save_tiffs` preserves
   the project's output choice and defaults to true.
 
@@ -268,6 +272,9 @@ Run `opencapture run experiment.yaml --projects DIRECTORY` for a physical
 capture. Use the `opensync:<serial>` ID from `opencapture devices`.
 A native assignment is resolved on the current port and checked against
 the complete identification reply when the serial connection is opened.
+For a legacy assignment with only a port, reconnect the original Pico at
+its saved port, refresh **Assign Synchronizers**, check its identity, and
+save. Subsequent captures can then follow the serial across port changes.
 The hardware and simulator both accept the effective `experiment.yaml`
 from an earlier run. Supply the authorized projects root for this replay.
 The planner reconstructs the sequence, counts, and destination path from

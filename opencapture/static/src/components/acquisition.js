@@ -136,6 +136,10 @@ export async function showApply(project, start, trigger) {
     const ready = result.source === 'simulated' ? 'Simulated sequence ready' : 'Verified ready';
     dialog.body.append(element('p', 'oc-message', result.ready ? ready : result.error));
 
+    if (result.illumination) {
+        dialog.body.append(element('p', 'oc-message', result.illumination));
+    }
+
     const lines = [];
     for (const row of result.commands) {
         lines.push(row.command + ';:SYST:ERR?');

@@ -4,11 +4,11 @@ from io import BytesIO
 from pathlib import Path
 
 from filelock import Timeout
-from flask import Flask, jsonify, render_template, request, send_file
+from flask import Flask, jsonify, render_template, request, send_file, url_for
 from PIL import Image
 from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 
-from .acquisition_api import acquisition_routes, indexed_frame
+from .acquisition_api import acquisition_routes, frame_index, indexed_frame
 from .adapter_registry import AdapterRegistry
 from .calibration import CalibrationService
 from .calibration_api import calibration_routes
@@ -221,8 +221,36 @@ def create_app(
     def list_files(identifier):
         path = request.args.get('path', '')
         entries = projects.files(identifier, path)
+        run, separator, subfolder = (path + '/').partition('/images/')
+        if not separator or not run.startswith('images/'):
+            return jsonify(entries=entries)
 
-        return jsonify(entries=entries)
+        directory = projects.data_path(identifier, run)
+        if not (directory / 'frames.csv').is_file():
+            return jsonify(entries=entries)
+
+        folders = [entry for entry in entries if entry['directory']]
+        images = []
+        parent = 'images/' + subfolder
+        with frame_index(directory) as rows:
+            for row in rows:
+                relative = row.get('path') or ''
+                prefix, _, name = relative.rpartition('/')
+                if prefix + '/' != parent or not row.get('acquisition_order'):
+                    continue
+
+                view = url_for(
+                    'download_file',
+                    identifier=identifier,
+                    folder=run,
+                    camera=row['camera_slot'],
+                    order=row['acquisition_order'],
+                    view=1,
+                )
+                images.append({'name': name, 'directory': False, 'view': view})
+
+        images.sort(key=lambda entry: entry['name'].casefold())
+        return jsonify(entries=folders + images)
 
     @app.get('/api/projects/<identifier>/file')
     def download_file(identifier):

@@ -16,7 +16,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from enum import Enum
-from time import monotonic, perf_counter, sleep
+from time import monotonic, perf_counter, perf_counter_ns, sleep
 from typing import Protocol
 
 import numpy as np
@@ -41,6 +41,8 @@ class Frame:
     pixels: np.ndarray
     device_frame_id: int | None = None
     device_timestamp_ticks: int | None = None
+    trigger_window_ns: tuple[int, int] | None = None
+    timing_error: str | None = None
 
 
 class StreamEvent(Enum):
@@ -63,8 +65,9 @@ class CameraStream(Protocol):
     Report buffer loss with OVERFLOW. Raise when the stream disconnects.
     close is idempotent and can be retried after the worker exits.
     A camera-local counter cannot locate an edge that missed its input.
-    Such streams set requires_complete_sequence and may return unknown
-    roles until the whole finite sequence has been accounted for.
+    Such streams set requires_complete_sequence. A frame with unknown
+    identity remains unpaired. A trigger_window_ns brackets the trigger
+    on the host performance clock for comparison across camera streams.
     """
 
     slot: str
@@ -88,7 +91,8 @@ class CaptureDevices(Protocol):
     The factory opens the requested device. program receives the resolved
     plan while quiescent. status returns an observed firmware state.
     start and stop each issue one command, without assuming its outcome.
-    close is idempotent and can be retried after the worker exits.
+    close is idempotent and can be retried after the worker exits. It may
+    return the terminal status observed while disarming the owned device.
     """
 
     def status(self) -> str: ...
@@ -101,7 +105,7 @@ class CaptureDevices(Protocol):
 
     def stop(self) -> None: ...
 
-    def close(self) -> None: ...
+    def close(self) -> str | None: ...
 
 
 @dataclass(frozen=True)
@@ -376,7 +380,10 @@ class _Run:
         self.terminal = False
 
         self.requires_complete_sequence = False
-        self.unverified_pairs = set()
+        self.unverified_slots = set()
+        self.last_quiet_ns = None
+        self.previous_trigger_end_ns = None
+        self.first_window = None
         self.match_through = self.capture['samples']
         self.matched = 0
         self.completed = 0
@@ -386,6 +393,7 @@ class _Run:
         self.writer_expired = False
         self.writer_restarted = False
         self.write_failed = False
+        self.index_pending = False
         self.failed_identities = []
         self.failed_frames = []
         self.writes = deque()
@@ -409,7 +417,7 @@ class _Run:
             tuple(self.faults),
             self.terminal,
             self.state == 'Finalized' and owns_host,
-            self.report_pending,
+            self.state == 'Finalized' and (self.report_pending or self.index_pending),
             self.first_image,
         )
 
@@ -450,6 +458,7 @@ class _Run:
         self.stop_needed |= stop
 
     def observe(self):
+        before_query = perf_counter_ns()
         status = self.devices.status()
         if not isinstance(status, str) or not status:
             raise ValueError('Missing synchronizer status.')
@@ -457,6 +466,8 @@ class _Run:
         self.status = status
         if self.first_status is None:
             self.first_status = self.status
+            if status in QUIESCENT:
+                self.last_quiet_ns = before_query
         return self.status
 
     def submit_frame(self, write):
@@ -507,6 +518,58 @@ class _Run:
                 self.fault('Writer deadline expired without a completed frame.')
                 self.writer_expired = True
 
+    def check_sample_windows(self):
+        windows = [camera.pending[0][1].trigger_window_ns for camera in self.cameras]
+        if not any(windows):
+            return
+        if not all(windows):
+            self.fault('Missing camera timing evidence for a common sample.')
+            return
+
+        earliest = max(start for start, end in windows)
+        latest = min(end for start, end in windows)
+        first_possible = min(start for start, end in windows)
+        last_possible = max(end for start, end in windows)
+        previous_end = self.previous_trigger_end_ns
+        overlaps_previous = previous_end is not None and first_possible <= previous_end
+        if earliest > latest or overlaps_previous:
+            self.fault('Camera timestamps do not identify a common, distinct sample trigger.')
+            return
+
+        frequency = self.capture['repetition_frequency_hz']
+        if frequency is None and len(windows) == 1 and self.capture['samples'] > 1:
+            # A lone camera cannot identify a substituted external pulse.
+            self.unverified_slots.add(self.cameras[0].slot)
+            return
+
+        if frequency is not None and self.capture['samples'] > 1:
+            period = 1_000_000_000 / frequency
+            if any(end - start >= period / 2 for start, end in windows):
+                self.fault('Camera timestamp uncertainty cannot distinguish adjacent samples.')
+                return
+
+            if self.first_window is None:
+                warm_up = self.capture['warm_up_triggers'] or 0
+                first_trigger = self.last_quiet_ns + warm_up * period
+                if first_possible < first_trigger or last_possible >= first_trigger + period:
+                    self.fault('The first sample could belong to a later trigger.')
+                    return
+            else:
+                offset = self.matched * period
+                first_start, first_end = self.first_window
+                common_start = max(first_start, earliest - offset)
+                common_end = min(first_end, latest - offset)
+                if common_start > common_end:
+                    message = 'Measured camera timing conflicts with the programmed sample period.'
+                    self.fault(message)
+                    return
+
+                self.first_window = common_start, common_end
+
+        self.previous_trigger_end_ns = last_possible
+        if self.first_window is None:
+            self.first_window = earliest, latest
+
     def queue_pending(self):
         if self.writer_expired:
             return
@@ -515,6 +578,9 @@ class _Run:
         while self.matched < self.match_through:
             if any(len(camera.pending) < roles for camera in self.cameras):
                 return
+
+            if roles == 1:
+                self.check_sample_windows()
 
             for camera in self.cameras:
                 for index in range(roles):
@@ -540,14 +606,16 @@ class _Run:
     def receive(self, camera, frame):
         camera.received += 1
         camera.pending.append((camera.received, frame))
+        if frame.timing_error:
+            self.fault(f'{camera.slot} trigger timing conflict: {frame.timing_error}')
+
         if camera.received > camera.expected:
             self.fault(f'{camera.slot} supplied extra frames.')
             return
 
         provisional = getattr(camera.stream, 'requires_complete_sequence', False)
         if provisional and frame.sample is None and frame.role is None:
-            if len(self.roles) == 2:
-                self.unverified_pairs.add(camera.slot)
+            self.unverified_slots.add(camera.slot)
             return
 
         offset, role_index = divmod(camera.received - 1, len(self.roles))
@@ -698,11 +766,16 @@ class _Run:
 
     def observe_execution(self, received):
         previous = self.status
+        before_query = perf_counter_ns()
         try:
             status = self.observe()
         except Exception as error:
             self.fault(f'Cannot confirm synchronizer status: {error}')
             status = None
+
+        waiting_for_button = self.capture['start'] == 'physical' and not (self.started or received)
+        if waiting_for_button and status in QUIESCENT:
+            self.last_quiet_ns = before_query
 
         active = status in ('ARMING', 'RUNNING', 'DISARMING')
         if not self.started and (active or received):
@@ -918,6 +991,7 @@ class _Run:
 
     def check_start_status(self):
         previous = self.status
+        self.last_quiet_ns = perf_counter_ns()
         status = self.observe()
         aborting = status in ('ABORT_REQUESTED', 'ABORTING')
         new_abort = status == 'ABORTED' and previous != 'ABORTED'
@@ -1019,7 +1093,10 @@ class _Run:
                 continue
 
             try:
-                device.close()
+                status = device.close()
+                if device is self.devices and status in QUIESCENT:
+                    self.status = status
+                    self.terminal = True
             except Exception as error:
                 self.unclosed_devices.append(device)
                 errors.append(f'Device cleanup failed: {error}')
@@ -1042,9 +1119,16 @@ class _Run:
                 identities,
             )
         except Exception as error:
+            self.index_pending = True
+            unresolved = {
+                (item['camera_slot'], item['acquisition_order']): item
+                for item in identities
+            }
+            self.failed_identities = list(unresolved.values())
             self.fault(f'Could not reconcile frames.csv: {error}')
             return None
 
+        self.index_pending = False
         self.first_image = str(first_image) if first_image is not None else None
         for camera in self.cameras:
             camera.saved = saved[camera.slot]
@@ -1108,12 +1192,21 @@ class _Run:
         if not (self.writer_expired or self.write_failed):
             return
 
-        unpublished = self.reconcile_index(self.writes)
-        self.writes.clear()
-        retained = self.failed_frames
-        self.failed_frames = []
-        if not unpublished:
+        queued = list(self.writes)
+        for camera in self.cameras:
+            for order, frame in camera.pending:
+                queued.append(_FrameWrite(camera, order, frame, verified=False, ends_sample=False))
+
+        unpublished = self.reconcile_index(queued)
+        if unpublished is None:
             return
+
+        for camera in self.cameras:
+            camera.pending.clear()
+
+        retained = [*self.failed_frames, *queued]
+        self.writes.clear()
+        self.failed_frames.clear()
 
         # Retry once, only after proving both the TIFF and its row absent.
         attempted = []
@@ -1141,9 +1234,9 @@ class _Run:
             if camera.saved != camera.expected or camera.received != camera.expected:
                 return
 
-        if self.unverified_pairs:
-            slots = ', '.join(sorted(self.unverified_pairs))
-            self.fault(f'A/B trigger timing was not confirmed for {slots}.')
+        if self.unverified_slots:
+            slots = ', '.join(sorted(self.unverified_slots))
+            self.fault(f'Sample trigger timing was not confirmed for {slots}.')
             return
 
         prepared = {}
@@ -1368,7 +1461,7 @@ class AcquisitionController:
             except Exception as error:
                 run.fault(f'Could not drain writer: {error}')
 
-            if not run.writer_closing:
+            if not (run.writer_closing or run.index_pending):
                 try:
                     run.close_dataset()
                 except Exception as error:
@@ -1380,8 +1473,9 @@ class AcquisitionController:
             self._save_final_report(run)
 
             released = False
-            dataset_released = run.dataset is None or run.dataset_closed
-            if not run.unclosed_devices and run.writer is None and dataset_released:
+            storage_only = run.dataset is None or run.dataset_closed or run.index_pending
+            devices_closed = not (run.unclosed_devices or run.drain_deferred)
+            if devices_closed and run.writer is None and storage_only:
                 try:
                     self.host.release()
                     released = True
@@ -1393,7 +1487,7 @@ class AcquisitionController:
             with self.condition:
                 if released:
                     self._active = None
-                    if run.report_pending:
+                    if run.report_pending or run.index_pending:
                         self._pending_reports[run.run_id] = run
                 self._publish(run.snapshot())
 
@@ -1427,6 +1521,16 @@ class AcquisitionController:
             if pending is not None:
                 try:
                     pending.close_writer(terminate=True)
+                    if pending.index_pending:
+                        pending.recover_writer()
+                        if pending.writer_expired:
+                            raise RuntimeError('Outstanding frames could not be reconciled.')
+
+                        pending.finish_writes()
+                        if pending.index_pending:
+                            raise RuntimeError('The frame index is still unavailable.')
+
+                    pending.close_dataset()
                     pending.persist_report()
                 except Exception as error:
                     message = f'Could not publish the final report: {error}'
@@ -1438,12 +1542,15 @@ class AcquisitionController:
                     self._publish(pending.snapshot())
                 return
 
+            if run.unclosed_devices:
+                run.report_pending = True
             errors = run.close_devices(run.unclosed_devices)
             if errors:
                 raise ProjectError(' '.join(errors), 409)
 
             try:
-                if (run.writes or run.drain_deferred) and not run.dataset_closed:
+                has_frames = run.writes or run.drain_deferred or run.index_pending
+                if has_frames and not run.dataset_closed:
                     run.recover_writer()
                     if run.writer_expired:
                         message = 'Outstanding frame writes could not be reconciled.'
@@ -1454,7 +1561,10 @@ class AcquisitionController:
                         run.drain_streams()
                         errors = run.close_capture_devices()
 
+                    run.report_pending = True
                     run.finish_writes()
+                    if run.index_pending:
+                        raise RuntimeError('The frame index is still unavailable.')
                     if errors:
                         raise RuntimeError(' '.join(errors))
                 else:

@@ -341,14 +341,99 @@ class AcquisitionTests(unittest.TestCase):
             self.assertEqual((row['sample'], row['exposure_role']), ('', ''))
             self.assertIn('unpaired_', row['path'])
 
-    def capture_with_input_counter(self, *, missed=None, counted=False, extra=False):
+    def frame_start_run(self, mode, first_offset_us):
+        self.document['capture'].update(
+            mode=mode,
+            interframe_us=60,
+            repetition_frequency_hz=10,
+        )
+        for assignment in self.document['cameras']:
+            assignment['profile'].update(triggerDelayUs=0, triggerJitterUs=1)
+
+        clock_start = 1_000_000_000
+
+        def open_stream(assignment):
+            camera = self.open_camera(assignment)
+            stream = BaslerStream(assignment, (mode,), Mock(), self.document['capture'])
+            stream.frame_start_counter = True
+            stream.camera = Mock()
+            stream.camera.IsCameraDeviceRemoved.return_value = False
+
+            # The two camera clocks have unrelated epochs. Bracket each
+            # exposure between an arm-time latch and a later host latch.
+            epoch = 45_000 if camera.slot == 'cam7' else 1_000
+            stream.clock_anchor = clock_start, clock_start + 100, epoch
+            later = clock_start + 200_000_000
+            latch = later, later + 100, epoch + 200_000
+            stream.adapter.timestamp_latch = Mock(return_value=latch)
+            result = Mock()
+            result.GetNumberOfSkippedImages.return_value = 0
+            stream.camera.RetrieveResult.return_value = nullcontext(result)
+            read = camera.read
+
+            def deliver_buffered():
+                if self.sync.illuminated < self.sync.total:
+                    return None
+                frame = read()
+                if not isinstance(frame, Frame):
+                    return frame
+
+                offset = (camera.order - 1) * 100_000
+                if camera.slot == 'cam7' and camera.order == 1:
+                    offset = first_offset_us
+                result.GetTimeStamp.return_value = epoch + 1_000 + offset
+                result.ChunkCounterValue.Value = 30 + camera.order
+                result.GetBlockID.return_value = camera.order
+                result.Array = frame.pixels
+                return stream.read()
+
+            camera.read = deliver_buffered
+            camera.read_event = stream.read_event
+            camera.requires_complete_sequence = True
+            return camera
+
+        self.devices.open_camera.side_effect = open_stream
+        with patch.object(acquisition, 'perf_counter_ns', return_value=clock_start):
+            return self.capture_streams()
+
+    def test_frame_start_only_rejects_equal_counts_with_a_substituted_single(self):
+        report, rows = self.frame_start_run('single_exposure', 90_000)
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertIn('common, distinct sample trigger', ' '.join(report['faults']))
+        self.assertEqual(len(rows), 4)
+        self.assert_unpaired_originals(rows)
+
+    def test_frame_start_only_rejects_shifted_autocorrelation_samples(self):
+        report, rows = self.frame_start_run('autocorrelation', 90_000)
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertEqual(len(rows), 4)
+        self.assert_unpaired_originals(rows)
+
+    def test_frame_start_only_confirms_common_timed_samples(self):
+        report, rows = self.frame_start_run('single_exposure', 0)
+        self.assertEqual(report['outcome'], 'success', report['faults'])
+        self.assertEqual(len(rows), 4)
+        self.assertTrue(all(row['sample'] == row['acquisition_order'] for row in rows))
+
+    def capture_with_input_counter(
+        self,
+        *,
+        missed=None,
+        counted=False,
+        extra=False,
+        bad_tick=False,
+    ):
         def open_stream(assignment):
             camera = self.open_camera(assignment)
             if camera.slot != 'cam7':
                 return camera
 
             assignment['profile']['triggerJitterUs'] = 2
-            capture = {'interframe_us': 400, 'repetition_frequency_hz': 1}
+            spacing = self.document['capture']['interframe_us']
+            capture = {
+                'interframe_us': spacing,
+                'repetition_frequency_hz': self.sync.frequency,
+            }
             stream = BaslerStream(assignment, ('A', 'B'), Mock(), capture)
             stream.timestamp_hz = 1_000_000
             stream.timing_tolerance_us = 5
@@ -366,6 +451,8 @@ class AcquisitionTests(unittest.TestCase):
 
             def accept_edge():
                 nonlocal delivered
+                if extra and self.sync.illuminated < self.sync.total:
+                    return None
                 packet = read()
                 if extra and packet is StreamEvent.DRAINED and delivered == 3:
                     delivered += 1
@@ -386,7 +473,9 @@ class AcquisitionTests(unittest.TestCase):
                 result.ChunkCounterValue.Value = stream.baseline + edge
                 result.GetBlockID.return_value = delivered
                 sample, phase = divmod(camera.order - 1, 2)
-                result.GetTimeStamp.return_value = 100 + sample * 1_000_000 + phase * 400
+                result.GetTimeStamp.return_value = 100 + sample * 1_000_000 + phase * spacing
+                if bad_tick and delivered == 2:
+                    result.GetTimeStamp.return_value += 50
                 result.Array = packet.pixels
                 result.Array[1, 0] = delivered
                 return stream.read()
@@ -414,7 +503,18 @@ class AcquisitionTests(unittest.TestCase):
         report, rows = self.capture_with_input_counter(missed=1)
         self.assertEqual(report['outcome'], 'failure')
         self.assertEqual(report['completed_samples'], 0)
-        self.assertEqual(len(rows), 7)
+        self.devices.stop.assert_called_once()
+        self.assertEqual(len(rows), sum(cam['received'] for cam in report['cameras'].values()))
+        self.assert_unpaired_originals(rows)
+
+    def test_interval_conflict_stops_before_the_next_external_trigger(self):
+        self.hardware_timing()
+        report, rows = self.capture_with_input_counter(bad_tick=True)
+
+        self.devices.stop.assert_called_once()
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertIn('measured interval', ' '.join(report['faults']))
+        self.assertLess(report['cameras']['cam7']['received'], 4)
         self.assert_unpaired_originals(rows)
 
     def test_rejected_counted_edge_continues_without_losing_later_frames(self):
@@ -1679,7 +1779,14 @@ class AcquisitionTests(unittest.TestCase):
         folder = Path(self.controller.snapshot(self.run_id).output_directory)
         published = {path.relative_to(folder).as_posix() for path in folder.rglob('*.tif')}
         self.assertEqual(published, {row['path'] for row in rows})
-        self.assertIn(('cam7', '2'), {(row['camera_slot'], row['acquisition_order']) for row in rows})
+        received = {
+            (slot, str(order))
+            for slot, counts in report['cameras'].items()
+            for order in range(1, counts['received'] + 1)
+        }
+        self.assertIn(('cam7', '2'), received)
+        indexed = {(row['camera_slot'], row['acquisition_order']) for row in rows}
+        self.assertEqual(indexed, received)
 
     def test_confirmed_unpublished_frame_retries_after_acknowledged_error(self):
         failed = False
@@ -1865,11 +1972,29 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(len(list(folder.rglob('*.tif'))), expected_tiffs)
         return yaml.safe_load((folder / 'run.yaml').read_bytes())
 
-    def test_stalled_index_recovery_finalizes_with_acknowledged_counts(self):
+    def test_stalled_index_recounts_and_saves_retained_frames_on_retry(self):
         report = self.check_stalled_metadata('index')
         self.assertEqual(report['outcome'], 'failure')
         self.assertIn('Could not reconcile frames.csv', ' '.join(report['faults']))
-        self.assertEqual(sum(camera['saved'] for camera in report['cameras'].values()), 3)
+        final = self.controller.snapshot(self.run_id)
+        self.assertTrue(final.report_pending)
+        self.controller.retry_cleanup(self.run_id)
+
+        recovered = self.controller.snapshot(self.run_id)
+        self.assertFalse(recovered.report_pending)
+        self.assertEqual(recovered.outcome, 'failure')
+        self.assertEqual(recovered.faults, final.faults)
+        folder = Path(recovered.output_directory)
+        updated = yaml.safe_load((folder / 'run.yaml').read_bytes())
+        with (folder / 'frames.csv').open(newline='') as stream:
+            rows = list(csv.DictReader(stream))
+
+        self.assertEqual(len(rows), len(list(folder.rglob('*.tif'))))
+        for camera in recovered.cameras:
+            count = sum(row['camera_slot'] == camera.slot for row in rows)
+            self.assertEqual(count, camera.received)
+            self.assertEqual(count, camera.saved)
+            self.assertEqual(updated['cameras'][camera.slot]['saved'], count)
 
     def test_stalled_final_report_releases_host_with_failed_snapshot(self):
         report = self.check_stalled_metadata('report')

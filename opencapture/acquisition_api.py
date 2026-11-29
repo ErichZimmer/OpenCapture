@@ -6,6 +6,7 @@ import base64
 import csv
 import tempfile
 import threading
+from contextlib import contextmanager
 from dataclasses import asdict
 from functools import partial
 from io import TextIOWrapper
@@ -25,11 +26,17 @@ from .simulated_acquisition import SimulatedDevices
 from .validation import ProjectError, object_fields
 
 
-def indexed_frame(folder, *, latest=False, slot=None, order=None, relative=None):
+@contextmanager
+def frame_index(folder):
     stream = open_dataset_input(safe_child(folder, 'frames.csv'))
     with TextIOWrapper(stream, encoding='utf-8', newline='') as index:
+        yield csv.DictReader(index)
+
+
+def indexed_frame(folder, *, latest=False, slot=None, order=None, relative=None):
+    with frame_index(folder) as rows:
         selected = None
-        for row in csv.DictReader(index):
+        for row in rows:
             if not row.get('path') or not row.get('acquisition_order'):
                 continue
             if relative is not None and row['path'] != relative:
@@ -106,7 +113,9 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
     source = 'simulated' if demo else 'hardware'
     sessions = {}
     latest = {}
-    guard = threading.RLock()
+    guard = threading.Lock()
+    admission = threading.Lock()
+    closed_focus = {}
     apply_guard = threading.Lock()
     pending_apply = None
 
@@ -157,6 +166,13 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
             ).as_dict()
 
         result = {'source': source, 'ready': False, 'commands': []}
+        if plan['opensync']['laser_profile']['kind'] == 'diode':
+            events = plan['sequence']['events_per_sample']
+            width = next(e['illumination_duration_us'] for e in events if e['illumination_output'])
+            result['illumination'] = (
+                f'Diode pulse width: {width:g} µs. Pulse energy control is unsupported.'
+            )
+
         if not apply_guard.acquire(blocking=False):
             raise ProjectError('The capture host is busy.', 409)
 
@@ -213,13 +229,38 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
             captures[kind] = active.response(active.controller.snapshot(token))
         return jsonify(captures)
 
+    def retire_focus(project, token):
+        active = session(project, token)
+        if active.scratch is None:
+            raise ProjectError('This capture is a recorded project run.')
+
+        snapshot = active.controller.snapshot(token)
+        if snapshot.state != 'Finalized' or snapshot.cleanup_required:
+            raise ProjectError('Wait for the camera and OpenSync to stop before closing.', 409)
+
+        if snapshot.report_pending:
+            active.controller.retry_cleanup(token)
+            snapshot = active.controller.snapshot(token)
+
+        active.scratch.cleanup()
+        terminal = asdict(snapshot)
+        terminal.pop('first_image')
+        terminal['output_directory'] = None
+        with guard:
+            closed_focus[project, token] = terminal
+            del sessions[project, token]
+            del latest[project, 'sharpness']
+
     @api.post('/<uuid:run_id>')
     def start(project, run_id):
         body = payload()
         object_fields(body, ('revision', 'start', 'focus_camera'), ('revision',))
         token = str(run_id)
-        with guard:
-            if (project, token) in sessions:
+        with admission:
+            key = project, token
+            if key in closed_focus:
+                return jsonify(closed_focus[key])
+            if key in sessions:
                 active = session(project, token)
                 return jsonify(active.response(active.controller.snapshot(token)))
 
@@ -227,13 +268,7 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
             kind = 'sharpness' if focusing else 'run'
             previous = latest.get((project, kind))
             if focusing and previous is not None:
-                old = session(project, previous)
-                status = old.controller.snapshot(previous)
-                if status.state != 'Finalized' or status.cleanup_required:
-                    raise ProjectError('The capture host is busy.', 409)
-                old.scratch.cleanup()
-                del sessions[project, previous]
-                del latest[project, kind]
+                retire_focus(project, previous)
 
             scratch = None
             with projects.capture_project(project, body['revision']) as folder:
@@ -268,8 +303,10 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
                     raise
 
             active = ProjectRun(controller, folder, scratch)
-            sessions[project, token] = active
-            latest[project, kind] = token
+            with guard:
+                sessions[project, token] = active
+                latest[project, kind] = token
+
             return jsonify(active.response(snapshot)), 201
 
     @api.get('/<uuid:run_id>')
@@ -308,17 +345,10 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
     def close_focus(project, run_id):
         object_fields(payload(), ())
         token = str(run_id)
-        with guard:
-            active = session(project, token)
-            if active.scratch is None:
-                raise ProjectError('This capture is a recorded project run.')
-            snapshot = active.controller.snapshot(token)
-            if snapshot.state != 'Finalized' or snapshot.cleanup_required:
-                raise ProjectError('Wait for the camera and OpenSync to stop before closing.', 409)
+        with admission:
+            if (project, token) not in closed_focus:
+                retire_focus(project, token)
 
-            active.scratch.cleanup()
-            del sessions[project, token]
-            latest.pop((project, 'sharpness'), None)
         return '', 204
 
     return api

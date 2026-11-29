@@ -6,17 +6,18 @@ Simulation covers the three image modes. Physical qualification requires the ope
 
 The Windows offline installation used Python 3.12.14 and
 `opencapture-0.3.0-py3-none-any.whl` with SHA-256
-`9480cf28b9b6333144cd1b2c9f21fc8b229455ac79f5f73faef8f9b5c3d648a5`.
+`4d6e8269058f3264c1c99754ec8d3ca8c5c834306e0c5de2cdfab5f305d90271`.
 The offline verifier installed this wheel with the hardware extra and
 copied the same bytes to `.venv/verified-wheel/` in the implementation
 worktree.
 
 The clean-install check used the following commands on Windows from the
-implementation worktree. The temporary environment can be recreated.
+implementation worktree, with an isolated temporary Windows profile.
+The temporary environment can be recreated.
 The simulation output under `.venv/verified-wheel/four-camera` is retained.
 
 ```powershell
-$check = Join-Path $PWD '.venv\i-n5c9ipal'
+$check = Join-Path $PWD '.venv\i-ipjh7dwv'
 $envDir = Join-Path $check 'e'
 $py = Join-Path $envDir 'Scripts\python.exe'
 $cli = Join-Path $envDir 'Scripts\opencapture.exe'
@@ -25,10 +26,10 @@ $wheelhouse = Join-Path $PWD '.venv\wheelhouse'
 $env:OPENCAPTURE_PROFILE_ROOT = Join-Path $check 'profiles'
 $env:OPENCAPTURE_HOST_LOCK = Join-Path $check 'host.lock'
 .\.venv\python.exe -I -B -m venv $envDir
-& $py -I -m pip --isolated --disable-pip-version-check install --no-index --find-links $wheelhouse "${wheel}[hardware]"
+& $py -I -B -m pip --isolated --disable-pip-version-check install --no-index --find-links $wheelhouse "${wheel}[hardware]"
 & $py -I -B -m opencapture.assets
 $outputDir = Join-Path $PWD '.venv\verified-wheel\four-camera'
-$plan = Join-Path $outputDir 'run_42884a18fdb84b56b6901805d40c45d8\experiment.yaml'
+$plan = Join-Path $outputDir 'run_ba22497c8073466da9224e97fff3619a\experiment.yaml'
 & $cli validate $plan --projects $outputDir
 & $cli run $plan --simulate --projects $outputDir
 & $py -I -B -m opencapture serve --demo --projects (Join-Path $check 'demo') --port 5107
@@ -37,19 +38,29 @@ $plan = Join-Path $outputDir 'run_42884a18fdb84b56b6901805d40c45d8\experiment.ya
 The installed CLI produced 2 single-exposure, 16 A/B and 2
 autocorrelation TIFFs in the three mode checks. A separate four-camera
 run confirmed every TIFF's pixels, bit depth and ImageDescription
-against its CSV row. Run `d834c555-5b57-4e41-8e75-49ba1037d0f2`
+against its CSV row. Run `9acaf148-0f41-4542-9108-6574254d9407`
 saved two pairs per camera using Mono8, Mono10, Mono12 and Mono16.
 The original `images/cam3/pair_000002_b.tif` contained the 16-bit
 pixels `[[3, 2], [4, 65535]]`. The retained dataset is
-`.venv/verified-wheel/four-camera/run_ba22497c8073466da9224e97fff3619a`.
+`.venv/verified-wheel/four-camera/run_32fb92bf5d2e4e33ba37234205213446`.
 
-Eight installed Flask workflow tests passed. They covered CLI replay of
-the browser plan, physical-start waiting, waveform rejection, stop and
-reconnect during a stalled image read, original TIFF downloads across
-confirmation, Sharpness feedback, and camera recovery time. The installed
-server printed its Flask startup banner. Windows denied the loopback HTTP
-request with error 10013. Live browser regressions remain pending on a host
-with Playwright and loopback access.
+The installed project, capture and calibration suites ran 48 tests in
+52.017 seconds. There were 47 passes and one skip. Flask's test client
+exercised the workspace routes, including replaying a browser plan through
+the installed CLI and comparing the resulting TIFFs and index.
+
+The installed server started at `http://127.0.0.1:5107/`. Windows denied
+the loopback HTTP request with error 10013. The current Playwright tests
+could not start because the package was unavailable. The previous wheel
+at commit `b4ecbbd78c8858eb1c5e956098f5195840c1bf08` has separate
+operator evidence for the installed Edge scenario and five browser
+regressions. A live browser run on this wheel remains open.
+
+The source fixture suite ran 302 tests in 367.361 seconds with 10 skips.
+The asset manifests verified 21 vendor files and nine starter files.
+All 94 packaged application files matched the worktree byte for byte.
+Node checked the syntax of both changed JavaScript modules. Ruff was
+unavailable for the configured format and lint checks.
 
 ## Physical qualification
 
@@ -58,6 +69,8 @@ For the shortest bench run, launch the installed app with `serve --port
 
 1. Unplug the Pico. Refresh **Assign Cameras**, select the Basler by
    serial, and save its camera profile, wired trigger input and slot.
+   Enter the measured trigger delay and jitter in the assigned profile
+   for timestamp-based Single exposure and Autocorrelation alignment.
 2. Connect the Pico. Refresh **Assign Synchronizers**, check the raw
    identity, and save the synchronizer, illumination and output assignments.
 3. Choose **Single exposure**, software start, 5 Hz and a supported exposure.
@@ -67,8 +80,11 @@ For the shortest bench run, launch the installed app with `serve --port
    After the first TIFF appears, stop, check the terminal status and open
    the original image. Repeat with two samples and allow normal completion.
 
-The fixture suite ran 293 tests in 397.277 seconds with 10 skips. The
-physical checks below require the operator's devices.
+The fresh installation enumerated Basler's `ProducerU3V.cti` and
+`ProducerGEV.cti` and returned zero devices. Earlier operator evidence
+for commit `a3e40cdb5fbb94a8a15d5ffc0aacda40e9b1fe31` records a
+Basler USB3 acA2500-60um, serial 40190752, assigned to cam0 on Line1
+with the Pico disconnected. The following checks remain open for this wheel.
 
 | Physical check | Procedure and evidence to retain | Current evidence |
 | --- | --- | --- |
@@ -85,7 +101,25 @@ physical checks below require the operator's devices.
 | Sharpness | Open **Utilities → Sharpness**, select the assigned camera, and verify the indicated illumination. Adjust focus while watching the preview and gradient score. Close, confirm stop, then start a fresh experiment. | Awaiting bench |
 | Calibration | Use the measured wiring with `--calibration-hardware`. Exercise timed and triggered capture, inspect a saved group and confirm stop and exposure restoration on exit. | Awaiting bench |
 
-The supplied acA2500-60um capability fixture (serial 40190752) exposes Line1 for triggering and FrameStart as its only counter source. For this configuration, qualify Single exposure first. The app requires FrameStartOvertrigger events and CounterValue chunks. During capture, the frame index points to unpaired originals. For Single exposure, a clean finite completion with contiguous chunks and exact counts on every camera confirms the sample numbers. An abort, gap or overtrigger leaves the images unpaired. Allow space for a second copy of the images during confirmation. For Double Exposure on a capable model, enter the qualified trigger jitter in its camera profile and verify the reported timestamp tick frequency. Choose distinct A-to-B and between-pair intervals. The timestamps on each camera must corroborate the programmed spacing before the app publishes A/B roles. Disconnect one camera input for an edge on a controlled bench run and check that the interrupted sequence leaves every image unpaired. Calibration has its own counter and timing requirements.
+The acA2500-60um fixture for serial 40190752 exposes Line1 for triggering
+and FrameStart as its only counter source. Qualify Single exposure first.
+The app requires FrameStartOvertrigger events and CounterValue chunks.
+The idle node scan found TimestampLatch and TimestampLatchValue. Triggered
+timestamp readings and their uncertainty still require bench measurement.
+
+For Single exposure and Autocorrelation, measure trigger delay and jitter
+relative to the exposure-start timestamp. Enter both in the camera profile.
+Check alignment across cameras and over the intended run duration.
+OpenCapture confirms samples using common trigger windows, the free-run
+cadence when applicable, and final frame counts. The index points to
+unpaired originals until confirmation. An abort, gap or overtrigger
+leaves them unpaired. Allow space for a second copy during confirmation.
+
+For Double Exposure on a capable model, verify the input-edge counter,
+timestamp tick frequency, and trigger jitter. Choose distinct A-to-B
+and between-pair intervals. Disconnect one camera input for an edge on
+a controlled bench run. Check that the reported timing conflict stops
+the sequence and that the affected TIFFs remain unpaired.
 
 Retain the effective YAML, run report, frame index and an original image for each mode tested. The report identifies the capture source, applied SCPI transcript, camera setting readbacks, overtrigger-event support, timestamps and terminal status. Programmed timing is recorded in microseconds. Attach the measured timings to the bench record.
 

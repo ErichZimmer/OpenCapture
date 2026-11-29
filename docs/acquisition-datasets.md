@@ -121,19 +121,31 @@ failure.
 Basler counters observe local camera inputs or accepted FrameStart events.
 A pulse that misses a camera input leaves no gap in its local counter.
 During a physical run, each stream's TIFFs are therefore indexed as
-unpaired through the end of a finite sequence. Double Exposure also
-checks the intervals between exposure timestamps on each camera. The
+unpaired through the end of a finite sequence.
+
+For Single exposure and Autocorrelation, OpenCapture brackets each
+camera's timestamp latch on the host clock before arming and after reading
+a frame. It interpolates the exposure time between those two latches and
+applies the camera profile's measured trigger delay and jitter. Trigger
+windows must overlap across all cameras for a sample and be distinct from
+the preceding sample. Free-run windows must also support the programmed
+cadence. Qualify the timing uncertainty for the longest intended run.
+A lone camera recording irregular external triggers has no independent
+sample reference. Repeated exposures from that setup stay unpaired.
+
+Double Exposure checks the intervals between exposure timestamps on each
+camera. The
 A-to-B interval must match the programmed interframe time within twice
 the qualified trigger jitter plus one camera clock tick. The interval
 between pairs must be distinguishable from A-to-B. Free-run capture also
 checks that interval against the programmed period minus the interframe
-time. A timing fault leaves every provisional image unpaired and the run
-reports failure, even when all frame counts match.
+time. A timing conflict requests a stop and drain immediately. Every
+provisional image stays unpaired and the report retains the measured fault.
 
 After a verified completion the writer prepares the numbered TIFFs,
 atomically replaces the index, then removes the unpaired copies. The
-viewer resolves downloads using the run folder, camera and acquisition
-order. An open download finishes from its original file handle.
+project tree and viewer resolve images using the run folder, camera and
+acquisition order. An open download finishes from its original file handle.
 Allow disk space for both copies during confirmation. A missing frame,
 overtrigger or early stop preserves the indexed unpaired images. Double
 Exposure requires an input-edge counter on every camera.
@@ -210,8 +222,11 @@ fresh writer connection, with the same deadline per attempt. An exact
 match confirms publication. If the report differs or is absent, the
 controller attempts to publish a failure report and exposes the failure
 through the CLI and snapshot. Unavailable storage can leave the previous
-report on disk. After storage recovers, use **Retry cleanup** on that run to publish its final report. The host can accept a new capture once its devices and writer have closed. A TIFF published before an interrupted index append
-stays in the dataset.
+report on disk. After storage recovers, use **Retry cleanup** on that run.
+It reconciles outstanding TIFFs and retained arrays, recounts the index,
+and publishes the corrected report with the original failure. The host can
+accept a new capture once its devices and writer have closed. A TIFF
+published before an interrupted index append stays in the dataset.
 
 Each new run checks for a fresh quiescent device before programming.
 Only observed execution, a confirmed idle finish and exact valid frame

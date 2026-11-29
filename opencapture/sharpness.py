@@ -33,7 +33,8 @@ def focus_plan(folder, roots, slot):
     camera = cameras[0]
     profile = camera['profile']
     minimum_spacing = Fraction(str(profile.get('minInterframeUs') or 0))
-    interval_us = max(camera_recovery_us(camera), minimum_spacing)
+    light_spacing = Fraction(str(laser.get('minSeparationUs') or 0))
+    interval_us = max(camera_recovery_us(camera), minimum_spacing, light_spacing)
     maximum_rate = Fraction(1_000_000) / interval_us
     camera_rate = float(maximum_rate)
     if Fraction(str(camera_rate)) > maximum_rate:
