@@ -571,6 +571,7 @@ class CaptureWorkflowTests(unittest.TestCase):
     def test_sharpness_rate_allows_camera_recovery(self):
         catalog = self.folder / 'opensync.json'
         definitions = json.loads(catalog.read_bytes())
+        definitions['profiles'][0]['clockDriftPpm'] = 100
         definitions['cameraProfiles'][0].update(blindTimeUs=100_000, maxExposureUs=500_000)
         catalog.write_text(json.dumps(definitions), encoding='utf-8')
         self.settings.update(exposureUs=500_000)
@@ -583,7 +584,7 @@ class CaptureWorkflowTests(unittest.TestCase):
             folder = Path(status['output_directory'])
             plan = yaml.safe_load((folder / 'experiment.yaml').read_bytes())
             frequency = plan['capture']['repetition_frequency_hz']
-            self.assertLessEqual(frequency, 1_000_000 / 600_000)
+            self.assertLessEqual(frequency, 999_900 / 600_000)
         finally:
             self.client.post(url + '/stop', json={})
             self.wait(url, lambda row: row['state'] == 'Finalized')

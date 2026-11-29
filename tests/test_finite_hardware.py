@@ -367,7 +367,7 @@ class FiniteHardwareTests(unittest.TestCase):
             patch.dict(os.environ, OPENCAPTURE_HOST_LOCK=str(self.root / 'host.lock')),
             patch.object(first, 'write', disconnect),
             patch('opencapture.acquisition_hardware.Serial', side_effect=[first, moved]) as connect,
-            patch('opencapture.__main__._adapter_registry', return_value=None),
+            patch('opencapture.adapter_registry.AdapterRegistry.installed', return_value=None),
             redirect_stdout(io.StringIO()),
             redirect_stderr(io.StringIO()),
         ):
@@ -400,7 +400,7 @@ class FiniteHardwareTests(unittest.TestCase):
         replay.values[':DEV:STAT'] = 'PROGRAM FAILURE'
         with (
             patch('opencapture.acquisition_hardware.Serial', return_value=replay) as reconnect,
-            patch('opencapture.__main__._adapter_registry', return_value=None),
+            patch('opencapture.adapter_registry.AdapterRegistry.installed', return_value=None),
             redirect_stdout(io.StringIO()),
             redirect_stderr(io.StringIO()),
         ):
@@ -539,7 +539,7 @@ class FiniteHardwareTests(unittest.TestCase):
         args = ['run', str(self.root / 'plan.yaml'), '--projects', str(self.root)]
         with (
             patch('opencapture.acquisition_hardware.Serial', return_value=port),
-            patch('opencapture.__main__._adapter_registry', return_value=None),
+            patch('opencapture.adapter_registry.AdapterRegistry.installed', return_value=None),
             patch.dict(os.environ, OPENCAPTURE_HOST_LOCK=str(self.root / 'lock')),
             redirect_stdout(io.StringIO()),
             redirect_stderr(io.StringIO()),
@@ -561,19 +561,39 @@ class FiniteHardwareTests(unittest.TestCase):
         pico = self.devices[0] | {'serial': 'XYZ', 'name': 'OpenSync', 'connected': True}
         scanner = Mock()
         scanner.scan.return_value = ([pico], [])
+        camera = {
+            'id': 'gentl:Basler:S123',
+            'vendor': 'Basler',
+            'model': 'ace',
+            'name': 'Basler ace',
+            'serial': 'S123',
+            'connection': 'USB3',
+            'port': 'USB',
+        }
         cameras = Mock()
-        cameras.scan.return_value = ([], [])
+        cameras.scan.return_value = ([camera], [])
         cameras.producer_paths.return_value = []
         registry.load.side_effect = {'opensync': scanner, 'genicam': cameras}.__getitem__
         devices_url = url + '/devices'
-        self.assertEqual(client.get(devices_url).status_code, 200)
+        assignment = {
+            'deviceId': camera['id'],
+            'slot': 'cam0',
+            'profileId': 'camera-ace2',
+        }
 
-        release = threading.Event()
+        def refresh():
+            return client.get(devices_url)
+
+        def save():
+            return client.put(url + '/cameras', json={**body, 'cameras': [assignment]})
+
+        self.assertEqual(refresh().status_code, 200)
+        release = threading.Semaphore(0)
 
         def scan():
-            if not release.wait(8):
+            if not release.acquire(timeout=8):
                 raise TimeoutError('Fixture scan was never released.')
-            return [pico], []
+            return [pico | {'firmware': f'scan-{scanner.scan.call_count}'}], []
 
         scanner.scan.side_effect = scan
         capture = create_app(
@@ -595,9 +615,31 @@ class FiniteHardwareTests(unittest.TestCase):
                 busy = capture.post(url + '/capture/' + str(uuid4()), json=body)
                 self.assertEqual(busy.status_code, 409, busy.data)
             finally:
-                release.set()
+                release.release()
 
-        self.assertEqual(client.get(devices_url).status_code, 200)
+            for count, request in ((2, refresh), (3, save)):
+                if request is save:
+                    self.assertEqual(save().status_code, 503)
+                    release.release()
+
+                # Wait for the completed inventory to be visible in the
+                # cache before issuing the operator's next forced refresh.
+                expected = f'scan-{count}'
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    cached = client.get('/api/adapters').get_json()
+                    if cached['devices'][0].get('firmware') == expected:
+                        break
+                    time.sleep(0.01)
+
+                self.assertEqual(cached['devices'][0]['firmware'], expected)
+                reply = request()
+                self.assertEqual(reply.status_code, 200, reply.data)
+                self.assertEqual(scanner.scan.call_count, count)
+
+        saved = client.get(url).get_json()['project']
+        self.assertEqual(saved['cameras'], [assignment])
+        body['revision'] = saved['revision']
         run_url = url + '/capture/' + str(uuid4())
         accepted = capture.post(run_url, json=body)
         self.assertEqual(accepted.status_code, 201, accepted.data)

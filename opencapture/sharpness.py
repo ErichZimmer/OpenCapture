@@ -11,7 +11,7 @@ from PIL import Image
 
 from .dataset import open_dataset_input
 from .experiment import project_experiment, resolve_experiment
-from .sequence import camera_recovery_us
+from .sequence import camera_recovery_us, sync_period_tolerance
 from .validation import ProjectError
 
 
@@ -33,19 +33,26 @@ def focus_plan(folder, roots, slot):
     camera = cameras[0]
     profile = camera['profile']
     minimum_spacing = Fraction(str(profile.get('minInterframeUs') or 0))
-    light_spacing = Fraction(str(laser.get('minSeparationUs') or 0))
-    interval_us = max(camera_recovery_us(camera), minimum_spacing, light_spacing)
+    interval_us = max(camera_recovery_us(camera), minimum_spacing)
     maximum_rate = Fraction(1_000_000) / interval_us
-    camera_rate = float(maximum_rate)
-    if Fraction(str(camera_rate)) > maximum_rate:
-        camera_rate = nextafter(camera_rate, 0)
+    if profile.get('maxFrameRateHz') is not None:
+        maximum_rate = min(maximum_rate, Fraction(str(profile['maxFrameRateHz'])))
+
+    maximum_rate *= 1 - sync_period_tolerance(sync['profile'])
+    light_spacing = laser.get('minSeparationUs')
+    if light_spacing:
+        light_rate = Fraction(1_000_000) / Fraction(str(light_spacing))
+        maximum_rate = min(maximum_rate, light_rate)
+
+    rate_limit = float(maximum_rate)
+    if Fraction(str(rate_limit)) > maximum_rate:
+        rate_limit = nextafter(rate_limit, 0)
 
     frequency = max(2, laser.get('minFrequencyHz') or 0)
     limits = (
         laser.get('maxFrequencyHz'),
         laser.get('fundamentalFrequencyHz'),
-        profile.get('maxFrameRateHz'),
-        camera_rate,
+        rate_limit,
     )
     frequency = min(frequency, *(value for value in limits if value is not None))
     document['capture'].update(

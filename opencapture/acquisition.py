@@ -498,7 +498,7 @@ class _Run:
         self.sample_start_windows = []
         self.last_quiet_ns = None
         self.software_start_sent = False
-        self.physical_quiet_queries = []
+        self.prestart_quiet_queries = []
         self.last_active_query_ns = None
         self.status_lost = False
         self.first_waveform_ns = None
@@ -1035,13 +1035,13 @@ class _Run:
         latched_abort = previous == status == 'ABORTED' and not self.stop_sent
         if (
             (status == 'IDLE' or latched_abort)
-            and self.capture['start'] == 'physical'
+            and (self.capture['start'] == 'physical' or self.software_start_sent)
             and self.state in ('Armed', 'Acquiring', 'Draining')
             and not self.started
         ):
             # The status applied somewhere between request and reply. A
-            # buffered physical run must fit wholly between idle queries.
-            self.physical_quiet_queries.append((before_query_ns, perf_counter_ns()))
+            # buffered waveform must fit wholly between quiet queries.
+            self.prestart_quiet_queries.append((before_query_ns, perf_counter_ns()))
 
         if active:
             if not self.status_lost:
@@ -1727,12 +1727,12 @@ class _Run:
                 observed = self.last_active_query_ns or 0
                 cutoff = observed if cutoff is None else min(cutoff, observed)
 
-            for requested, received in self.physical_quiet_queries:
+            for requested, received in self.prestart_quiet_queries:
                 if self.first_waveform_ns is None or received < self.first_waveform_ns:
                     continue
 
                 if self.last_active_query_ns is not None:
-                    self.fault('Camera timing precedes the confirmed physical start.')
+                    self.fault('Camera timing precedes the observed OpenSync execution.')
                     through = 0
                 else:
                     # A complete short run can fit between idle polls.

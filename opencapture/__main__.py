@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 import signal
+import subprocess
 import sys
 from functools import partial
 from importlib import import_module
@@ -17,14 +18,14 @@ from .acquisition_hardware import HardwareDevices
 from .adapter_registry import ADAPTER_EXPORTS, AdapterRegistry
 from .app import create_app
 from .capture_rig import BaslerOpenSyncRig, FixtureRig
-from .discovery import DeviceInventory
+from .discovery import DISCOVERY_TIMEOUT
 from .experiment import load_experiment
 from .hardware import hardware_rig_factory
 from .host import capture_lock_path
 from .project_folders import app_data_root, default_project_root
 from .simulated_acquisition import SimulatedDevices
 from .store import ROOT
-from .user_state import MANIFEST, UserState
+from .user_state import UserState
 from .validation import ProjectError
 
 
@@ -71,7 +72,7 @@ def main(argv=None):
 
             print(json.dumps(plan.as_dict(), indent=2))
         elif args.command == 'devices':
-            print(json.dumps(_discover_devices(), indent=2))
+            return _discover_devices()
         else:
             _serve(serve, args)
     except (OSError, ProjectError, Timeout) as error:
@@ -81,7 +82,8 @@ def main(argv=None):
 def _run_capture(plan, roots, simulate):
     devices = SimulatedDevices
     if not simulate:
-        devices = partial(HardwareDevices, registry=_adapter_registry())
+        registry = AdapterRegistry.installed(app_data_root())
+        devices = partial(HardwareDevices, registry=registry)
 
     controller = AcquisitionController(
         roots,
@@ -177,17 +179,41 @@ def _finish_cleanup(controller, snapshot):
             signal.signal(signal.SIGINT, interrupt)
 
 
-def _adapter_registry():
-    state_root = app_data_root()
-    if (state_root / MANIFEST).exists():
-        return AdapterRegistry(UserState(state_root, initialize=False))
-    return None
-
-
 def _discover_devices():
-    lock = capture_lock_path(state_root=app_data_root())
-    inventory = DeviceInventory(lock, _adapter_registry())
-    return inventory.snapshot(refresh=True)
+    state_root = app_data_root()
+    lock = capture_lock_path(state_root=state_root)
+    command = [
+        sys.executable,
+        '-B',
+        '-m',
+        'opencapture.discovery',
+        str(state_root),
+        str(lock),
+        str(Path.cwd()),
+    ]
+
+    # Use this installation for the worker. run() kills and reaps the
+    # scanner on timeout, including when a vendor ignores SIGTERM.
+    try:
+        result = subprocess.run(
+            command,
+            cwd=Path(__file__).resolve().parents[1],
+            capture_output=True,
+            text=True,
+            timeout=DISCOVERY_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired as error:
+        message = 'Device discovery timed out. The scanner was stopped.'
+        raise ProjectError(message) from error
+
+    if result.returncode:
+        message = result.stderr.strip() or (
+            f'Discovery scanner exited with code {result.returncode}.'
+        )
+        raise ProjectError(message)
+
+    sys.stderr.write(result.stderr)
+    print(result.stdout, end='')
 
 
 def _serve_options(parser):

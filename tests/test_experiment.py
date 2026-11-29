@@ -156,6 +156,54 @@ class ExperimentTests(unittest.TestCase):
         plan = self.resolve().as_dict()
         self.assertEqual(plan['cameras'][0]['expected_frames'], 6)
 
+    def test_shortest_qualified_trigger_interval_meets_camera_limits(self):
+        capture = self.document['capture']
+        camera = self.document['cameras'][0]
+        self.document['opensync']['profile']['clockDriftPpm'] = 100
+        capture.update(samples=2, repetition_frequency_hz=4)
+
+        # The tighter gap is A to B in one case and B to the next A
+        # in the other. Both can shorten from 100,000 to 99,990 µs.
+        for spacing in (100_000, 150_000):
+            capture['interframe_us'] = spacing
+            for field, limit, diagnostic in (
+                ('blindTimeUs', 99_700, 'finish recovery'),
+                ('minInterframeUs', 100_000, 'trigger spacing'),
+                ('maxFrameRateHz', 10, 'frame rate'),
+            ):
+                with (
+                    self.subTest(spacing=spacing, limit=field),
+                    patch.dict(camera['profile'], {field: limit}),
+                    self.assertRaisesRegex(ProjectError, diagnostic),
+                ):
+                    self.resolve()
+
+            with patch.dict(camera['profile'], {'blindTimeUs': 99_690}):
+                plan = self.resolve().as_dict()
+                self.assertEqual(plan['cameras'][0]['expected_frames'], 4)
+
+    def test_external_period_bounds_late_b_and_early_next_a(self):
+        self.document['capture'].update(
+            timing='hardware',
+            samples=2,
+            interframe_us=150_000,
+            trigger_delay_us=10_000,
+        )
+        sync = self.document['opensync']
+        sync['trigger'] = ['rising']
+        sync['profile']['clockDriftPpm'] = 100
+        sync['laser_profile']['minFrequencyHz'] = 4
+
+        camera = self.document['cameras'][0]
+        camera['exposure_us'] = 99_984
+        with self.assertRaisesRegex(ProjectError, 'sample period'):
+            self.resolve()
+
+        # The last B can slip 16 µs and the next A can advance 1 µs.
+        camera['exposure_us'] = 99_983
+        plan = self.resolve().as_dict()
+        self.assertEqual(plan['cameras'][0]['expected_frames'], 4)
+
     def test_repeated_exposures_accept_the_camera_frame_rate_limit(self):
         capture = self.document['capture']
         capture.update(mode='single_exposure', samples=2)

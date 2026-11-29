@@ -106,6 +106,9 @@ offsets must preserve the programmed spacing between light pulses.
   finish. The camera frame-rate limit applies to the shortest interval
   between triggers. For one pair, this is the A–B spacing. For repeated
   pairs, the planner also checks the interval from B to the next A.
+  Recovery, minimum trigger spacing and maximum frame rate use the shortest
+  interval allowed by the OpenSync period tolerance. At 100 ppm, a programmed
+  100000 µs gap can be as short as 99990 µs.
   Illumination spacing is checked across repeated samples as well.
 - `timing: hardware` requires one active OpenSync trigger input
   (`rising` or `falling`). Omit the repetition frequency. Optional
@@ -119,7 +122,9 @@ offsets must preserve the programmed spacing between light pulses.
   exposures together. The laser’s minimum frequency sets the longest
   interval between samples. If the profile specifies a positive minimum,
   validation checks camera recovery, trigger spacing and illumination
-  timing at that interval.
+  timing at that interval. The external sample period is independent of the
+  OpenSync clock. For camera recovery, the planner allows the last edge in
+  one sample to arrive late and the first edge in the next to arrive early.
 - `start` independently selects `software` (default) or `physical` run
   start. `on_overtrigger` accepts `stop` (default) or `continue`.
   In the workspace, select **Preferences → Continue after frame count

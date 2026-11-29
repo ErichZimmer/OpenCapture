@@ -1,18 +1,25 @@
 import csv
+import json
 import os
 import struct
+import sys
 import threading
 from concurrent.futures import wait
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
 
 from filelock import FileLock, Timeout
 
+from .adapter_registry import AdapterRegistry
 from .host import start_device_operation
 from .opensync_adapter import exchange_scpi
 from .validation import ProjectError
 
 DISCOVERY_TIMEOUT = 5.0
+HOST_BUSY = (
+    'The capture host is busy. '
+    'Stop the camera utility before refreshing devices.'
+)
 
 
 def opensync_identity(reply):
@@ -168,6 +175,11 @@ def scan_genicam():
     return list(devices.values()), issues
 
 
+def scan_registered_devices(state_root, lock_path):
+    adapters = AdapterRegistry.installed(state_root)
+    return DeviceInventory(lock_path, adapters).refresh()
+
+
 class DeviceInventory:
     def __init__(self, lock_path, adapters=None):
         self.adapters = adapters
@@ -181,19 +193,21 @@ class DeviceInventory:
             if self.latest is not None and not refresh:
                 return self.latest
 
-            if self.pending is None or self.pending.done():
-                self.pending = start_device_operation(self._refresh, 'device-discovery')
+            if self.pending is None:
+                self.pending = start_device_operation(self.refresh, 'device-discovery')
             pending = self.pending
 
         done, _ = wait([pending], timeout=DISCOVERY_TIMEOUT)
         if done:
+            # A timed-out scan stays available for the next Refresh.
+            with self.lock:
+                if self.pending is pending:
+                    self.pending = None
+
             try:
                 return pending.result()
             except Timeout:
-                message = (
-                    'The capture host is busy. '
-                    'Stop the camera utility before refreshing devices.'
-                )
+                message = HOST_BUSY
                 status = 409
         else:
             message = 'Device discovery is still pending. Refresh after the scan finishes.'
@@ -209,7 +223,7 @@ class DeviceInventory:
             'producers': [],
         }
 
-    def _refresh(self):
+    def refresh(self):
         result = {
             'devices': [],
             'cameraDevices': [],
@@ -247,3 +261,17 @@ class DeviceInventory:
                 result['issues'].extend(f'{label}: {issue}' for issue in issues)
             except Exception as error:
                 result['issues'].append(f'{label}: {error}')
+
+
+if __name__ == '__main__':
+    state_root, lock_path, caller_directory = map(Path, sys.argv[1:])
+    try:
+        os.chdir(caller_directory)
+        with redirect_stdout(sys.stderr):
+            inventory = scan_registered_devices(state_root, lock_path)
+    except Timeout:
+        sys.exit(HOST_BUSY)
+    except (OSError, ProjectError) as error:
+        sys.exit(str(error))
+
+    print(json.dumps(inventory, indent=2))

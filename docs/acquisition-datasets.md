@@ -144,8 +144,9 @@ This excludes the time spent waiting for the firmware's reply and error
 acknowledgement. If a software-started burst finishes between polls, the
 START write completion and the first post-start IDLE bound its trigger
 window. The adapter records the transmission timestamp before reading
-the firmware acknowledgement. A later active status
-establishes execution. A later IDLE alone cannot extend the window.
+the firmware acknowledgement. When a later active status establishes
+execution, an earlier quiet reply still bounds its start. An exposure
+that predates or overlaps that reply stays unpaired.
 
 For physical start, wait for **Armed** before pressing Run. The adapter
 records when OpenSync acknowledges enabling its clock. An exposure with

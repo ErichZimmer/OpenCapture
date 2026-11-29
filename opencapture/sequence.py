@@ -61,7 +61,12 @@ def camera_recovery_us(camera):
     return latest_close + _exact_number(camera['profile'].get('blindTimeUs'))
 
 
-def _exposure_window(camera, capture, period):
+def sync_period_tolerance(profile):
+    bound = _exact_number(profile.get('clockDriftPpm'))
+    return Fraction(bound, 1_000_000)
+
+
+def _exposure_window(camera, capture, period, tolerance):
     profile = camera['profile']
     _check_range(
         'Exposure',
@@ -73,12 +78,21 @@ def _exposure_window(camera, capture, period):
     latest_open, earliest_close, latest_close = _shutter_window(camera)
     paired = capture['mode'] == 'double_exposure_ab'
     last_trigger = capture['interframe_us'] if paired else 0
-    intervals = [last_trigger] if paired else []
+    minimum_scale = 1 - tolerance
+    intervals = [last_trigger * minimum_scale] if paired else []
+
     if period is not None:
-        if last_trigger + latest_close > period:
+        gap = (period - last_trigger) * minimum_scale
+        if capture['timing'] == 'hardware':
+            # The external sample period is on the host time scale.
+            # Bound a late last edge and an early next first edge.
+            delay = capture['trigger_delay_us'] or 0
+            gap = period - last_trigger - tolerance * (last_trigger + 2 * delay)
+
+        if latest_close > gap:
             raise ProjectError('The exposures exceed the sample period.')
         if capture['samples'] > 1:
-            intervals.append(period - last_trigger)
+            intervals.append(gap)
 
     if intervals:
         shortest = min(intervals)
@@ -277,11 +291,14 @@ def plan_sequence(capture, cameras, opensync):
     durations = _pulse_durations(laser, pulses)
     _validate_light_timing(capture, laser, light_outputs, durations, period)
 
-    windows = [_exposure_window(camera, capture, period) for camera in cameras]
+    tolerance = sync_period_tolerance(opensync['profile'])
+    windows = [
+        _exposure_window(camera, capture, period, tolerance)
+        for camera in cameras
+    ]
+
     # Convert the guaranteed host-time shutter window to OpenSync units.
     # Each A/B pulse is relative to its own camera trigger.
-    bound = _exact_number(opensync['profile'].get('clockDriftPpm'))
-    tolerance = Fraction(bound, 1_000_000)
     common_window = (
         max(start for start, _ in windows) / (1 - tolerance),
         min(end for _, end in windows) / (1 + tolerance),

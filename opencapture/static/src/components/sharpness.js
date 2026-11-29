@@ -75,6 +75,25 @@ export async function showSharpness(workspace, trigger) {
         return snapshot;
     }
 
+    async function readSubmission(token) {
+        try {
+            return await request(path + '/' + token);
+        } catch (error) {
+            if (error.status !== 404) {
+                throw error;
+            }
+
+            const active = await restoreActive(null);
+            if (!active || active.run_id === token) {
+                throw error;
+            }
+
+            // Reserve the missing UUID before adopting another session.
+            // A delayed Start for this submission must observe its stop.
+            return stopRun(token);
+        }
+    }
+
     async function poll() {
         clearTimeout(timer);
         if (!run || closing || stopping) {
@@ -83,7 +102,7 @@ export async function showSharpness(workspace, trigger) {
 
         const token = run.run_id;
         try {
-            const snapshot = await request(path + '/' + token);
+            const snapshot = await readSubmission(token);
             if (closing || stopping || run?.run_id !== token) {
                 return;
             }
@@ -186,23 +205,6 @@ export async function showSharpness(workspace, trigger) {
     }
 
     async function requestStop() {
-        if (run.state === 'Awaiting capture host') {
-            const submitted = run.run_id;
-            try {
-                const status = await request(path + '/' + submitted);
-                if (status?.run_id !== submitted) {
-                    throw new Error('The capture host did not confirm the submitted Sharpness ID.');
-                }
-
-                run = await restoreActive(status);
-            } catch (error) {
-                if (error.status !== 404) {
-                    throw error;
-                }
-                // Stop reserves an unknown UUID against delayed admission.
-            }
-        }
-
         const token = run.run_id;
         const stopped = await stopRun(token);
         run = await restoreActive(stopped);

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
@@ -24,6 +25,8 @@ from opencapture.__main__ import main
 from opencapture.acquisition import AcquisitionController, Frame, _serve_writer
 from opencapture.adapter_registry import AdapterRegistry
 from opencapture.dataset import RunDataset, read_frame
+from opencapture.discovery import scan_registered_devices
+from opencapture.host import capture_host_lock
 from opencapture.simulated_acquisition import SimulatedDevices
 from opencapture.user_state import UserState
 from tests.test_acquisition import (
@@ -213,7 +216,7 @@ class CommandTests(unittest.TestCase):
         self.path.write_text(yaml.safe_dump(document), encoding='utf-8')
 
         with (
-            patch('opencapture.__main__._adapter_registry', return_value=None),
+            patch.object(AdapterRegistry, 'installed', return_value=None),
             patch('opencapture.__main__.HardwareDevices', ProvisionalCameraRig),
             patch.dict(os.environ, OPENCAPTURE_HOST_LOCK=str(self.root / 'host.lock')),
             redirect_stdout(io.StringIO()) as output,
@@ -557,7 +560,7 @@ class CommandTests(unittest.TestCase):
                 with (
                     redirect_stdout(output),
                     patch('opencapture.__main__.create_app') as create,
-                    patch('opencapture.__main__.DeviceInventory') as discover,
+                    patch('opencapture.__main__._discover_devices') as discover,
                     patch('opencapture.__main__.UserState') as state,
                     patch('serial.Serial') as serial,
                 ):
@@ -759,29 +762,23 @@ class CommandTests(unittest.TestCase):
         document['capture'].update(mode='autocorrelation', interframe_us=300)
         self.assert_invalid(yaml.safe_dump(document))
 
-    def test_devices_uses_identity_query_and_closes_port(self):
+    def test_discovery_worker_uses_identity_query_and_closes_port(self):
         lock = self.root / 'host.lock'
         port = SimpleNamespace(vid=0x2E8A, pid=0x000A, device='fixture')
         with (
-            patch.object(Path, 'home', return_value=self.root),
-            patch.dict(os.environ, {'OPENCAPTURE_HOST_LOCK': str(lock)}),
             patch('serial.tools.list_ports.comports', return_value=[port]),
             patch('serial.Serial') as serial,
             patch('opencapture.discovery.basler_producers', return_value=[]),
-            patch('opencapture.__main__.create_app') as create,
-            redirect_stdout(io.StringIO()) as output,
         ):
             connection = serial.return_value.__enter__.return_value
             reply = io.BytesIO(b'OpenPIV,OpenSync,abc,v1;0,"OK"\r\n')
             connection.read.side_effect = reply.read
-            main(['devices'])
+            result = scan_registered_devices(self.root / '.opencapture', lock)
 
-        result = json.loads(output.getvalue())
         self.assertEqual(result['devices'][0]['serial'], 'abc')
         self.assertEqual(result['cameraDevices'], [])
         connection.write.assert_called_once_with(b'*IDN?;:SYST:ERR?\r\n')
         serial.return_value.__exit__.assert_called_once()
-        create.assert_not_called()
         self.assertFalse((self.root / '.opencapture').exists())
 
     def test_devices_scans_the_indexed_adapter_without_changing_state(self):
@@ -793,14 +790,20 @@ class CommandTests(unittest.TestCase):
             "def camera_adapter():\n    raise AssertionError('Camera opened')\n",
             encoding='utf-8',
         )
-        AdapterRegistry(state).install('genicam', adapter)
+        registry = AdapterRegistry(state)
+        registry.install('genicam', adapter)
+        adapter.write_text(
+            "def scan():\n    return [], []\n\n"
+            "def synchronizer_adapter():\n    raise AssertionError('Port opened')\n",
+            encoding='utf-8',
+        )
+        registry.install('opensync', adapter)
         manifest = state.manifest()
         lock = self.root / 'host.lock'
 
         with (
             patch.object(Path, 'home', return_value=self.root),
             patch.dict(os.environ, {'OPENCAPTURE_HOST_LOCK': str(lock)}),
-            patch('serial.tools.list_ports.comports', return_value=[]),
             redirect_stdout(io.StringIO()) as output,
         ):
             main(['devices'])
@@ -811,6 +814,49 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(result['issues'], [])
         self.assertEqual(state.manifest(), manifest)
         self.assertEqual(state.verify(), len(manifest['files']))
+
+    def test_stalled_devices_command_exits_and_releases_host(self):
+        state = UserState(self.root / '.opencapture')
+        lock = self.root / 'host.lock'
+        entered = self.root / 'scan-started'
+        adapter = self.root / 'stalled.py'
+        adapter.write_text(
+            'import os\n'
+            'import signal\n'
+            'import time\n'
+            'from pathlib import Path\n\n'
+            'def scan():\n'
+            "    if os.name == 'posix':\n"
+            '        signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+            f'    Path({str(entered)!r}).touch()\n'
+            '    time.sleep(60)\n'
+            '    return [], []\n\n'
+            "def synchronizer_adapter():\n    raise AssertionError('Port opened')\n",
+            encoding='utf-8',
+        )
+        AdapterRegistry(state).install('opensync', adapter)
+
+        environment = {
+            **os.environ,
+            'HOME': str(self.root),
+            'USERPROFILE': str(self.root),
+            'OPENCAPTURE_HOST_LOCK': str(lock),
+        }
+        started = time.monotonic()
+        reply = subprocess.run(
+            [sys.executable, '-B', '-m', 'opencapture', 'devices'],
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+
+        self.assertTrue(entered.exists(), reply.stderr)
+        self.assertNotEqual(reply.returncode, 0)
+        self.assertIn('discovery timed out', reply.stderr)
+        self.assertLess(time.monotonic() - started, 20)
+        with capture_host_lock(lock) as acquired:
+            self.assertTrue(acquired.is_locked)
 
     def test_explicit_serve_and_legacy_flags(self):
         for argv in (['serve', '--port', '5107'], ['--port', '5107']):

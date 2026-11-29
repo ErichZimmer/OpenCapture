@@ -176,7 +176,7 @@ async function verifyRetiredFocus(page, focus, other) {
     }
 }
 
-async function verifyCompetingSharpnessStart(page, focus, projectUrl) {
+async function verifyCompetingSharpnessStart(page, focus, projectUrl, deliverSubmission) {
     const second = await page.context().newPage();
     try {
         await second.goto(page.url());
@@ -192,23 +192,40 @@ async function verifyCompetingSharpnessStart(page, focus, projectUrl) {
         const current = await second.request.get(projectUrl + '/capture/current');
         const active = (await current.json()).sharpness.run_id;
 
-        async function loseBusyReply(route) {
+        let submission;
+
+        async function loseStartResponse(route) {
             if (route.request().method() !== 'POST') {
                 await route.continue();
                 return;
             }
 
-            const rejected = await route.fetch();
-            assert.equal(rejected.status(), 409);
+            submission = route.request();
+            if (deliverSubmission) {
+                const rejected = await route.fetch();
+                assert.equal(rejected.status(), 409);
+            }
+
             await route.abort('failed');
         }
 
-        await second.route('**/capture/*', loseBusyReply);
+        await second.route('**/capture/*', loseStartResponse);
         await secondStart.click();
         await second.locator('html-import.oc-error').getByRole('button', {name: 'OK'}).click();
         await other.getByText('Mean squared image gradient', {exact: false}).waitFor();
         assert.ok(await secondStart.isDisabled());
         assert.ok(await other.getByRole('button', {name: 'Stop', exact: true}).isEnabled());
+        const selectedCamera = await other.getByRole('combobox').inputValue();
+        assert.equal(selectedCamera, await focus.getByRole('combobox').inputValue());
+
+        const replay = await second.request.post(
+            submission.url(),
+            {data: submission.postDataJSON()}
+        );
+        const receipt = await replay.json();
+        assert.equal(receipt.state, 'Finalized');
+        assert.equal(receipt.outcome, deliverSubmission ? 'failure' : 'abort');
+
         const stopped = second.waitForResponse(
             function stoppedActiveFocus(response) {
                 return response.url().endsWith('/' + active + '/stop') && response.status() === 200;
@@ -511,7 +528,8 @@ async function verifyInstalledWorkspace(url) {
         await page.getByRole('button', {name: 'Utilities', exact: true}).click();
         await page.getByRole('menuitem', {name: 'Sharpness', exact: true}).click();
         const focus = page.locator('html-import.oc-sharpness');
-        await verifyCompetingSharpnessStart(page, focus, projectUrl);
+        await verifyCompetingSharpnessStart(page, focus, projectUrl, true);
+        await verifyCompetingSharpnessStart(page, focus, projectUrl, false);
         await verifyFreshFocusPreview(page, focus);
         await focus.getByRole('button', {name: 'Close', exact: true}).last().click();
         await focus.waitFor({state: 'detached'});

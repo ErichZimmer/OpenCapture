@@ -1077,7 +1077,7 @@ class AcquisitionTests(unittest.TestCase):
         pixels = read_frame(folder / rows[0]['path'])
         self.assertEqual(pixels.tolist(), [[7, 1], [1, 255]])
 
-    def capture_buffered_exposure(self, status):
+    def capture_buffered_exposure(self, status, *, delivery_time=0.050):
         self.controller.capture_source = 'hardware'
         self.document['opensync']['device'] = 'opensync:fixture'
         self.document['opensync']['profile']['clockDriftPpm'] = 0
@@ -1090,7 +1090,7 @@ class AcquisitionTests(unittest.TestCase):
         self.devices.status.side_effect = status
 
         def read_buffered(camera, read):
-            if self.elapsed >= 0.050:
+            if self.elapsed >= delivery_time:
                 self.sync.edges = self.sync.illuminated = 1
             frame = read()
             if isinstance(frame, Frame):
@@ -1135,8 +1135,8 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assert_unpaired_originals(rows)
 
-    def test_physical_running_after_quiet_rejects_earlier_buffered_edge(self):
-        self.document['capture'].update(mode='single_exposure', start='physical')
+    def test_running_after_quiet_rejects_earlier_buffered_edge(self):
+        self.document['capture']['mode'] = 'single_exposure'
 
         def status():
             if self.elapsed < 0.045:
@@ -1145,8 +1145,14 @@ class AcquisitionTests(unittest.TestCase):
                 return 'RUNNING'
             return 'IDLE'
 
-        for quiet in ('IDLE', 'ABORTED'):
-            with self.subTest(quiet=quiet):
+        cases = (
+            ('physical', 'IDLE'),
+            ('physical', 'ABORTED'),
+            ('software', 'IDLE'),
+        )
+        for start, quiet in cases:
+            with self.subTest(start=start, quiet=quiet):
+                self.document['capture']['start'] = start
                 self.elapsed = 0
                 self.run_id = str(uuid4())
                 self.devices.reset_mock()
@@ -1155,9 +1161,31 @@ class AcquisitionTests(unittest.TestCase):
                 self.assertTrue(report['started'])
                 self.assertTrue(report['terminal_confirmed'])
                 self.assertEqual(report['outcome'], 'failure')
+                self.assertIn('precedes the observed OpenSync execution', ' '.join(report['faults']))
                 self.assertEqual(report['completed_samples'], 0)
                 self.assertEqual(len(rows), 1)
                 self.assert_unpaired_originals(rows)
+
+    def test_software_waveform_spanning_quiet_reply_stays_unpaired(self):
+        self.document['capture'].update(
+            mode='autocorrelation',
+            interframe_us=45_000,
+        )
+        self.document['cameras'][0]['exposure_us'] = 60_000
+
+        def status():
+            if self.elapsed < 0.045:
+                return 'IDLE'
+            if self.elapsed < 0.100:
+                return 'RUNNING'
+            return 'IDLE'
+
+        report, rows = self.capture_buffered_exposure(status, delivery_time=0.080)
+        self.assertTrue(report['terminal_confirmed'])
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertEqual(report['completed_samples'], 0)
+        self.assertEqual(len(rows), 1)
+        self.assert_unpaired_originals(rows)
 
     def test_physical_idle_before_final_light_pulse_with_late_transfer(self):
         self.document['capture']['start'] = 'physical'

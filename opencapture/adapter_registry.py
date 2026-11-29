@@ -5,7 +5,7 @@ from pathlib import Path
 from threading import RLock
 from types import ModuleType
 
-from .user_state import read_regular_file
+from .user_state import MANIFEST, UserState, read_regular_file
 from .validation import ProjectError
 
 
@@ -52,6 +52,12 @@ def adapter_module(identifier, path, source):
 class AdapterRegistry:
     def __init__(self, state):
         self.state = state
+
+    @classmethod
+    def installed(cls, state_root):
+        if (state_root / MANIFEST).exists():
+            return cls(UserState(state_root, initialize=False))
+        return None
 
     def load(self, identifier):
         with self.state.lock:

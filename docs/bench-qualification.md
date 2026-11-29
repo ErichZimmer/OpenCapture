@@ -6,7 +6,7 @@ Simulation covers the three image modes. Physical qualification requires the ope
 
 The Windows offline installation on November 29, 2026 used Python 3.12.14 and
 `opencapture-0.3.0-py3-none-any.whl` with SHA-256
-`659ba1da8d7fe11786db248d800457933d056d19ef4857b8f72606ee0468193c`.
+`220b7931ec1a77ae836a4db7846ad960fefca016b81a782e8b634e3915903a48`.
 The offline verifier installed this wheel with the hardware extra and
 copied the same bytes to `.venv/verified-wheel/` in the implementation
 worktree.
@@ -17,7 +17,8 @@ Use a fresh PowerShell session to recreate the temporary environment.
 The simulation output under `.venv/verified-wheel/four-camera` is retained.
 
 ```powershell
-$check = Join-Path $PWD '.venv\w-uz4595_4'
+$bootstrap = Join-Path $PWD '.venv\python.exe'
+$check = Join-Path $PWD '.venv\w-1irrFa'
 New-Item -ItemType Directory -Force $check | Out-Null
 $env:USERPROFILE = $check
 $envDir = Join-Path $check 'e'
@@ -27,58 +28,71 @@ $wheel = Join-Path $PWD '.venv\verified-wheel\opencapture-0.3.0-py3-none-any.whl
 $wheelhouse = Join-Path $PWD '.venv\wheelhouse'
 $env:OPENCAPTURE_PROFILE_ROOT = Join-Path $check 'profiles'
 $env:OPENCAPTURE_HOST_LOCK = Join-Path $check 'host.lock'
-.\.venv\python.exe -I -B -m venv $envDir
+$outputDir = Join-Path $PWD '.venv\verified-wheel\four-camera'
+$plan = Join-Path $outputDir 'run_f3a9ee1082de485580fdc0fc8961adbd\experiment.yaml'
+Set-Location $check
+& $bootstrap -I -B -m venv $envDir
 & $py -I -B -m pip --isolated --disable-pip-version-check --no-cache-dir install --no-index --find-links $wheelhouse "${wheel}[hardware]"
 & $py -I -B -m opencapture.assets
 & $cli devices
-$outputDir = Join-Path $PWD '.venv\verified-wheel\four-camera'
-$plan = Join-Path $outputDir 'run_f3a9ee1082de485580fdc0fc8961adbd\experiment.yaml'
 & $cli validate $plan --projects $outputDir
 & $cli run $plan --simulate --projects $outputDir
 & $py -I -B -m opencapture serve --demo --projects (Join-Path $check 'demo') --port 5107
 ```
 
-The installed CLI produced 2 single-exposure, 16 A/B and 2
-autocorrelation TIFFs in the three mode checks. The supplied replay
-dataset is `.venv/verified-wheel/four-camera/run_f3a9ee1082de485580fdc0fc8961adbd`.
-The commands above used its effective YAML to produce run
-`c2655835-ed07-4c39-a192-77045950058f` in
-`.venv/verified-wheel/four-camera/run_e6475cd9fe0e44e8ae18de28991ebfdd`.
-All four cameras saved two complete pairs. Each TIFF matched the source
-TIFF byte for byte. Every ImageDescription field represented in the CSV
-matched its row. Pixel and bit-depth checks covered Mono8, Mono10,
-Mono12 and Mono16. The cam3 B frame for sample 2 contained the 16-bit pixels
-`[[3, 2], [4, 65535]]`.
+The installed CLI saved 2 single-exposure TIFFs, 16 A/B TIFFs and 2
+autocorrelation TIFFs. The four-camera replay above used run ID
+`d3b294b8-d475-4918-a798-6092a1e9a30c` and saved the dataset under
+`.venv/verified-wheel/four-camera/run_fdba8eace85e478ba1d156162f42985f`.
+Each camera saved A and B for both samples. Every TIFF matched the
+source TIFF byte for byte. Its pixels, container depth and ImageDescription
+matched the expected camera, sample, acquisition order and frame index.
+The check covered Mono8, Mono10, Mono12 and Mono16. The 16-bit image
+`images/cam3/pair_000002_b.tif` contained `[[3, 2], [4, 65535]]`.
 
-The installed Flask test client opened an indexed TIFF, and the installed
-CLI replayed the same effective YAML with identical TIFFs and frame index.
-Installed fixtures also exercised Sharpness feedback, recovery of its Stop
-control, and a Devices refresh that outlasted the request deadline. While
-discovery held the host lock, the cached inventory remained readable.
-Releasing the scan allowed a new refresh and a successful simulated run.
+Using the installed Flask test client, the project opened an indexed
+original TIFF. The CLI replayed its effective YAML in a distinct run
+and produced identical TIFFs and frame index. Seven installed tests
+covered this workflow, assignment persistence, calibration groups,
+Sharpness feedback and cadence, and slow discovery. A Devices retry
+displayed the completed scan. Saving a new Basler assignment to cam0
+also recovered from its own scan timeout. A stalled standalone
+`devices` command exited with code 2 after 6.969 seconds including
+process startup. The next owner immediately acquired the host lock.
 
-The timing fixtures covered illumination inside the shutter at both limits
-of a 100 ppm OpenSync period tolerance. Camera timestamps spanning START,
-an exposure preceding a physical start, and an autocorrelation waveform
-that outlasted the last reliable status observation stayed unpaired.
-A short physical run between status polls still produced confirmed images.
+After a software START, a fixture delivered a buffered exposure from
+before an IDLE reply and subsequent RUNNING reply. Its original stayed
+unpaired. A genuine short software run between polls retained its sample.
+At 100 ppm, a programmed 100000 µs gap admitted 99990 µs of recovery.
+Both A-to-B and B-to-next-A fixtures rejected recovery above that limit.
 
-The Windows fixture suite ran 385 tests in two parallel groups. There
-were 374 passes and 11 skips. The acquisition group took 347.2 seconds
-and the other group took 282.8 seconds. A Node control fixture exercised
-the capture module with a missing Start submission and a competing run.
-The module cancelled the missing UUID and one Stop click reached the
-displayed active run.
+With DOM doubles and requests routed to installed Flask endpoints, the
+packaged Sharpness module recovered from both an undelivered Start and a
+lost busy reply. It displayed the active cam0 PNG, sent Stop to that run
+and closed after confirmation. Replaying the missing request returned
+its recorded abort.
 
-All 94 packaged application files matched the worktree. The asset verifier
-checked 21 vendor files and nine starter files. The installed demo announced
-`http://127.0.0.1:5107`. A loopback GET received Windows error 10013.
-Playwright and Ruff were unavailable in this environment. The physical
-checks below require the operator's equipment.
+The Windows fixture suite ran 389 tests in two parallel groups. There
+were 378 passes and 11 skips. The 147 acquisition tests took 340.284
+seconds. The other 242 tests took 285.621 seconds.
+
+All 94 packaged application files matched the worktree. The installed
+asset verifier checked 21 vendor files and nine starter files.
+The hardware and demo servers each announced `http://127.0.0.1:5107`.
+Windows denied the loopback GET with error 10013. Playwright was
+unavailable for the browser suites and Ruff was unavailable for the
+format and lint checks. The table below lists each physical bench check.
 
 ## Earlier wheel evidence
 
-The following results apply to the preceding wheel for source
+The wheel reviewed at `f9d83798b719d26a96c6e06309d6455bd19b61aa`
+had SHA-256
+`659ba1da8d7fe11786db248d800457933d056d19ef4857b8f72606ee0468193c`.
+Its suite ran 385 tests with 11 skips. Its four-camera replay was run
+`c2655835-ed07-4c39-a192-77045950058f` in
+`.venv/verified-wheel/four-camera/run_e6475cd9fe0e44e8ae18de28991ebfdd`.
+
+The following results apply to the wheel for source
 `9eab8c70952dfec6baee3eb08cb07b9d1f0d1386`, with wheel SHA-256
 `69e7f6cbc1980f9afbb63ee1971da0d4e50d588a875890461a8edadcc6822b0d`.
 
