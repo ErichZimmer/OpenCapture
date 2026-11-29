@@ -70,6 +70,7 @@ class FiniteHardwareTests(unittest.TestCase):
         self.document = experiment_document()
         self.document['destination'] = {'root': 'projects', 'folder': ''}
         self.document['opensync']['device'] = 'opensync:XYZ'
+        self.document['opensync']['profile']['clockDriftPpm'] = 100
         self.document['capture'].update(samples=2, repetition_frequency_hz=5)
         self.devices = [{
             'id': 'opensync:XYZ',
@@ -476,6 +477,7 @@ class FiniteHardwareTests(unittest.TestCase):
         catalog = folder / 'opensync.json'
         definitions = json.loads(catalog.read_bytes())
         definitions['devices'][0]['serial'] = 'XYZ'
+        definitions['profiles'][0]['clockDriftPpm'] = 100
         catalog.write_text(json.dumps(definitions), encoding='utf-8')
 
         settings = workspace['project']['acquisition']
@@ -722,6 +724,62 @@ class FiniteHardwareTests(unittest.TestCase):
             self.assertIn(':PULS0:PER?', ' '.join(status['faults']))
             self.assertEqual(connect.call_args.args[0], 'COM17')
             self.assertNotIn(':DEV:START', mismatch.history)
+
+    def test_physical_run_requires_qualified_synchronizer_timing(self):
+        client, url, body, catalog, definitions, registry = self.hardware_project()
+        definitions['cameraProfiles'][0]['triggerInput'] = 3
+        profile = definitions['profiles'][0]
+        profile.pop('clockDriftPpm')
+        for blank in (False, True):
+            with self.subTest(blank=blank):
+                if blank:
+                    profile['clockDriftPpm'] = None
+                catalog.write_text(json.dumps(definitions), encoding='utf-8')
+                response = client.post(url + '/capture/' + str(uuid4()), json=body)
+                self.assertEqual(response.status_code, 422, response.data)
+                self.assertIn('OpenSync to host period tolerance', response.get_json()['error'])
+
+        registry.load.return_value.scan.assert_not_called()
+
+    def test_apply_deadline_closes_late_connection_before_releasing_host(self):
+        client, url, body, catalog, definitions, registry = self.hardware_project()
+        definitions['cameraProfiles'][0]['triggerInput'] = 3
+        catalog.write_text(json.dumps(definitions), encoding='utf-8')
+        capture = url + '/capture'
+        resume = threading.Event()
+        port = FirmwarePort()
+
+        def wait_for_scan():
+            if not resume.wait(10):
+                raise RuntimeError('Test did not release the OpenSync scan.')
+            return self.devices, []
+
+        registry.load.return_value.scan.side_effect = wait_for_scan
+        with (
+            patch('opencapture.acquisition_hardware.Serial', return_value=port),
+            patch('opencapture.acquisition_api.APPLY_CONNECT_TIMEOUT', 0.1),
+            patch('opencapture.acquisition_api.APPLY_CLEANUP_TIMEOUT', 0.2),
+        ):
+            try:
+                result = client.post(capture + '/apply', json=body).get_json()
+                self.assertFalse(result['ready'])
+                self.assertIn('connection timed out', result['error'])
+                self.assertTrue(result['cleanup_required'])
+                current = client.get(capture + '/current').get_json()
+                self.assertTrue(current['apply_cleanup_required'])
+                self.assertEqual(client.post(capture + '/apply/cleanup', json={}).status_code, 409)
+                busy = client.post(capture + '/' + str(uuid4()), json=body)
+                self.assertEqual(busy.status_code, 409, busy.data)
+            finally:
+                resume.set()
+                closed = client.post(capture + '/apply/cleanup', json={})
+                self.assertEqual(closed.status_code, 204, closed.data)
+
+        self.assertEqual(port.history, ['*IDN?', ':SYST:FIRM:VERS?', ':SYST:COMM:VERS?'])
+        self.assertFalse(port.is_open)
+        self.assertNotIn('apply_cleanup_required', client.get(capture + '/current').get_json())
+        with capture_host_lock(self.root / 'host.lock'):
+            self.assertEqual(registry.load.return_value.scan.call_count, 1)
 
     def test_failed_apply_holds_lock_until_same_pico_can_be_disarmed(self):
         client, url, body, _, _, registry = self.hardware_project()

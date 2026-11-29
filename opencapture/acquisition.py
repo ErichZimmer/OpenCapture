@@ -28,7 +28,7 @@ from filelock import Timeout
 
 from .dataset import RunDataset
 from .experiment import require_saved_synchronizer
-from .host import capture_host_lock
+from .host import capture_host_lock, start_device_operation
 from .opensync_adapter import finite_waveform
 from .validation import ProjectError, settings_changes
 
@@ -227,26 +227,6 @@ class _FrameWrite:
             'device_frame_id': self.frame.device_frame_id,
             'device_timestamp_ticks': self.frame.device_timestamp_ticks,
         }
-
-
-def _start_device_operation(operation, name):
-    future = Future()
-
-    def execute():
-        try:
-            result = operation()
-        except Exception as error:
-            future.set_exception(error)
-        else:
-            future.set_result(result)
-
-    worker = threading.Thread(target=execute, name=name)
-    try:
-        worker.start()
-    except RuntimeError as error:
-        future.set_exception(error)
-
-    return future
 
 
 def _timestamp():
@@ -478,7 +458,6 @@ class _Run:
         self.first_edge_ns = (waveform.event_shift_us + first_edge_us) * 1000
         last_edge_us = waveform.event_shift_us + max(camera_edges)
         remaining_us = waveform.end_us - last_edge_us
-        self.seconds_after_last_trigger = remaining_us / 1_000_000
 
         self.cameras = [
             _Camera(row['alias'], row['serial'], row['expected_frames'])
@@ -526,7 +505,17 @@ class _Run:
         self.previous_trigger_end_ns = None
         self.previous_sample_window = None
         sync_profile = self.document['opensync']['profile']
-        self.period_tolerance = (sync_profile.get('clockDriftPpm') or 0) / 1_000_000
+        drift = sync_profile.get('clockDriftPpm')
+        if controller.capture_source == 'hardware':
+            require_saved_synchronizer(self.document)
+            if drift is None:
+                message = (
+                    'Qualify the OpenSync to host period tolerance (ppm) '
+                    'in the synchronizer profile before capture.'
+                )
+                raise ProjectError(message)
+
+        self.period_tolerance = drift / 1_000_000 if drift is not None else 0.0
         self.waveform_tail_ns = remaining_us * 1000 * (1 + self.period_tolerance)
         self.match_through = self.capture['samples']
         self.matched = 0
@@ -706,13 +695,12 @@ class _Run:
                 raise ValueError('OpenSync clock enable was not confirmed.')
 
             warm_up = self.capture['warm_up_triggers'] or 0
-            first = self.last_quiet_ns + self.first_edge_ns
-            first += warm_up * (period - tolerance)
+            first_lead = self.first_edge_ns + warm_up * period
+            first = self.last_quiet_ns + first_lead * (1 - self.period_tolerance)
             if first_possible < first:
                 raise ValueError('Camera exposure precedes the first programmed trigger.')
 
-            lead = self.first_edge_ns * (1 + self.period_tolerance)
-            self.first_waveform_ns = first_possible - lead - warm_up * (period + tolerance)
+            self.first_waveform_ns = first_possible - first_lead * (1 + self.period_tolerance)
 
         if not frequency or self.capture['samples'] == 1:
             lower = first if first_sample else previous_end
@@ -983,7 +971,7 @@ class _Run:
             stop_input = not self.source_quiet or grace_elapsed
             if cutoff is not None and stop_input and not camera.cutoff_started:
                 camera.cutoff_started = True
-                camera.cutoff = _start_device_operation(
+                camera.cutoff = start_device_operation(
                     cutoff,
                     f'capture-cutoff-{camera.slot}',
                 )
@@ -1228,7 +1216,7 @@ class _Run:
 
             all_received = all(camera.received >= camera.expected for camera in self.cameras)
             if final_event_due is None and all_received:
-                final_event_due = now + self.seconds_after_last_trigger
+                final_event_due = now + self.waveform_tail_ns / 1_000_000_000
 
             sequence_due = final_event_due is not None and now >= final_event_due
             finishing = self.status == 'DISARMING' or sequence_due or self.abort_source
@@ -1245,7 +1233,7 @@ class _Run:
         self.drain_streams()
 
     def arm_camera(self, camera):
-        camera.arming = _start_device_operation(camera.stream.arm, f'capture-arm-{camera.slot}')
+        camera.arming = start_device_operation(camera.stream.arm, f'capture-arm-{camera.slot}')
 
         done, _ = wait([camera.arming], timeout=self.controller.start_timeout)
         if not done:
@@ -1390,7 +1378,7 @@ class _Run:
                 return factory(selector)
             return factory(selector, transcript=self.apply_log)
 
-        self.opening = _start_device_operation(connect, 'capture-open-opensync')
+        self.opening = start_device_operation(connect, 'capture-open-opensync')
         deadline = perf_counter() + self.controller.start_timeout
         while not self.opening.done():
             if self.stop_requested.is_set():
@@ -1502,7 +1490,7 @@ class _Run:
             if id(device) in self.close_futures:
                 continue
 
-            self.close_futures[id(device)] = _start_device_operation(
+            self.close_futures[id(device)] = start_device_operation(
                 device.close,
                 'capture-device-cleanup',
             )
@@ -1930,8 +1918,6 @@ class AcquisitionController:
                 raise ProjectError('The capture host is busy.', 409)
 
             run = _Run(run_id, plan, self)
-            if self.capture_source == 'hardware':
-                require_saved_synchronizer(run.document)
 
             if not run.capture['save_tiffs']:
                 raise ProjectError('Enable Save TIFFs to run a recorded capture.')

@@ -25,7 +25,16 @@ from .opensync_adapter import CommandRejected, apply_finite_sequence, exchange_s
 class BaslerStream:
     requires_complete_sequence = True
 
-    def __init__(self, assignment, roles, pylon, capture=None, cancel_preparation=None):
+    def __init__(
+        self,
+        assignment,
+        roles,
+        pylon,
+        capture=None,
+        cancel_preparation=None,
+        *,
+        sync_period_ppm=None,
+    ):
         self.slot = assignment['alias']
         self.serial = assignment['serial']
         self.assignment = assignment
@@ -35,7 +44,8 @@ class BaslerStream:
         self.clock_anchor = None
         self.timestamp_hz = None
         self.previous_ticks = None
-        self.timing_tolerance_us = None
+        self.sync_period_ppm = sync_period_ppm
+        self.pair_ticks = None
         self.timing_fault = False
         self.pylon = pylon
         self.adapter = BaslerAdapter(None, pylon)
@@ -149,34 +159,6 @@ class BaslerStream:
         self._configure()
 
         camera = self.camera
-        if self.capture is not None and len(self.roles) == 2:
-            for name in ('GevTimestampTickFrequency', 'TimestampTickFrequency'):
-                node = camera.GetNodeMap().GetNode(name)
-                if node is not None and node.Value > 0:
-                    self.timestamp_hz = int(node.Value)
-                    self.diagnostics['settings'][name] = self.timestamp_hz
-                    break
-
-            jitter = self.assignment['profile']['triggerJitterUs']
-            if not self.timestamp_hz or jitter is None:
-                message = (
-                    f'{self.serial}: Double Exposure requires a readable timestamp '
-                    'frequency and a qualified trigger jitter in the camera profile.'
-                )
-                raise RuntimeError(message)
-
-            self.timing_tolerance_us = 2 * jitter + 1_000_000 / self.timestamp_hz
-            frequency = self.capture['repetition_frequency_hz']
-            if frequency and self.capture['samples'] > 1:
-                spacing = self.capture['interframe_us']
-                other_gap = 1_000_000 / frequency - spacing
-                if abs(other_gap - spacing) <= 2 * self.timing_tolerance_us:
-                    message = (
-                        f'{self.serial}: A/B timing cannot distinguish the '
-                        'interframe interval from the interval between pairs.'
-                    )
-                    raise RuntimeError(message)
-
         if self.capture is not None:
             profile = self.assignment['profile']
             if profile['triggerDelayUs'] is None or profile['triggerJitterUs'] is None:
@@ -192,6 +174,12 @@ class BaslerStream:
                     'in the camera profile before arming.'
                 )
                 raise RuntimeError(message)
+
+            if self.sync_period_ppm is None:
+                raise RuntimeError('Qualify the OpenSync to host period tolerance before arming.')
+
+            if len(self.roles) == 2:
+                self._configure_pair_timing()
 
             try:
                 self.clock_anchor = self.adapter.timestamp_latch(self.slot)
@@ -213,6 +201,48 @@ class BaslerStream:
         )
         if not ready:
             raise RuntimeError(f'{self.serial}: cannot confirm FrameTriggerWait readiness.')
+
+    def _configure_pair_timing(self):
+        nodes = self.camera.GetNodeMap()
+        for name in ('GevTimestampTickFrequency', 'TimestampTickFrequency'):
+            node = nodes.GetNode(name)
+            if node is not None and node.Value > 0:
+                self.timestamp_hz = int(node.Value)
+                self.diagnostics['settings'][name] = self.timestamp_hz
+                break
+        else:
+            message = f'{self.serial}: Double Exposure requires a readable timestamp frequency.'
+            raise RuntimeError(message)
+
+        profile = self.assignment['profile']
+        camera_drift = Fraction(str(profile['clockDriftPpm'])) / 1_000_000
+        sync_drift = Fraction(str(self.sync_period_ppm)) / 1_000_000
+        jitter = 2 * Fraction(str(profile['triggerJitterUs']))
+        ticks_per_us = Fraction(self.timestamp_hz, 1_000_000)
+
+        def tick_range(gap):
+            # OpenSync bounds duration on the host clock. Each camera
+            # timestamp can shift by trigger jitter and rounds to a tick.
+            shortest = max(0, gap * (1 - sync_drift) - jitter)
+            longest = gap * (1 + sync_drift) + jitter
+            return (
+                math.floor(shortest * (1 - camera_drift) * ticks_per_us),
+                math.ceil(longest * (1 + camera_drift) * ticks_per_us),
+            )
+
+        spacing = Fraction(str(self.capture['interframe_us']))
+        self.pair_ticks = tick_range(spacing)
+        frequency = self.capture['repetition_frequency_hz']
+        if frequency and self.capture['samples'] > 1:
+            period = 1_000_000 / Fraction(str(frequency))
+            gap_low, gap_high = tick_range(period - spacing)
+            pair_low, pair_high = self.pair_ticks
+            if gap_low <= pair_high and pair_low <= gap_high:
+                message = (
+                    f'{self.serial}: A/B timing cannot distinguish the '
+                    'interframe interval from the interval between pairs.'
+                )
+                raise RuntimeError(message)
 
     def read_event(self):
         if self.events:
@@ -248,20 +278,19 @@ class BaslerStream:
         return math.floor(early - delay - jitter), math.ceil(late - delay + jitter)
 
     def _pair_identity(self, edge, ticks):
-        if self.timestamp_hz is None or self.timing_fault:
+        if self.pair_ticks is None or self.timing_fault:
             return None, None
 
         sample, phase = divmod(edge - 1, 2)
         previous = self.previous_ticks
         self.previous_ticks = ticks
         if previous is not None:
-            spacing = self.capture['interframe_us']
-            elapsed = (ticks - previous) * 1_000_000 / self.timestamp_hz
-            tolerance = self.timing_tolerance_us
-            within_pair = abs(elapsed - spacing) <= tolerance
-            valid = elapsed > 0 and within_pair == bool(phase)
-
-            if not valid:
+            interval = ticks - previous
+            low, high = self.pair_ticks
+            within_pair = low <= interval <= high
+            if interval <= 0 or within_pair != bool(phase):
+                spacing = self.capture['interframe_us']
+                elapsed = interval * 1_000_000 / self.timestamp_hz
                 self.timing_fault = True
                 self.diagnostics['pairing_error'] = (
                     f'Edge {edge}: measured interval {elapsed:g} µs does not '
@@ -476,6 +505,7 @@ class HardwareDevices:
         self.cancel_preparation = stop_requested
         self.roles = plan['sequence']['frame_roles']
         self.capture = plan['capture']
+        self.sync_period_ppm = plan['opensync']['profile'].get('clockDriftPpm')
 
         external = self.capture['timing'] == 'hardware'
         lone_stream = len(plan['cameras']) == 1
@@ -528,6 +558,7 @@ class HardwareDevices:
             pylon,
             self.capture,
             self.cancel_preparation,
+            sync_period_ppm=self.sync_period_ppm,
         )
         self.diagnostics[stream.slot] = stream.diagnostics
         return stream

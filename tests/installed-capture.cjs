@@ -176,7 +176,7 @@ async function verifyRetiredFocus(page, focus, other) {
     }
 }
 
-async function verifyCompetingSharpnessStart(page, focus) {
+async function verifyCompetingSharpnessStart(page, focus, projectUrl) {
     const second = await page.context().newPage();
     try {
         await second.goto(page.url());
@@ -189,12 +189,33 @@ async function verifyCompetingSharpnessStart(page, focus) {
         await recoverFocusStart(page, focus);
         await verifyFocusPreviewRecovery(page, focus);
 
+        const current = await second.request.get(projectUrl + '/capture/current');
+        const active = (await current.json()).sharpness.run_id;
+
+        async function loseBusyReply(route) {
+            if (route.request().method() !== 'POST') {
+                await route.continue();
+                return;
+            }
+
+            const rejected = await route.fetch();
+            assert.equal(rejected.status(), 409);
+            await route.abort('failed');
+        }
+
+        await second.route('**/capture/*', loseBusyReply);
         await secondStart.click();
         await second.locator('html-import.oc-error').getByRole('button', {name: 'OK'}).click();
         await other.getByText('Mean squared image gradient', {exact: false}).waitFor();
         assert.ok(await secondStart.isDisabled());
         assert.ok(await other.getByRole('button', {name: 'Stop', exact: true}).isEnabled());
+        const stopped = second.waitForResponse(
+            function stoppedActiveFocus(response) {
+                return response.url().endsWith('/' + active + '/stop') && response.status() === 200;
+            }
+        );
         await verifyRetiredFocus(page, focus, other);
+        await stopped;
     } finally {
         await second.close();
     }
@@ -476,7 +497,7 @@ async function verifyInstalledWorkspace(url) {
         await page.getByRole('button', {name: 'Utilities', exact: true}).click();
         await page.getByRole('menuitem', {name: 'Sharpness', exact: true}).click();
         const focus = page.locator('html-import.oc-sharpness');
-        await verifyCompetingSharpnessStart(page, focus);
+        await verifyCompetingSharpnessStart(page, focus, projectUrl);
         await verifyFreshFocusPreview(page, focus);
         await focus.getByRole('button', {name: 'Close', exact: true}).last().click();
         await focus.waitFor({state: 'detached'});

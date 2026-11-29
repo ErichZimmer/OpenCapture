@@ -413,16 +413,46 @@ class BaslerStreamTests(unittest.TestCase):
 
         self.camera.StartGrabbing.assert_not_called()
 
-    def test_ambiguous_ab_cadence_is_rejected_before_grabbing(self):
-        capture = {'samples': 2, 'interframe_us': 500, 'repetition_frequency_hz': 1000}
-        self.assignment['profile'] = {'triggerJitterUs': 2}
+    def pair_stream(self, spacing, frequency):
+        capture = {
+            'samples': 2,
+            'interframe_us': spacing,
+            'repetition_frequency_hz': frequency,
+        }
+        self.assignment['profile'] = {
+            'triggerDelayUs': 0,
+            'triggerJitterUs': 1,
+            'clockDriftPpm': 100,
+        }
         self.camera.GetNodeMap.return_value.GetNode.side_effect = {
             'GevTimestampTickFrequency': Feature(1_000_000),
         }.get
-        stream = BaslerStream(self.assignment, ('A', 'B'), self.sdk, capture)
+        stream = BaslerStream(
+            self.assignment,
+            ('A', 'B'),
+            self.sdk,
+            capture,
+            sync_period_ppm=100,
+        )
+        stream.adapter.timestamp_latch = Mock(return_value=(0, 0, 0))
         self.addCleanup(stream.close)
+        return stream
+
+    def test_qualified_clock_extremes_preserve_long_ab_pairs(self):
+        stream = self.pair_stream(500_000, 0.5)
+        stream.arm()
+        # 500,000 us at the fastest/slowest allowed duration and
+        # camera rate produces 500,100 or 499,900 ticks after rounding.
+        samples = enumerate((1, 500_101, 2_000_001, 2_499_901), start=1)
+        actual = [stream._pair_identity(edge, ticks) for edge, ticks in samples]
+        self.assertEqual(actual, [(1, 'A'), (1, 'B'), (2, 'A'), (2, 'B')])
+
+    def test_ambiguous_ab_cadence_is_rejected_before_grabbing(self):
+        # Nominal gaps differ by 40 us, but their qualified ranges overlap.
+        stream = self.pair_stream(499_980, 1)
         with self.assertRaisesRegex(RuntimeError, 'cannot distinguish'):
             stream.arm()
+
         self.camera.StartGrabbing.assert_not_called()
 
     def test_unsupported_setting_and_readiness(self):

@@ -6,7 +6,7 @@ Simulation covers the three image modes. Physical qualification requires the ope
 
 The Windows offline installation on November 29, 2026 used Python 3.12.14 and
 `opencapture-0.3.0-py3-none-any.whl` with SHA-256
-`890ecd0137e1d9c8ddd13ce96a48af0c1dda72d4b460a50e626cd14abbb3fc37`.
+`69e7f6cbc1980f9afbb63ee1971da0d4e50d588a875890461a8edadcc6822b0d`.
 The offline verifier installed this wheel with the hardware extra and
 copied the same bytes to `.venv/verified-wheel/` in the implementation
 worktree.
@@ -17,7 +17,7 @@ Use a fresh PowerShell session to recreate the temporary environment.
 The simulation output under `.venv/verified-wheel/four-camera` is retained.
 
 ```powershell
-$check = Join-Path $PWD '.venv\q-nvfiylc4'
+$check = Join-Path $PWD '.venv\f-ba8085'
 New-Item -ItemType Directory -Force $check | Out-Null
 $env:USERPROFILE = $check
 $envDir = Join-Path $check 'e'
@@ -28,7 +28,7 @@ $wheelhouse = Join-Path $PWD '.venv\wheelhouse'
 $env:OPENCAPTURE_PROFILE_ROOT = Join-Path $check 'profiles'
 $env:OPENCAPTURE_HOST_LOCK = Join-Path $check 'host.lock'
 .\.venv\python.exe -I -B -m venv $envDir
-& $py -I -B -m pip --isolated --disable-pip-version-check install --no-index --find-links $wheelhouse "${wheel}[hardware]"
+& $py -I -B -m pip --isolated --disable-pip-version-check --no-cache-dir install --no-index --find-links $wheelhouse "${wheel}[hardware]"
 & $py -I -B -m opencapture.assets
 $outputDir = Join-Path $PWD '.venv\verified-wheel\four-camera'
 $plan = Join-Path $outputDir 'run_f3a9ee1082de485580fdc0fc8961adbd\experiment.yaml'
@@ -41,13 +41,17 @@ The installed CLI produced 2 single-exposure, 16 A/B and 2
 autocorrelation TIFFs in the three mode checks. The supplied replay
 dataset is `.venv/verified-wheel/four-camera/run_f3a9ee1082de485580fdc0fc8961adbd`.
 The commands above used its effective YAML to produce run
-`9f1fcce8-e9a6-4e4b-bf61-0680ed49c8e6` in
-`.venv/verified-wheel/four-camera/run_217e7ea82a2445bea22450687d1dec49`.
+`c4e91e58-6e1b-4649-8233-78ee0eacc7fc` in
+`.venv/verified-wheel/four-camera/run_194dfdb6a5bd4d02a6d698392b2b49d3`.
 All four cameras saved two complete pairs. Each TIFF matched the source
 TIFF byte for byte. Every ImageDescription field represented in the CSV
 matched its row. Pixel and bit-depth checks covered Mono8, Mono10,
 Mono12 and Mono16. The cam3 B frame for sample 2 contained the 16-bit pixels
 `[[3, 2], [4, 65535]]`.
+
+All 379 discovered fixture tests completed in five groups on Windows.
+There were 368 passes and 11 skips. The sequential invocation reached
+the ten-minute limit before its final summary.
 
 All 94 packaged application files matched the worktree byte for byte.
 The installed asset verifier checked 21 vendor files and nine starter
@@ -61,9 +65,27 @@ preserved those images as unpaired.
 The installed Flask test client opened an indexed original TIFF, and the
 installed CLI replayed the effective YAML from that same run. The index
 and TIFF bytes matched. Seven installed workflow tests passed, covering
-this replay, a lost busy admission reply, Sharpness reconnect and cleanup,
-four-camera CLI capture in all three modes, project reopening, calibration
-groups and device assignments.
+this replay, a lost Sharpness busy reply, Sharpness feedback and stop,
+four-camera CLI capture in all three modes, saved assignment persistence,
+calibration groups and idle Apply recovery after a stalled discovery.
+
+Idle Apply allows five seconds for connection and sixty seconds for
+settings and close. On timeout, **Retry cleanup** checks the outstanding
+operation. In the blocked discovery fixture, a competing capture received
+HTTP 409 until the late serial session closed. The Pico received only the
+identity and version queries. A blocked period query returned its partial
+transcript and cleanup closed the session. After a lost busy reply,
+the Sharpness control fixture sent Stop and Close to the active UUID.
+The two-tab Playwright regression exercises this case at the browser.
+
+The hardware timing fixtures accepted 499900 and 500100 camera ticks
+for a nominal 500000 µs A/B interval at 1 MHz with both clock bounds
+set to 100 ppm. Arming rejected overlapping A/B and between-pair ranges.
+For a programmed 500000 µs autocorrelation separation, an IDLE
+observation 500030 µs after the nominal first trigger left the originals
+unpaired under a 100 ppm OpenSync bound. A blank
+bound prevented hardware admission. The POSIX regression for an open
+that fails or stalls after mkdir awaits a native POSIX run.
 
 Hardware fixtures retained the raw identity and partial command-version
 reply after a failed handshake. Stop during blocked discovery finalized
@@ -106,7 +128,8 @@ For the shortest bench run, launch the installed app with `serve --port
    Enter the measured trigger delay, jitter and camera clock rate bound
    in the assigned profile for timestamp alignment in all three modes.
 2. Connect the Pico. Refresh **Assign Synchronizers**, check the raw
-   identity, and save the synchronizer, illumination and output assignments.
+   identity, enter the qualified **OpenSync to host period tolerance
+   (ppm)**, and save the synchronizer, illumination and output assignments.
 3. Choose **Single exposure**, software start, 5 Hz and a supported exposure.
    Apply the settings and compare the requested 200000 µs period with the
    raw reply in seconds. Continue when the application reports verified ready.

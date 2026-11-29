@@ -31,7 +31,6 @@ export async function showSharpness(workspace, trigger) {
     camera.addEventListener('change', draw);
 
     let timer;
-    let rejectedToken;
     let closing = false;
     let stopping = false;
     const start = button('Start', startSequence);
@@ -62,6 +61,20 @@ export async function showSharpness(workspace, trigger) {
         }
     }
 
+    async function restoreActive(snapshot) {
+        if (snapshot && snapshot.state !== 'Finalized') {
+            return snapshot;
+        }
+
+        const current = await request(path + '/current');
+        const active = current.sharpness;
+        if (active && (active.state !== 'Finalized' || active.cleanup_required)) {
+            return active;
+        }
+
+        return snapshot;
+    }
+
     async function poll() {
         clearTimeout(timer);
         if (!run || closing || stopping) {
@@ -78,9 +91,17 @@ export async function showSharpness(workspace, trigger) {
                 throw new Error('The capture host returned an incomplete Sharpness status.');
             }
 
-            run = snapshot;
-            rejectedToken = undefined;
+            const restored = await restoreActive(snapshot);
+            if (closing || stopping || run?.run_id !== token) {
+                return;
+            }
+
+            run = restored;
             draw();
+            if (run.run_id !== token) {
+                timer = setTimeout(poll, 0);
+                return;
+            }
 
             if (run.cameras.length) {
                 try {
@@ -106,26 +127,9 @@ export async function showSharpness(workspace, trigger) {
                 return;
             }
 
-            if (error.status === 404 && rejectedToken === token) {
-                try {
-                    const current = await request(path + '/current');
-                    if (closing || stopping || run?.run_id !== token) {
-                        return;
-                    }
-
-                    run = current.sharpness;
-                    rejectedToken = undefined;
-                    draw();
-                    if (run) {
-                        timer = setTimeout(poll, 0);
-                    }
-                    return;
-                } catch (refreshError) {
-                    state.textContent = refreshError.message;
-                }
-            } else {
-                state.textContent = error.status === 404 ? 'Awaiting capture host' : error.message;
-            }
+            state.textContent = error.status === 404 ? 'Awaiting capture host' : error.message;
+            timer = setTimeout(poll, 300);
+            return;
         }
 
         if (!closing && !stopping && run?.run_id === token && run.state !== 'Finalized') {
@@ -165,10 +169,6 @@ export async function showSharpness(workspace, trigger) {
                 await poll();
             }
         } catch (error) {
-            if (error.status === 409 && run?.run_id === token) {
-                rejectedToken = token;
-            }
-
             await poll();
             if (!closing && !stopping && (run?.run_id !== token || run.state !== 'Finalized')) {
                 await showError('Sharpness could not start', error, start.disabled ? stop : start);
@@ -176,14 +176,39 @@ export async function showSharpness(workspace, trigger) {
         }
     }
 
-    async function requestStop() {
-        const token = run.run_id;
+    async function stopRun(token) {
         const snapshot = await request(path + '/' + token + '/stop', 'POST', {sharpness: true});
         if (snapshot?.run_id !== token) {
             throw new Error('The capture host did not confirm the Sharpness stop.');
         }
 
-        run = snapshot;
+        return snapshot;
+    }
+
+    async function requestStop() {
+        if (run.state === 'Awaiting capture host') {
+            const submitted = run.run_id;
+            try {
+                const status = await request(path + '/' + submitted);
+                if (status?.run_id !== submitted) {
+                    throw new Error('The capture host did not confirm the submitted Sharpness ID.');
+                }
+
+                run = await restoreActive(status);
+            } catch (error) {
+                if (error.status !== 404) {
+                    throw error;
+                }
+                // Stop reserves an unknown UUID against delayed admission.
+            }
+        }
+
+        const token = run.run_id;
+        const stopped = await stopRun(token);
+        run = await restoreActive(stopped);
+        if (run.run_id !== token) {
+            run = await stopRun(run.run_id);
+        }
     }
 
     async function stopSequence() {
@@ -210,6 +235,7 @@ export async function showSharpness(workspace, trigger) {
         draw();
 
         try {
+            run = await restoreActive(run);
             if (run) {
                 if (run.state !== 'Finalized' || run.cleanup_required) {
                     await requestStop();

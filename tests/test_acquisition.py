@@ -100,6 +100,23 @@ class StalledMetadataDataset(InstrumentedDataset):
             self.entered.set()
             self.release.acquire()
 
+        if self.operation in ('failed_open', 'stalled_open'):
+            open_fd = os.open
+
+            def open_run(name, flags, mode=0o777, *, dir_fd=None):
+                if dir_fd is not None and str(name).startswith('run_'):
+                    if self.operation == 'failed_open':
+                        raise OSError('Cannot open newly created directory.')
+                    self.entered.set()
+                    if not self.release.acquire(timeout=10):
+                        raise TimeoutError('The directory open remained blocked.')
+
+                return open_fd(name, flags, mode, dir_fd=dir_fd)
+
+            with patch.object(os, 'open', open_run):
+                super().__init__(*args, **kwargs)
+            return
+
         if self.operation in ('stat', 'failed_stat'):
             allocated = False
             handoff = kwargs['on_allocate']
@@ -466,6 +483,8 @@ class AcquisitionTests(unittest.TestCase):
         frequency=10,
         samples=2,
         drift_ppm=0,
+        sync_bound_ppm=25,
+        terminal_offset_us=None,
         slow_idle=False,
         missed_button_run=False,
         delayed_clock_enable=False,
@@ -489,7 +508,7 @@ class AcquisitionTests(unittest.TestCase):
         if frequency is None:
             self.document['capture']['timing'] = 'hardware'
             self.document['opensync']['trigger'] = ['rising']
-        self.document['opensync']['profile']['clockDriftPpm'] = 25
+        self.document['opensync']['profile']['clockDriftPpm'] = sync_bound_ppm
         for assignment in self.document['cameras']:
             assignment['profile'].update(
                 triggerDelayUs=0,
@@ -567,6 +586,8 @@ class AcquisitionTests(unittest.TestCase):
                 start_observation = host_now
             if value == 'DISARMING':
                 end_us = (samples - 1) * period_us + 2_000
+                if terminal_offset_us is not None:
+                    end_us = terminal_offset_us
                 host_now = start_observation + end_us * 1000
 
             if delayed_ack and value == 'IDLE' and self.sync.edges:
@@ -591,7 +612,9 @@ class AcquisitionTests(unittest.TestCase):
             stream.frame_start_counter = not paired
             stream.baseline = 30
             stream.timestamp_hz = 1_000_000
-            stream.timing_tolerance_us = 3
+            if paired:
+                gap = self.document['capture']['interframe_us']
+                stream.pair_ticks = (gap - 3, gap + 3)
             stream.camera = Mock()
             stream.camera.IsCameraDeviceRemoved.return_value = False
 
@@ -823,6 +846,35 @@ class AcquisitionTests(unittest.TestCase):
         self.assertIn('sample waveform', ' '.join(report['faults']))
         self.assertEqual(len(rows), 2)
         self.assert_unpaired_originals(rows)
+
+    def test_idle_inside_final_pulse_clock_uncertainty(self):
+        self.controller.capture_source = 'hardware'
+        self.document['opensync']['device'] = 'opensync:fixture'
+        self.devices.transcript = []
+        self.devices.diagnostics = {}
+        for assignment in self.document['cameras']:
+            assignment['exposure_us'] = 750_000
+
+        for bound, expected in ((100, 'failure'), (0, 'success')):
+            with self.subTest(bound=bound):
+                self.run_id = str(uuid4())
+                self.streams.clear()
+                self.devices.reset_mock()
+                report, rows = self.timestamped_run(
+                    'autocorrelation',
+                    0,
+                    samples=1,
+                    frequency=1,
+                    interframe_us=500_000,
+                    terminal_offset_us=501_030,
+                    sync_bound_ppm=bound,
+                    deliver_on_drain=True,
+                )
+                self.assertEqual(report['outcome'], expected, report['faults'])
+                if bound:
+                    self.assert_unpaired_originals(rows)
+                else:
+                    self.assertEqual([row['sample'] for row in rows], ['1', '1'])
 
     def test_two_candidates_for_an_isolated_exposure_remain_unpaired(self):
         self.document['cameras'].pop()
@@ -1087,7 +1139,7 @@ class AcquisitionTests(unittest.TestCase):
             }
             stream = BaslerStream(assignment, ('A', 'B'), Mock(), capture)
             stream.timestamp_hz = 1_000_000
-            stream.timing_tolerance_us = 5
+            stream.pair_ticks = (spacing - 5, spacing + 5)
             stream.baseline = 20
             stream.camera = Mock()
             stream.camera.IsCameraDeviceRemoved.return_value = False
@@ -2924,6 +2976,38 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(report['run_id'], self.run_id)
         self.assertEqual(report['outcome'], 'failure')
         self.assertIn('frame index header', ' '.join(report['faults']))
+
+    @unittest.skipUnless(os.name == 'posix', 'mkdir and open are separate on POSIX')
+    def test_created_directory_is_recovered_when_first_open_fails_or_stalls(self):
+        self.controller.write_timeout = 1
+        for operation in ('failed_open', 'stalled_open'):
+            with self.subTest(operation=operation):
+                release = self.processes.Semaphore(0)
+                entered = self.processes.Event()
+                with instrument_writer(
+                    StalledMetadataDataset,
+                    operation=operation,
+                    release=release,
+                    entered=entered,
+                ):
+                    self.controller.start(operation, self.plan())
+                    try:
+                        final = self.controller.wait(operation)
+                    finally:
+                        release.release()
+
+                self.assertEqual(final.outcome, 'failure')
+                self.factory.assert_not_called()
+                self.assertFalse(self.controller.host.is_locked)
+                folder = Path(final.output_directory)
+                report = yaml.safe_load((folder / 'run.yaml').read_bytes())
+                self.assertEqual(report['run_id'], operation)
+                self.assertEqual(report['outcome'], final.outcome)
+                if operation == 'stalled_open':
+                    self.assertTrue(entered.is_set())
+                    self.assertIn('I/O deadline expired', ' '.join(final.faults))
+                else:
+                    self.assertIn('Cannot open newly created directory', ' '.join(final.faults))
 
     def test_failed_directory_stat_uses_the_created_directory_handle(self):
         with instrument_writer(StalledMetadataDataset, operation='failed_stat'):

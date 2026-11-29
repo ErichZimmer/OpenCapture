@@ -208,6 +208,7 @@ class CommandTests(unittest.TestCase):
 
         document = experiment_document()
         document['opensync']['device'] = 'opensync:fixture'
+        document['opensync']['profile']['clockDriftPpm'] = 0
         document['capture'].update(mode='single_exposure', repetition_frequency_hz=2)
         self.path.write_text(yaml.safe_dump(document), encoding='utf-8')
 

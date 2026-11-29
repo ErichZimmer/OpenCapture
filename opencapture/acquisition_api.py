@@ -6,11 +6,13 @@ import base64
 import csv
 import tempfile
 import threading
+from concurrent.futures import wait
 from contextlib import contextmanager
 from dataclasses import asdict
 from functools import partial
 from io import TextIOWrapper
 from pathlib import Path
+from time import monotonic
 
 from filelock import Timeout
 from flask import Blueprint, jsonify
@@ -19,11 +21,93 @@ from .acquisition import AcquisitionController
 from .acquisition_hardware import HardwareDevices
 from .dataset import open_dataset_input
 from .experiment import load_project_plan, require_saved_synchronizer
-from .host import capture_host_lock
+from .host import capture_host_lock, start_device_operation
 from .project_folders import safe_child
 from .sharpness import focus_plan, focus_preview
 from .simulated_acquisition import SimulatedDevices
 from .validation import ProjectError, object_fields
+
+
+APPLY_CONNECT_TIMEOUT = 5.0
+APPLY_PROGRAM_TIMEOUT = 60.0
+APPLY_CLEANUP_TIMEOUT = 5.0
+
+
+class IdleApply:
+    def __init__(self, project, lock_path):
+        self.project = project
+        self.owner = capture_host_lock(lock_path)
+        self.connected = threading.Event()
+        self.cancelled = threading.Event()
+        self.devices = None
+        self.operation = None
+        self.error = None
+        self.commands = []
+
+    def program(self, factory, plan, demo, connect_deadline):
+        selector = plan['opensync']['device']
+        try:
+            if demo:
+                self.devices = factory(selector)
+            else:
+                self.devices = factory(selector, transcript=self.commands)
+            self.connected.set()
+
+            if monotonic() >= connect_deadline:
+                raise RuntimeError('OpenSync discovery or connection timed out.')
+            if self.cancelled.is_set():
+                return
+
+            if demo:
+                self.devices.program(plan)
+            else:
+                self.devices.program_until_stopped(plan, self.cancelled)
+        except Exception as error:
+            self.error = str(error) or type(error).__name__
+        finally:
+            self.connected.set()
+            self.close()
+
+    def close(self):
+        if self.devices is not None:
+            self.devices.close()
+            self.devices = None
+
+        self.owner.release()
+
+    def apply(self, factory, plan, demo):
+        try:
+            self.owner.acquire()
+        except Timeout as error:
+            raise ProjectError('The capture host is busy.', 409) from error
+
+        deadline = monotonic() + APPLY_CONNECT_TIMEOUT
+        self.operation = start_device_operation(
+            partial(self.program, factory, plan, demo, deadline),
+            'opensync-idle-apply',
+        )
+        if not self.connected.wait(max(0, deadline - monotonic())):
+            self.cancelled.set()
+            if self.operation.done():
+                self.operation.result()
+            raise RuntimeError('OpenSync discovery or connection timed out.')
+
+        done, _ = wait([self.operation], timeout=APPLY_PROGRAM_TIMEOUT)
+        if not done:
+            self.cancelled.set()
+            raise RuntimeError('OpenSync settings or cleanup timed out.')
+
+        self.operation.result()
+
+    def finish(self):
+        if self.operation.done() and self.owner.is_locked:
+            self.operation = start_device_operation(self.close, 'opensync-apply-cleanup')
+
+        done, _ = wait([self.operation], timeout=APPLY_CLEANUP_TIMEOUT)
+        if not done:
+            raise RuntimeError('Waiting for the outstanding OpenSync operation.')
+
+        self.operation.result()
 
 
 @contextmanager
@@ -133,26 +217,18 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
             raise ProjectError('Unknown project capture.', 404)
         return sessions[key]
 
-    def release_apply(project, devices, owner):
-        nonlocal pending_apply
-        try:
-            devices.close()
-            owner.release()
-        except Exception:
-            pending_apply = project, devices, owner
-            raise
-
-        pending_apply = None
-
     def finish_apply(project):
+        nonlocal pending_apply
         if pending_apply is None:
             return
 
-        owner_project, devices, owner = pending_apply
-        if project != owner_project:
-            raise ProjectError('The capture host is reserved by another project.', 409)
+        if pending_apply.owner.is_locked:
+            if pending_apply.project != project:
+                raise ProjectError('The capture host is reserved by another project.', 409)
 
-        release_apply(project, devices, owner)
+            pending_apply.finish()
+
+        pending_apply = None
 
     @api.post('/apply/cleanup')
     def cleanup_apply(project):
@@ -170,6 +246,7 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
 
     @api.post('/apply')
     def apply_settings(project):
+        nonlocal pending_apply
         body = payload()
         object_fields(body, ('revision', 'start'), ('revision',))
         with projects.capture_project(project, body['revision']) as folder:
@@ -197,36 +274,27 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
         try:
             finish_apply(project)
 
-            owner = capture_host_lock(lock_path)
-            owner.acquire()
+            applying = IdleApply(project, lock_path)
             try:
-                selector = plan['opensync']['device']
-                if demo:
-                    devices = device_factory(selector)
-                else:
-                    devices = device_factory(selector, result['commands'])
-            except BaseException:
-                owner.release()
-                raise
-
-            try:
-                devices.program(plan)
-            except Exception as error:
-                result['error'] = str(error)
+                applying.apply(device_factory, plan, demo)
             finally:
-                release_apply(project, devices, owner)
+                result['commands'] = [
+                    {**record, 'raw': list(record['raw'])}
+                    for record in applying.commands.copy()
+                ]
+                if applying.owner.is_locked:
+                    pending_apply = applying
+                if applying.error:
+                    result['error'] = applying.error
 
             result['ready'] = 'error' not in result
-        except Timeout as error:
-            raise ProjectError('The capture host is busy.', 409) from error
         except ProjectError:
             raise
         except Exception as error:
-            if pending_apply is None:
-                result['error'] = str(error)
-            else:
-                cause = result.get('error', '')
-                result['error'] = f'{cause} Host reserved until cleanup succeeds: {error}'.strip()
+            cause = result.get('error', '')
+            result['error'] = f'{cause} {error}'.strip()
+            if pending_apply is not None:
+                result['error'] += ' Host reserved until cleanup succeeds.'
                 result['cleanup_required'] = True
         finally:
             apply_guard.release()
@@ -238,7 +306,7 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
         selected = {}
         captures = {}
         reservation = pending_apply
-        if reservation is not None and reservation[0] == project:
+        if reservation and reservation.project == project and reservation.owner.is_locked:
             captures['apply_cleanup_required'] = True
 
         with guard:
@@ -364,11 +432,10 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
             kind = 'sharpness' if focusing else 'run'
             project_key = project, kind
             previous = latest.get(project_key)
-            if focusing and previous is not None:
-                retire_focus(project, previous)
-
             try:
-                if not focusing and previous is not None:
+                if focusing and previous is not None:
+                    retire_focus(project, previous)
+                elif previous is not None:
                     active = session(project, previous)
                     snapshot = active.controller.snapshot(previous)
                     if snapshot.state != 'Finalized' or snapshot.cleanup_required:
@@ -476,13 +543,27 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
     def close_focus(project, run_id):
         object_fields(payload(), ())
         token = str(run_id)
+        key = project, token
         with guard:
-            if (project, token) in finished:
-                return '', 204
+            finished_submission = key in finished
 
-        with admission:
-            if (project, token) not in finished:
-                retire_focus(project, token)
+        if not finished_submission:
+            with admission:
+                if key not in finished:
+                    retire_focus(project, token)
+
+        with guard:
+            project_key = project, 'sharpness'
+            pending = preparing.get(project_key)
+            if pending and pending['run_id'] != token:
+                raise ProjectError('Another Sharpness session is preparing.', 409)
+
+            current_token = latest.get(project_key)
+            if current_token is not None and current_token != token:
+                active = session(project, current_token)
+                current = active.controller.snapshot(current_token)
+                if current.state != 'Finalized' or current.cleanup_required:
+                    raise ProjectError('The current Sharpness session is still active.', 409)
 
         return '', 204
 

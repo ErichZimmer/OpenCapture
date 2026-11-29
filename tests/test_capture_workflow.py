@@ -318,6 +318,32 @@ class CaptureWorkflowTests(unittest.TestCase):
         self.assertEqual(snapshot['faults'], [rejected.get_json()['error']])
         self.assertIn('Reload', snapshot['faults'][0])
 
+    def test_lost_busy_sharpness_reply_restores_active_stop_target(self):
+        active = self.start(focus_camera='cam0')
+        second = self.app.test_client()
+        capture = self.project + '/capture'
+        rejected = capture + '/' + str(uuid4())
+        body = {'revision': self.revision, 'focus_camera': 'cam0'}
+        try:
+            self.assertEqual(second.post(rejected, json=body).status_code, 409)
+            receipt = second.get(rejected).get_json()
+            self.assertEqual(receipt['outcome'], 'failure')
+            self.assertEqual(second.post(rejected, json=body).get_json(), receipt)
+            self.assertEqual(second.post(rejected + '/close', json={}).status_code, 409)
+
+            current = second.get(capture + '/current').get_json()['sharpness']
+            restored = capture + '/' + current['run_id']
+            self.assertEqual(restored, active)
+            stopped = second.post(restored + '/stop', json={'sharpness': True}).get_json()
+            self.assertEqual(stopped['run_id'], current['run_id'])
+        finally:
+            self.client.post(active + '/stop', json={'sharpness': True})
+            final = self.wait(active, lambda row: row['state'] == 'Finalized')
+            self.assertEqual(second.post(active + '/close', json={}).status_code, 204)
+
+        self.assertEqual(final['outcome'], 'abort')
+        self.assertNotIn('sharpness', second.get(capture + '/current').get_json())
+
     def test_focus_feedback_reconnect_stop_and_release(self):
         url = self.start(focus_camera='cam0')
         try:

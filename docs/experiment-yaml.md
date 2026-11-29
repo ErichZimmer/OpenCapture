@@ -234,9 +234,12 @@ An OpenSync profile can specify `clockDriftPpm`, the qualified maximum
 difference, in parts per million, between a programmed sample period
 and its duration on the host performance clock. Enter the measured bound
 in **Synchronizer Profiles → OpenSync to host period tolerance (ppm)**
-and save the assignment. A blank value retains the exact-period check.
-The controller compares successive samples within that tolerance and the
-camera timestamp uncertainty. Qualify the bound over the intended run.
+and save the assignment. Physical capture requires a qualified bound.
+A measured zero selects exact programmed timing. Simulation also accepts
+a blank field. Qualify the bound over the intended run, including the
+time to the last illumination pulse. Double Exposure checks the A/B and
+between-pair gaps in camera ticks using both clock bounds and the camera's
+trigger jitter. Overlapping ranges prevent arming.
 
 Each physical camera needs its own `clockDriftPpm` in its camera profile.
 Enter the maximum fractional deviation of its timestamp tick rate from

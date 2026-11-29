@@ -223,7 +223,15 @@ class _Directory:
                 message = 'Only the capture account may own and write the run directory.'
                 raise ProjectError(message)
 
-    def create_directory(self, name, private=False, on_created=None):
+    def open_child_directory(self, name):
+        descriptor = os.open(
+            name,
+            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+            dir_fd=self.fileno(),
+        )
+        return _Directory(descriptor)
+
+    def create_directory(self, name, private=False, on_created=None, on_mkdir=None):
         if os.name == 'nt':
             descriptor = _windows_open_at(
                 self.fileno(),
@@ -233,15 +241,13 @@ class _Directory:
                 1,  # FILE_DIRECTORY_FILE
                 _private_run_security() if private else None,
             )
+            directory = _Directory(descriptor)
         else:
             os.mkdir(name, mode=0o700, dir_fd=self.fileno())
-            descriptor = os.open(
-                name,
-                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                dir_fd=self.fileno(),
-            )
+            if on_mkdir is not None:
+                on_mkdir(self)
+            directory = self.open_child_directory(name)
 
-        directory = _Directory(descriptor)
         try:
             if on_created is not None:
                 on_created(directory)
@@ -364,7 +370,7 @@ def _check_posix_run_parent(metadata, capture_uid):
         raise ProjectError(message)
 
 
-def _allocate_run(roots, selection, name, on_created):
+def _allocate_run(roots, selection, name, on_created, on_mkdir):
     expected = Path(selection['path'])
     with closing(_open_destination(expected)) as parent:
         destination = capture_destination(
@@ -380,7 +386,12 @@ def _allocate_run(roots, selection, name, on_created):
         if os.name == 'posix':
             _check_posix_run_parent(os.fstat(parent.fileno()), os.geteuid())
 
-        return parent.create_directory(name, private=True, on_created=on_created)
+        return parent.create_directory(
+            name,
+            private=True,
+            on_created=on_created,
+            on_mkdir=on_mkdir,
+        )
 
 
 def open_dataset_input(path):
@@ -529,8 +540,9 @@ class RunDataset:
     calls close() to release its handle when writing finishes.
     With initialize_images=False, call initialize_images() once after
     taking ownership of the allocated folder. An optional on_allocate
-    callback takes a duplicate of the newly created directory handle
-    before checking its filesystem identity.
+    callback receives the run handle before filesystem identity checks.
+    On POSIX it first receives the protected parent and created name
+    while the writer obtains a descriptor for the new directory.
     """
 
     def __init__(
@@ -557,6 +569,17 @@ class RunDataset:
         selection = snapshot['destination']
         self._stage_name = f'{uuid4().hex}.tmp'
         self.directory_id = None
+        self._allocation_parent = None
+        self._run = None
+
+        def record_created_name(parent):
+            # mkdir succeeded in this pinned, protected parent. Send its
+            # descriptor before the first lookup of the new name can stall.
+            self._allocation_parent = parent
+            try:
+                on_allocate(self)
+            finally:
+                self._allocation_parent = None
 
         def record_allocation(directory):
             self._run = directory
@@ -567,7 +590,13 @@ class RunDataset:
             name = f'run_{(allocation_id or uuid4()).hex}'
             self.folder = Path(selection['path']) / name
             try:
-                self._run = _allocate_run(roots, selection, name, record_allocation)
+                self._run = _allocate_run(
+                    roots,
+                    selection,
+                    name,
+                    record_allocation,
+                    record_created_name if on_allocate is not None else None,
+                )
             except FileExistsError:
                 allocation_id = None
                 continue
@@ -582,6 +611,30 @@ class RunDataset:
             raise
 
     def verify_directory(self):
+        if self._run is None and self._allocation_parent is not None:
+            parent = self._allocation_parent
+            parent.verify_path(self.folder.parent)
+            _check_posix_run_parent(os.fstat(parent.fileno()), os.geteuid())
+            directory = parent.open_child_directory(self.folder.name)
+            try:
+                directory.verify_private()
+                identity = directory.verify_path(self.folder)
+                if self.directory_id is None:
+                    # A parent-only receipt precedes every dataset write.
+                    with os.scandir(directory.fileno()) as entries:
+                        if next(entries, None) is not None:
+                            message = 'The newly allocated run directory is no longer empty.'
+                            raise ProjectError(message)
+                elif identity != self.directory_id:
+                    raise ProjectError('The capture directory changed after validation.')
+            except BaseException:
+                directory.close()
+                raise
+
+            self._run = directory
+            self.directory_id = identity
+            return identity
+
         self._run.verify_private()
         return self._run.verify_path(self.folder)
 
@@ -602,6 +655,9 @@ class RunDataset:
         """
         if self._run is not None:
             self._run.close()
+        if self._allocation_parent is not None:
+            self._allocation_parent.close()
+            self._allocation_parent = None
 
     def __getstate__(self):
         state = vars(self).copy()
@@ -612,8 +668,9 @@ class RunDataset:
 
     @contextmanager
     def _metadata_directory(self, name):
-        if self._run is not None and self._run.close.alive:
-            if self.directory_id is None:
+        pinned = self._run is not None and self._run.close.alive
+        if pinned or self._allocation_parent is not None:
+            if self._run is None or self.directory_id is None:
                 self.verify_directory()
             else:
                 self._run.verify_path(self.folder)
