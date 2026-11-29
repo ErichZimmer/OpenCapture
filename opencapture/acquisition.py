@@ -336,6 +336,7 @@ class _Run:
         self.controller = controller
         self.document = plan.as_dict()
         self.capture = self.document['capture']
+        self.stop_on_frame_fault = self.capture['on_overtrigger'] == 'stop'
         self.roles = self.document['sequence']['frame_roles']
 
         events = self.document['sequence']['events_per_sample']
@@ -613,7 +614,10 @@ class _Run:
             self.fault(f'{camera.slot} trigger timing conflict: {frame.timing_error}')
 
         if camera.received > camera.expected:
-            self.fault(f'{camera.slot} supplied extra frames.')
+            self.fault(
+                f'{camera.slot} supplied extra frames.',
+                stop=self.stop_on_frame_fault,
+            )
             return
 
         provisional = getattr(camera.stream, 'requires_complete_sequence', False)
@@ -649,11 +653,11 @@ class _Run:
     def camera_fault(self, camera, event, *, ordered):
         if event is StreamEvent.OVERTRIGGER:
             camera.overtriggers += 1
-            stop = self.capture['on_overtrigger'] == 'stop'
-            self.fault(f'{camera.slot} reported an overtrigger.', stop=stop)
+            message = f'{camera.slot} reported an overtrigger.'
+            self.fault(message, stop=self.stop_on_frame_fault)
         elif event is StreamEvent.INPUT_GAP:
-            stop = self.capture['on_overtrigger'] == 'stop'
-            self.fault(f'{camera.slot} counted input edges without a frame.', stop=stop)
+            message = f'{camera.slot} counted input edges without a frame.'
+            self.fault(message, stop=self.stop_on_frame_fault)
         elif event is StreamEvent.OVERFLOW:
             self.fault(f'{camera.slot} reported buffer overflow.')
         else:

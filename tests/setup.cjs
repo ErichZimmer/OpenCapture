@@ -44,6 +44,7 @@ async function verifyAcquisition(page, projectFile) {
 
     // Simulate an older project that enabled live sending before v2 disabled it.
     const legacy = JSON.parse(await readFile(projectFile, 'utf8'));
+    delete legacy.acquisition.onOvertrigger;
     legacy.acquisition.sendLive = true;
     legacy.acquisition.exposureUs = 305;
     await writeFile(projectFile, JSON.stringify(legacy), 'utf8');
@@ -103,6 +104,7 @@ async function verifyAcquisition(page, projectFile) {
             triggerDelayUs: 12.25,
             warmUpTriggers: 3,
             mode: 'double_exposure_ab',
+            onOvertrigger: 'stop',
             saveTiffs: false,
             sendLive: false
         }

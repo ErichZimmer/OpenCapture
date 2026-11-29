@@ -625,7 +625,11 @@ class ProjectStore:
                 project.update(settings)
             elif section == 'acquisition':
                 acquisition = acquisition_settings(changes)
-                project['acquisition'] = {**acquisition, 'sendLive': False}
+                project['acquisition'] = {
+                    **project.get('acquisition', {}),
+                    **acquisition,
+                    'sendLive': False,
+                }
             else:
                 self._update_assignment(identifier, folder, section, workspace, ids, body)
 

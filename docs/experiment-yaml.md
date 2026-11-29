@@ -122,6 +122,11 @@ offsets must preserve the programmed spacing between light pulses.
   timing at that interval.
 - `start` independently selects `software` (default) or `physical` run
   start. `on_overtrigger` accepts `stop` (default) or `continue`.
+  In the workspace, select **Preferences → Continue after frame count
+  faults** to keep collecting after an extra frame, overtrigger or input
+  counter gap. **Send** saves the preference with the project. **Start
+  Capture** saves it and freezes it in the run's effective YAML. A count
+  fault still marks the run failed.
 - Flashlamp profiles accept a whole `pulse_energy_percent` from 0 to 100,
   with a default of 25. Diode profiles use their fixed pulse width. Omit
   the percentage for a diode. The workspace disables that field and Apply

@@ -72,6 +72,9 @@ class CaptureWorkflowTests(unittest.TestCase):
         self.fail(f'Capture wait timed out: {status}')
 
     def test_open_indexed_image_and_replay_effective_yaml(self):
+        self.settings['onOvertrigger'] = 'continue'
+        self.save()
+
         apply = self.client.post(
             self.project + '/capture/apply', json={'revision': self.revision},
         ).get_json()
@@ -89,6 +92,7 @@ class CaptureWorkflowTests(unittest.TestCase):
         replay = load_experiment(snapshot, {'projects': self.folder})
         self.assertEqual(replay.as_dict(), yaml.safe_load(snapshot.read_bytes()))
         self.assertEqual(replay.as_dict()['image_layout'], 'Single folder')
+        self.assertEqual(replay.as_dict()['capture']['on_overtrigger'], 'continue')
 
         with (folder / 'frames.csv').open(newline='') as stream:
             rows = list(csv.DictReader(stream))
@@ -139,6 +143,24 @@ class CaptureWorkflowTests(unittest.TestCase):
         for row in rows:
             image = Path(row['path'])
             self.assertEqual((replay_folder / image).read_bytes(), (folder / image).read_bytes())
+
+    def test_frame_fault_preference_survives_an_older_client_save(self):
+        self.settings['onOvertrigger'] = 'continue'
+        self.save()
+
+        del self.settings['onOvertrigger']
+        self.settings['exposureUs'] = 350
+        self.save()
+        project = self.client.get(self.project).get_json()['project']
+        self.assertEqual(project['acquisition']['onOvertrigger'], 'continue')
+
+        invalid = {**self.settings, 'onOvertrigger': None}
+        response = self.client.put(
+            self.project + '/acquisition',
+            json={'revision': self.revision, 'acquisition': invalid},
+        )
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(self.client.get(self.project).get_json()['project'], project)
 
     def test_physical_start_waits_for_device_without_software_start(self):
         program = SimulatedDevices.program

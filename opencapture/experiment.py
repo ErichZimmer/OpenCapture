@@ -45,6 +45,7 @@ _SURROGATE = re.compile(r'[\ud800-\udfff]')
 MAX_YAML_BYTES = 256 * 1024
 CAPTURE_SETTINGS = {
     'mode': 'mode',
+    'on_overtrigger': 'onOvertrigger',
     'samples': 'sampleCount',
     'interframe_us': 'interframeUs',
     'pulse_energy_percent': 'pulseEnergyPercent',
@@ -299,17 +300,13 @@ def _profile(source, kind, files):
 
 def _capture(value):
     required = ('mode', 'samples', 'timing')
-    policy = ('timing', 'start', 'on_overtrigger')
-    object_fields(value, (*CAPTURE_SETTINGS, *policy), required)
+    object_fields(value, (*CAPTURE_SETTINGS, 'timing', 'start'), required)
     timing = value['timing']
     if timing not in ('free_run', 'hardware'):
         raise ProjectError('Choose free_run or hardware sample timing.')
     start = value.get('start', 'software')
     if start not in ('software', 'physical'):
         raise ProjectError('Choose a software or physical run start.')
-    overtrigger = value.get('on_overtrigger', 'stop')
-    if overtrigger not in ('stop', 'continue'):
-        raise ProjectError('Choose stop or continue for overtrigger.')
 
     settings = ACQUISITION_DEFAULTS.copy()
     for field, key in CAPTURE_SETTINGS.items():
@@ -334,7 +331,6 @@ def _capture(value):
         **capture,
         'timing': timing,
         'start': start,
-        'on_overtrigger': overtrigger,
     }
 
 
@@ -594,7 +590,7 @@ def _project_document(project, ids, destination, start, on_overtrigger):
         raise ProjectError('Assign an OpenSync device and a laser profile.')
 
     saved_settings = project.get('acquisition', ACQUISITION_DEFAULTS)
-    settings = acquisition_settings(saved_settings)
+    settings = {**ACQUISITION_DEFAULTS, **acquisition_settings(saved_settings)}
     capture = {field: settings[key] for field, key in CAPTURE_SETTINGS.items()}
     laser = ids['laserProfiles'][sync['laserProfileId']]
     if laser['kind'] == 'diode':
@@ -608,7 +604,9 @@ def _project_document(project, ids, destination, start, on_overtrigger):
         )
     else:
         capture.update(timing='hardware', repetition_frequency_hz=None)
-    capture.update(start=start, on_overtrigger=on_overtrigger)
+    capture['start'] = start
+    if on_overtrigger is not None:
+        capture['on_overtrigger'] = on_overtrigger
 
     cameras = []
     for assignment in assignments:
@@ -708,14 +706,14 @@ def load_project_plan(
     destination,
     *,
     start='software',
-    on_overtrigger='stop',
+    on_overtrigger=None,
 ):
     """
     Resolve a saved project using its project-owned equipment definitions.
 
     Supply the project directory, trusted root mapping and destination
-    selection (root ID and relative folder). Start and overtrigger select
-    run policies absent from v2 projects. Returns a frozen CapturePlan.
+    selection (root ID and relative folder). The frame fault policy comes
+    from the project unless explicitly overridden. Returns a frozen CapturePlan.
     Invalid settings raise ProjectError. File access may raise OSError.
     This reads saved records without opening devices or a profile library.
     """
@@ -723,7 +721,7 @@ def load_project_plan(
     return resolve_experiment(document, roots)
 
 
-def project_experiment(folder, destination, start='software', on_overtrigger='stop'):
+def project_experiment(folder, destination, start='software', on_overtrigger=None):
     folder = outside_state(folder, app_data_root())
     project = _saved_record(contained_path(folder, 'project.json'))
     try:

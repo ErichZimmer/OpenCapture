@@ -194,12 +194,27 @@ async function verifyInstalledWorkspace(url) {
         await page.getByRole('spinbutton', {name: 'Rep. frequency (Hz)'}).fill('5');
         await page.getByRole('checkbox', {name: 'Save TIFFs'}).check();
 
+        await page.getByRole('button', {name: 'Preferences'}).click();
+        const frameFault = page.getByRole(
+            'menuitemcheckbox',
+            {name: 'Continue after frame count faults'}
+        );
+        if (await frameFault.isChecked()) {
+            await frameFault.press('Escape');
+        } else {
+            await frameFault.click();
+        }
+
         await page.getByRole('button', {name: 'Apply to OpenSync'}).click();
         const apply = page.locator('html-import.oc-message').filter({
             hasText: 'Applied OpenSync settings'
         });
         await apply.getByText('Simulated sequence ready').waitFor();
         await apply.getByRole('button', {name: 'Close', exact: true}).last().click();
+
+        const saved = await page.request.get(projectUrl);
+        const project = (await saved.json()).project;
+        assert.equal(project.acquisition.onOvertrigger, 'continue');
 
         const start = page.getByRole('button', {name: 'Start Capture', exact: true});
         await verifyLostCaptureStart(page, start);

@@ -29,6 +29,7 @@ ACQUISITION_DEFAULTS = {
     'triggerDelayUs': None,
     'warmUpTriggers': None,
     'mode': 'double_exposure_ab',
+    'onOvertrigger': 'stop',
     'saveTiffs': True,
     'sendLive': False,
 }
@@ -97,13 +98,16 @@ def settings_changes(value):
 
 
 def acquisition_settings(value):
-    object_fields(value, ACQUISITION_DEFAULTS, ACQUISITION_DEFAULTS)
+    required = ACQUISITION_DEFAULTS.keys() - {'onOvertrigger'}
+    object_fields(value, ACQUISITION_DEFAULTS, required)
 
     mode = value['mode']
     if mode not in ('single_exposure', 'double_exposure_ab', 'autocorrelation'):
         raise ProjectError('Choose a supported acquisition mode.')
     if value['triggerMode'] not in ('free', 'triggered'):
         raise ProjectError('Choose Free Run or Triggered.')
+    if value.get('onOvertrigger', 'stop') not in ('stop', 'continue'):
+        raise ProjectError('Choose stop or continue for frame count faults.')
 
     # Browser number inputs can represent integers exactly up to this limit.
     max_count = 2**53 - 1

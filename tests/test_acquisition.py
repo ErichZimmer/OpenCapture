@@ -1550,6 +1550,39 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(len(rows), 10)
         self.assertEqual(sum(row['sample'] == '' for row in rows), 2)
 
+    def test_extra_frame_while_running_obeys_the_frame_fault_policy(self):
+        def early_frames(camera, read):
+            if self.sync.state != 'RUNNING' or camera.order >= 3:
+                return read()
+
+            camera.order += 1
+            pixels = np.array([[7], [camera.order]], dtype=np.uint8)
+            return Frame(camera.order, self.sync.roles[0], pixels)
+
+        self.reads['cam7'] = early_frames
+        self.document['capture']['mode'] = 'single_exposure'
+        for policy, terminal in [('stop', 'ABORTED'), ('continue', 'IDLE')]:
+            with self.subTest(policy=policy):
+                self.document['capture']['on_overtrigger'] = policy
+                self.run_id = str(uuid4())
+                self.devices.reset_mock()
+                self.sync.state = 'IDLE'
+
+                report, rows = self.capture_streams()
+                self.assertEqual(report['outcome'], 'failure')
+                self.assertIn('cam7 supplied extra frames.', report['faults'])
+                self.assertEqual(report['last_device_status'], terminal)
+                self.assertEqual(self.devices.stop.call_count, int(policy == 'stop'))
+
+                stream = [row for row in rows if row['camera_slot'] == 'cam7']
+                self.assertEqual(len(stream), 3)
+                self.assertEqual(stream[-1]['sample'], '')
+                self.assertIn('unpaired_', stream[-1]['path'])
+                if policy == 'continue':
+                    roles = [row['exposure_role'] for row in stream[:2]]
+                    self.assertEqual(roles, ['single_exposure'] * 2)
+                    self.assertEqual(report['completed_samples'], 2)
+
     def test_camera_disconnect_preserves_other_stream(self):
         def disconnect(camera, read):
             if camera.order == 2 and self.sync.edges > camera.order:

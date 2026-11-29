@@ -153,10 +153,13 @@ complete a sample when their peers arrive. A separate fault notification
 has no position in the frame stream, so only samples already matched
 across all cameras retain their identities.
 
-An operator or observed physical stop records an abort. An overtrigger
-marks the run failed under both policies. The `stop` policy requests a
-device stop and `continue` keeps collecting. A forward input-counter gap
-with no skipped grab results follows the same policy. A skipped grab or
+An operator or observed physical stop records an abort. An extra frame,
+an overtrigger or a forward input-counter gap marks the run failed.
+With `on_overtrigger: stop`, the controller requests a device stop if
+the sequence is still active. With `continue`, it collects through the
+end of the finite sequence. Either choice preserves extra frames under
+unpaired names. The final report also records missing frames discovered
+during drain. A skipped grab or
 regressing counter reports buffer loss and requests a stop. An explicit conflicting
 sample index or role still stops the sequence under either policy.
 A stop during preparation cancels the remaining setup. The controller

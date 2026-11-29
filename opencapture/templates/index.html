@@ -8,12 +8,13 @@
     </button>
     <div class="ws-menu-list" id="menu-{{ label | lower }}" role="menu" aria-label="{{ label }}" hidden>
         {% for key, title, hint in items %}
-        <button type="button" role="{{ 'menuitemcheckbox' if key == 'frame-label' else 'menuitem' }}"
-                {% if key == 'frame-label' %}aria-checked="false"{% endif %}
+        {% set checkbox = key in ('frame-label', 'continue-on-frame-fault') %}
+        <button type="button" role="{{ 'menuitemcheckbox' if checkbox else 'menuitem' }}"
+                {% if checkbox %}aria-checked="false"{% endif %}
                 {% if hint %}aria-disabled="true"{% else %}data-command="{{ key }}"{% endif %}>
             <span>{{ title }}</span>
             {% if hint %}<small>{{ hint }}</small>{% endif %}
-            {% if key == 'frame-label' %}{{ icon('check') }}{% endif %}
+            {% if checkbox %}{{ icon('check') }}{% endif %}
         </button>
         {% endfor %}
     </div>
@@ -78,7 +79,11 @@
                 {{ menu('Profiles', [('camera-profiles','Camera Profiles…',''), ('sync-profiles','Synchronizer Profiles…',''), ('laser-profiles','Laser Profiles…','')]) }}
                 {{ menu('Adapters', [('gentl-adapter','GenICam…',''), ('opensync-adapter','OpenSync…','')]) }}
                 {{ menu('Utilities', [('calibration','Capture Calibration Images',''), ('sharpness','Sharpness',''), ('sample-result','View sample result…','')]) }}
-                {{ menu('Preferences', [('frame-label','Show frame filename',''), ('about','About OpenCapture…','')]) }}
+                {{ menu('Preferences', [
+                    ('frame-label', 'Show frame filename', ''),
+                    ('continue-on-frame-fault', 'Continue after frame count faults', ''),
+                    ('about', 'About OpenCapture…', '')
+                ]) }}
             </nav>
             <span class="ws-status" role="status"><span class="ws-status-dot"></span><span id="workspace-status">Opening project</span></span>
         </header>

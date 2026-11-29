@@ -252,6 +252,7 @@ export function mountWorkspace(element, actions) {
     const submit = element.querySelector('#sample-result-button');
     const apply = element.querySelector('#capture-apply');
     const startMode = element.querySelector('#capture-start-mode');
+    const continueOnFault = nav.querySelector('[data-command="continue-on-frame-fault"]');
     const capture = bindCapture(element);
     const resultItem = nav.querySelector('[data-command="sample-result"]');
     const status = element.querySelector('#workspace-status');
@@ -321,6 +322,8 @@ export function mountWorkspace(element, actions) {
     function restoreAcquisition(acquisition, selectedStart) {
         form.reset();
         startMode.value = selectedStart;
+        const continueChecked = acquisition?.onOvertrigger === 'continue';
+        continueOnFault.setAttribute('aria-checked', String(continueChecked));
 
         if (acquisition) {
             for (const [key, input] of Object.entries(acquisitionNumbers)) {
@@ -339,9 +342,11 @@ export function mountWorkspace(element, actions) {
     }
 
     function readAcquisition() {
+        const continueChecked = continueOnFault.getAttribute('aria-checked') === 'true';
         const draft = {
             triggerMode: triggerMode.value,
             mode: mode.value,
+            onOvertrigger: continueChecked ? 'continue' : 'stop',
             saveTiffs: saveTiffs.checked,
             sendLive: false
         };
@@ -369,6 +374,7 @@ export function mountWorkspace(element, actions) {
 
         savingAcquisition = true;
         form.inert = true;
+        continueOnFault.disabled = true;
         status.textContent = 'Saving acquisition settings…';
 
         try {
@@ -381,6 +387,7 @@ export function mountWorkspace(element, actions) {
         } finally {
             savingAcquisition = false;
             form.inert = !snapshot;
+            continueOnFault.disabled = !snapshot;
 
             if (status.textContent === 'Saving acquisition settings…') {
                 status.textContent = previousStatus;
@@ -431,6 +438,13 @@ export function mountWorkspace(element, actions) {
             return;
         }
 
+        if (command === 'continue-on-frame-fault') {
+            const checked = continueOnFault.getAttribute('aria-checked') === 'true';
+            continueOnFault.setAttribute('aria-checked', String(!checked));
+            editAcquisition();
+            return;
+        }
+
         if (command === 'sample-result') {
             showSampleResult(trigger);
             return;
@@ -466,11 +480,14 @@ export function mountWorkspace(element, actions) {
     );
 
     camera.addEventListener('change', updateFrame);
-    form.addEventListener('input', function editAcquisition() {
+
+    function editAcquisition() {
         acquisitionEdited = true;
         status.textContent = 'Unsaved acquisition settings';
         syncCaptureControls();
-    });
+    }
+
+    form.addEventListener('input', editAcquisition);
 
     form.addEventListener('submit', function preventImplicitCapture(event) {
         event.preventDefault();
@@ -492,6 +509,7 @@ export function mountWorkspace(element, actions) {
     return function renderWorkspace(next, reloadAcquisition = false) {
         layout.inert = false;
         form.inert = !next || savingAcquisition;
+        continueOnFault.disabled = !next || savingAcquisition;
         element.querySelector('.ws-sample-label').hidden = !next?.demo;
         element.querySelector('.ws-preview-source').hidden = !next?.demo;
 
