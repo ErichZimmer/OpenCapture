@@ -101,6 +101,8 @@ class StalledMetadataDataset(InstrumentedDataset):
             self.release.acquire()
 
         super().__init__(*args, **kwargs)
+        if self.operation == 'allocated':
+            raise OSError('Allocated directory handle could not be transferred.')
 
     def initialize_images(self):
         if self.operation == 'images':
@@ -451,6 +453,9 @@ class AcquisitionTests(unittest.TestCase):
         deliver_on_drain=False,
         interframe_us=None,
         first_clock_uncertainty_us=0,
+        start_write_us=0,
+        exposure_offsets_us=None,
+        setup_stream=None,
     ):
         paired = mode == 'double_exposure_ab'
         self.document['capture'].update(
@@ -475,8 +480,25 @@ class AcquisitionTests(unittest.TestCase):
         def start():
             nonlocal host_now, start_observation
             start_observation = host_now
-            self.sync.start()
-            host_now += 2_000_000
+            response = io.BytesIO(b'0,"OK"\r\n')
+            port = Mock()
+
+            def write_command(payload):
+                nonlocal host_now
+                self.assertEqual(payload, b':DEV:START;:SYST:ERR?\r\n')
+                host_now += start_write_us * 1000
+                self.sync.start()
+                return len(payload)
+
+            def read_reply(size):
+                nonlocal host_now
+                if response.tell() == 0:
+                    host_now += 2_000_000
+                return response.read(size)
+
+            port.write.side_effect = write_command
+            port.read.side_effect = read_reply
+            return HardwareDevices.start(Mock(port=port, transcript=[]))
 
         if missed_software_run:
             self.devices.start.side_effect = start
@@ -564,6 +586,8 @@ class AcquisitionTests(unittest.TestCase):
 
                 sample, phase = divmod(camera.order - 1, len(roles))
                 offset = sample * period_us + phase * 500
+                if exposure_offsets_us is not None:
+                    offset = exposure_offsets_us[camera.order - 1]
                 if camera.slot == 'cam7' and sample == offset_sample:
                     offset += first_offset_us
                 origin = (start_observation - clock_start) // 1000
@@ -576,6 +600,8 @@ class AcquisitionTests(unittest.TestCase):
             camera.read = deliver_buffered
             camera.read_event = stream.read_event
             camera.requires_complete_sequence = True
+            if setup_stream is not None:
+                setup_stream(camera, stream)
             return camera
 
         self.devices.open_camera.side_effect = open_stream
@@ -702,6 +728,20 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(report['outcome'], 'success', report['faults'])
         self.assertEqual([row['sample'] for row in rows], ['1', '1'])
 
+    def test_edge_during_delayed_start_write_cannot_establish_execution(self):
+        report, rows = self.timestamped_run(
+            'single_exposure',
+            0,
+            samples=1,
+            missed_software_run=True,
+            start_write_us=10_000,
+        )
+
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertFalse(report['started'])
+        self.assertEqual(len(rows), 2)
+        self.assert_unpaired_originals(rows)
+
     def test_pre_idle_exposure_remains_valid_when_delivered_during_drain(self):
         report, rows = self.timestamped_run(
             'single_exposure',
@@ -770,6 +810,97 @@ class AcquisitionTests(unittest.TestCase):
             deliver_on_drain=True,
         )
         self.assertEqual(report['outcome'], 'failure')
+        self.assertEqual(len(rows), 2)
+        self.assert_unpaired_originals(rows)
+
+    def test_competing_second_sample_preserves_only_the_first_identity(self):
+        self.document['cameras'].pop()
+        self.document['opensync']['outputs'][2] = 'unassigned'
+
+        def third_edge(camera, read):
+            if camera.order == 2:
+                camera.order += 1
+                pixels = np.array([[7], [3]], dtype=np.uint8)
+                return Frame(3, 'single_exposure', pixels)
+            return read()
+
+        self.reads['cam7'] = third_edge
+        for extra_us, confirmed in ((100_000, 1), (100_500, 2)):
+            with self.subTest(extra_us=extra_us):
+                self.run_id = str(uuid4())
+                self.streams.clear()
+                self.devices.reset_mock()
+                report, rows = self.timestamped_run(
+                    'single_exposure',
+                    0,
+                    exposure_offsets_us=[0, 99_999, extra_us],
+                    deliver_on_drain=True,
+                )
+
+                self.assertEqual(report['outcome'], 'failure')
+                self.assertEqual(report['completed_samples'], confirmed)
+                self.assertEqual(len(rows), 3)
+                for sample, row in enumerate(rows[:confirmed], 1):
+                    self.assertEqual(row['sample'], str(sample))
+                self.assert_unpaired_originals(rows[confirmed:])
+
+    def test_pending_latch_keeps_both_competing_originals_unpaired(self):
+        self.document['cameras'].pop()
+        self.document['opensync']['outputs'][2] = 'unassigned'
+        reader = self.enterContext(ThreadPoolExecutor(max_workers=1))
+        entered = threading.Event()
+        release = threading.Event()
+
+        def extra_edge(camera, read):
+            if camera.order == 1:
+                camera.order += 1
+                pixels = np.array([[7], [2]], dtype=np.uint8)
+                return Frame(2, 'single_exposure', pixels)
+            return read()
+
+        def stall_second_latch(camera, stream):
+            latch = stream.adapter.timestamp_latch
+
+            def read_latch(slot):
+                if camera.order == 2:
+                    entered.set()
+                    if not release.wait(8):
+                        raise TimeoutError('Test did not release the pending latch.')
+                return latch(slot)
+
+            stream.adapter.timestamp_latch = read_latch
+            camera.begin_read = partial(reader.submit, camera.read)
+
+        results = self.results
+
+        def inspect_cleanup():
+            try:
+                final = self.controller.wait(self.run_id)
+                self.assertTrue(entered.is_set())
+                self.assertTrue(final.cleanup_required)
+                self.assertEqual(final.completed_samples, 0)
+                index = Path(final.output_directory) / 'frames.csv'
+                with index.open(encoding='utf-8', newline='') as stream:
+                    provisional = list(csv.DictReader(stream))
+                self.assertEqual(len(provisional), 1)
+                self.assert_unpaired_originals(provisional)
+            finally:
+                release.set()
+                self.controller.retry_cleanup(self.run_id)
+            return results()
+
+        self.reads['cam7'] = extra_edge
+        with patch.object(self, 'results', inspect_cleanup):
+            report, rows = self.timestamped_run(
+                'single_exposure',
+                0,
+                samples=1,
+                deliver_on_drain=True,
+                exposure_offsets_us=[0, 50],
+                setup_stream=stall_second_latch,
+            )
+
+        self.assertEqual(report['completed_samples'], 0)
         self.assertEqual(len(rows), 2)
         self.assert_unpaired_originals(rows)
 
@@ -2382,14 +2513,76 @@ class AcquisitionTests(unittest.TestCase):
         self.check_unsolicited_frames(samples=1)
 
     def test_early_stop_bounds_unsolicited_frames_below_the_planned_count(self):
+        self.check_unsolicited_frames(samples=100_000, stop_early=True)
+
+    def test_early_idle_drains_late_transfer_and_bounds_unsolicited_frames(self):
         self.check_unsolicited_frames(samples=100_000)
 
-    def check_unsolicited_frames(self, samples):
+    def test_stop_with_slow_writer_preserves_buffer_after_latch_failure(self):
+        self.document['cameras'].pop()
+        self.document['opensync']['outputs'][2] = 'unassigned'
+        cutoff = Mock()
+
+        def buffered_basler(camera, stream):
+            def finish_by(deadline):
+                camera.finish()
+                stream.finish_by(deadline)
+
+            camera.finish_by = finish_by
+            camera.stop_accepting_triggers = stream.stop_accepting_triggers
+            stream.camera.AcquisitionStop.Execute = cutoff
+            latch = stream.adapter.timestamp_latch
+
+            def read_latch(slot):
+                if camera.order == 2:
+                    raise OSError('Timestamp latch unavailable.')
+                return latch(slot)
+
+            stream.adapter.timestamp_latch = read_latch
+
+        def stop_after_burst():
+            if self.sync.state == 'DISARMING':
+                self.controller.stop(self.run_id)
+
+        def wait_for_storage(interval):
+            run = self.controller._active
+            if run.terminal and run.writer_full:
+                self.elapsed += self.controller.drain_timeout
+            self.tick(interval)
+
+        def slow_save(dataset, pixels, **identity):
+            time.sleep(0.025)
+            return save(dataset, pixels, **identity)
+
+        self.on_tick = stop_after_burst
+        self.pause = wait_for_storage
+        save = RunDataset.save_frame
+        with (
+            patch.object(acquisition, 'MAX_QUEUED_WRITES', 1),
+            patch.object(RunDataset, 'save_frame', slow_save),
+        ):
+            report, rows = self.timestamped_run(
+                'single_exposure',
+                0,
+                samples=4,
+                deliver_on_drain=True,
+                setup_stream=buffered_basler,
+            )
+
+        cutoff.assert_called_once()
+        self.devices.stop.assert_called_once()
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertEqual(report['cameras']['cam7']['saved'], 4)
+        self.assertEqual(len(rows), 4)
+        self.assert_unpaired_originals(rows[1:])
+
+    def check_unsolicited_frames(self, samples, stop_early=False):
         self.document['cameras'].pop()
         self.document['opensync']['outputs'][2] = 'unassigned'
         self.document['capture'].update(mode='single_exposure', samples=samples)
         written = self.processes.Semaphore(0)
         permitted = 0
+        early_idle = samples > 1 and not stop_early
 
         def unsolicited(camera, read):
             if not camera.finishing:
@@ -2398,6 +2591,9 @@ class AcquisitionTests(unittest.TestCase):
                 return None
             if camera.order >= 20:
                 raise RuntimeError('Test watchdog reached twenty extra frames.')
+
+            if camera.order < camera.end_order:
+                return read()
 
             # This faulty adapter delivers another frame even after disarm.
             camera.order += 1
@@ -2414,7 +2610,11 @@ class AcquisitionTests(unittest.TestCase):
                 permitted += 1
                 self.elapsed += self.controller.drain_timeout / 3
                 if permitted == 1 and samples > 1:
-                    self.controller.stop(self.run_id)
+                    if stop_early:
+                        self.controller.stop(self.run_id)
+                    else:
+                        self.sync.state = 'IDLE'
+                        self.sync.edges = self.sync.illuminated = 2
             self.tick(interval)
 
         self.reads['cam7'] = unsolicited
@@ -2429,16 +2629,20 @@ class AcquisitionTests(unittest.TestCase):
             report, rows = self.capture()
 
         self.assertEqual(report['outcome'], 'failure')
-        if samples == 1:
-            self.assertIn('cam7 exceeded the extra-frame drain deadline.', report['faults'])
-        else:
+        if stop_early:
             self.devices.stop.assert_called_once()
-            self.assertIn('cam7 supplied frames past the stop drain deadline.', report['faults'])
+        else:
+            self.devices.stop.assert_not_called()
+
+        deadline_fault = 'cam7 supplied frames past the terminal drain deadline.'
+        self.assertIn(deadline_fault, report['faults'])
         self.assertLess(len(rows), 20)
         self.assertGreater(len(rows), 1)
-        self.assertEqual(report['completed_samples'], 1, report)
+        confirmed = 2 if early_idle else 1
+        self.assertEqual(report['completed_samples'], confirmed, report)
         self.assertEqual(report['cameras']['cam7']['saved'], len(rows))
-        self.assertTrue(all(row['sample'] == '' for row in rows[1:]))
+        self.assertEqual(rows[confirmed - 1]['sample'], str(confirmed))
+        self.assertTrue(all(row['sample'] == '' for row in rows[confirmed:]))
 
     def test_writer_error_preserves_successful_tiffs_and_counts(self):
         with instrument_writer(before=fail_third_frame):
@@ -2643,6 +2847,46 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(report['outcome'], 'failure')
         self.assertIn('frame index header', ' '.join(report['faults']))
 
+    def test_allocation_receipt_pins_failure_report_after_handle_loss(self):
+        with instrument_writer(StalledMetadataDataset, operation='allocated'):
+            self.controller.start(self.run_id, self.plan())
+            final = self.controller.wait(self.run_id)
+
+        self.factory.assert_not_called()
+        self.assertFalse(self.controller.host.is_locked)
+        folder = Path(final.output_directory)
+        self.assertEqual(list((self.root / 'runs').iterdir()), [folder])
+        report = yaml.safe_load((folder / 'run.yaml').read_bytes())
+        self.assertEqual(report['run_id'], self.run_id)
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertIn('handle could not be transferred', ' '.join(report['faults']))
+
+    def test_allocation_report_survives_deferred_writer_exit(self):
+        with (
+            instrument_writer(StalledMetadataDataset, operation='allocated'),
+            patch.object(
+                acquisition._DatasetWriter,
+                'close',
+                side_effect=OSError('writer exit unconfirmed'),
+            ),
+        ):
+            self.controller.start(self.run_id, self.plan())
+            pending = self.controller.wait(self.run_id)
+
+        self.assertTrue(pending.cleanup_required)
+        self.assertIn('handle could not be transferred', ' '.join(pending.faults))
+        self.assertIn('writer exit unconfirmed', ' '.join(pending.faults))
+        self.controller.retry_cleanup(self.run_id)
+
+        final = self.controller.snapshot(self.run_id)
+        folder = Path(final.output_directory)
+        report = yaml.safe_load((folder / 'run.yaml').read_bytes())
+        self.assertEqual(report['run_id'], self.run_id)
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertFalse(final.report_pending)
+        self.assertFalse(self.controller.host.is_locked)
+        self.factory.assert_not_called()
+
     def test_committed_final_report_survives_timeout_waiting_for_reply(self):
         self.controller.write_timeout = 1
         entered = self.processes.Event()
@@ -2788,6 +3032,50 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(report['outcome'], 'success')
         self.assertEqual(report['completed_samples'], 2)
         self.assertEqual(len(rows), 8)
+
+    def test_frame_start_empty_poll_straddles_transfer_grace(self):
+        self.document['cameras'].pop()
+        self.document['opensync']['outputs'][2] = 'unassigned'
+        empty_polls = []
+
+        def open_stream(assignment):
+            camera = self.open_camera(assignment)
+            read = camera.read
+            stream = BaslerStream(assignment, ('single_exposure',), Mock())
+            stream.frame_start_counter = True
+            stream.camera = Mock()
+            stream.camera.IsCameraDeviceRemoved.return_value = False
+            stream.camera.GetGrabResultWaitObject.return_value.Wait.return_value = False
+
+            def finish_by(deadline):
+                camera.finish()
+                stream.finish_by(deadline)
+
+            def read_frame():
+                packet = read()
+                if packet is not StreamEvent.DRAINED:
+                    return packet
+
+                before = stream.finish_deadline - 0.001
+                poll_time = self.elapsed if empty_polls else before
+                with patch.object(time, 'monotonic', return_value=poll_time):
+                    packet = stream.read()
+
+                empty_polls.append(packet)
+                self.elapsed = max(self.elapsed, stream.finish_deadline + 0.001)
+                return packet
+
+            camera.read = read_frame
+            camera.finish_by = finish_by
+            return camera
+
+        self.devices.open_camera.side_effect = open_stream
+        self.document['capture']['mode'] = 'single_exposure'
+        report, rows = self.capture_streams()
+
+        self.assertEqual(empty_polls, [None, StreamEvent.DRAINED])
+        self.assertEqual(report['outcome'], 'success', report['faults'])
+        self.assertEqual(len(rows), 2)
 
     def test_drain_deadline_preserves_completed_tiffs(self):
         def never_drained(camera, read):

@@ -501,6 +501,7 @@ class HardwareDevices:
 
     def start(self):
         exchange_scpi(self.port, ':DEV:START', self.transcript)
+        return self.transcript[-1]['write_completed_ns']
 
     def stop(self):
         if not self.owns_sequence:

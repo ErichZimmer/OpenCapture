@@ -104,7 +104,12 @@ Its default is `unspecified`.
 The writer allocates the dataset and publishes both initial YAML files
 under separate five-second I/O deadlines before the controller opens a
 device. A setup timeout finalizes the run as failed and releases the host.
-The snapshot includes the directory once allocation has been acknowledged.
+Once the writer creates the directory, it sends the controller its path
+and filesystem identity. If subsequent verification or handle transfer
+fails, the controller can publish the failure report in that same directory
+after the allocating writer exits. If exit needs a cleanup retry, the
+controller retains the receipt and records both the allocation and cleanup
+errors. Publishing the report requires a matching filesystem identity.
 For each slot, `received` counts delivered images and `saved` counts
 successful TIFF and index writes, including unpaired images.
 
@@ -135,7 +140,9 @@ A frame delivered during drain can be confirmed when its common trigger
 window ends before the host sends the query that returns terminal status.
 This excludes the time spent waiting for the firmware's reply and error
 acknowledgement. If a software-started burst finishes between polls, the
-first post-start IDLE bounds its trigger window. A later active status
+START write completion and the first post-start IDLE bound its trigger
+window. The adapter records the transmission timestamp before reading
+the firmware acknowledgement. A later active status
 establishes execution. A later IDLE alone cannot extend the window.
 
 For physical start, wait for **Armed** before pressing Run. The adapter
@@ -149,6 +156,11 @@ between pairs must be distinguishable from A-to-B. Free-run capture
 checks successive sample starts against the programmed period and the
 synchronizer profile's qualified host-relative period tolerance. A timing
 conflict stops the sequence and leaves the provisional TIFFs unpaired.
+At finalization the controller also checks unmatched grabs against each
+candidate sample's programmed trigger windows. Two plausible originals
+for one exposure stay unpaired. Independent complete samples keep their
+labels. While a grab is pending in cleanup, the writer retains the
+unpaired names and descriptions until the camera finishes draining.
 
 One physical camera taking repeated externally timed samples has no
 independent sample reference. Apply and capture report the limitation
@@ -205,7 +217,8 @@ empty. A failed frame read, diagnostic read or finish signal is recorded.
 The controller continues draining the camera and retains recoverable
 frames with uncertain roles as unpaired. A Basler grab whose metadata
 cannot be read still supplies its copied pixels and a diagnostic.
-FrameStart-only cameras use the drain window for outstanding transfers.
+FrameStart-only cameras use the transfer grace for outstanding results.
+The controller allows a separate bounded interval for the final SDK poll.
 
 If a camera read crosses the five-second drain deadline, its frames are
 saved as unpaired. The run fails and the controller allows another five
@@ -214,8 +227,8 @@ confirmed, the Basler adapter issues AcquisitionStop on the camera.
 The host grab queue remains open for buffered results while the controller
 continues polling OpenSync. If AcquisitionStop stalls, other cameras
 can drain. The host stays reserved until cleanup observes the outstanding
-call and releases the camera. A rejected camera cutoff falls back to
-stopping the grab and records possible buffer loss.
+call and releases the camera. A rejected camera cutoff records a fault
+and gives buffered frames a bounded drain attempt.
 A late terminal status gives the cameras a fresh five seconds to release
 buffered frames. Those frames are saved as unpaired and the original
 stop deadline fault stays in the report.
@@ -227,10 +240,13 @@ controller pauses frame reads. Each stream
 exposes pending overtrigger and overflow events through `read_event()` so
 the controller can still observe faults and stop the device. Time spent
 waiting for writer capacity is excluded from the camera drain window.
-After a terminal status, a camera delivering more than its planned count
-gets at most five more seconds to confirm its end. Writer backpressure
-does not extend that camera's extra-frame deadline. Other cameras can
-finish draining their planned frames.
+Every confirmed terminal status starts a fixed five-second window for
+new exposures, including an early IDLE on a long plan. A Basler still
+grabbing at that boundary receives AcquisitionStop. The controller keeps
+its host buffers open for retrieval, including results whose timestamp
+could not be read. A stream without a hardware cutoff can identify its
+remaining accepted frames by count or trigger time. Writer backpressure
+does not extend the window for accepting unrelated exposures.
 
 A lost writer connection or five seconds without a completed write
 records a failure and requests a device stop. After confirming writer

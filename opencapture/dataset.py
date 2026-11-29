@@ -10,6 +10,7 @@ import json
 import os
 import stat
 from contextlib import closing, contextmanager
+from copy import copy
 from io import StringIO, TextIOWrapper
 from multiprocessing import reduction
 from pathlib import Path
@@ -530,10 +531,20 @@ class RunDataset:
     One controller calls save_frame synchronously for this run and
     calls close() to release its handle when writing finishes.
     With initialize_images=False, call initialize_images() once after
-    taking ownership of the allocated folder.
+    taking ownership of the allocated folder. An optional on_allocate
+    callback receives a report-only copy pinned to the new folder's
+    filesystem identity before the live directory handle is transferred.
     """
 
-    def __init__(self, plan, roots, image_layout=None, *, initialize_images=True):
+    def __init__(
+        self,
+        plan,
+        roots,
+        image_layout=None,
+        *,
+        initialize_images=True,
+        on_allocate=None,
+    ):
         snapshot = plan.as_dict()
         if image_layout is None:
             image_layout = snapshot.get('image_layout', 'Per camera')
@@ -549,9 +560,16 @@ class RunDataset:
         self._stage_name = f'{uuid4().hex}.tmp'
         self.folder, self._run = _allocate_run(roots, selection)
         try:
-            self._run.verify_path(self.folder)
             opened = os.fstat(self._run.fileno())
             self._directory_id = (opened.st_dev, opened.st_ino)
+            if on_allocate is not None:
+                # The report-only copy can reopen just this directory,
+                # even if verification or the handle transfer fails next.
+                receipt = copy(self)
+                receipt._run = None
+                on_allocate(receipt)
+
+            self._run.verify_path(self.folder)
             if initialize_images:
                 self.initialize_images()
         except BaseException:
@@ -596,7 +614,8 @@ class RunDataset:
         # After host or dataset teardown, only revise the original run.
         with closing(_open_destination(self.folder)) as directory:
             opened = os.fstat(directory.fileno())
-            if (opened.st_dev, opened.st_ino) != self._directory_id:
+            identity = (opened.st_dev, opened.st_ino)
+            if not opened.st_ino or identity != self._directory_id:
                 raise ProjectError('The capture directory changed after validation.')
             yield directory
 

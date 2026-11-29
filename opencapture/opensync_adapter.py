@@ -47,6 +47,9 @@ def exchange_scpi(port, command, transcript=None):
 
     try:
         port.write(request.encode('ascii'))
+        if transcript is not None and command == ':DEV:START':
+            record['write_completed_ns'] = time.perf_counter_ns()
+
         deadline = time.monotonic() + SCPI_REPLY_TIMEOUT
         response = read_line()
         reply, separator, error = response.rpartition(';')
