@@ -76,12 +76,18 @@ def validate_profile(category, payload, identifier):
         return {**payload, **base}
 
     if category == 'cameraProfiles':
-        fields = ('name', 'adapter', 'triggerInput', *CAMERA_VALUES)
+        fields = ('name', 'adapter', 'triggerInput', 'clockDriftPpm', *CAMERA_VALUES)
         object_fields(payload, fields, ('adapter',))
         if payload['adapter'] != 'GenICam':
             raise ProjectError('Choose the GenICam adapter.')
 
         timing = optional_numbers(payload, CAMERA_VALUES)
+        if 'clockDriftPpm' in payload:
+            drift = optional_numbers(payload, ('clockDriftPpm',))['clockDriftPpm']
+            if drift is not None and drift >= 1_000_000:
+                raise ProjectError('The camera clock rate bound must be below 1000000 ppm.')
+            timing['clockDriftPpm'] = drift
+
         result = {
             **base,
             'adapter': 'GenICam',

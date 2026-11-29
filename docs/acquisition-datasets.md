@@ -104,12 +104,13 @@ Its default is `unspecified`.
 The writer allocates the dataset and publishes both initial YAML files
 under separate five-second I/O deadlines before the controller opens a
 device. A setup timeout finalizes the run as failed and releases the host.
-Once the writer creates the directory, it sends the controller its path
-and filesystem identity. If subsequent verification or handle transfer
-fails, the controller can publish the failure report in that same directory
-after the allocating writer exits. If exit needs a cleanup retry, the
-controller retains the receipt and records both the allocation and cleanup
-errors. Publishing the report requires a matching filesystem identity.
+The controller selects the intended directory name before allocation. The
+writer creates the directory exclusively and transfers a duplicate of the
+open directory handle before inspecting its filesystem identity. If that
+inspection stalls or fails, a new writer can verify the pinned directory
+and publish the failure report there. Cleanup retains the handle if the
+original writer still needs to exit. Publishing the report requires a
+matching filesystem identity.
 For each slot, `received` counts delivered images and `saved` counts
 successful TIFF and index writes, including unpaired images.
 
@@ -132,8 +133,9 @@ unpaired through the end of a finite sequence.
 
 For every exposure role, OpenCapture brackets each camera's timestamp
 latch on the host clock before arming and after reading a frame. It
-interpolates exposure time between those latches and applies the camera
-profile's measured trigger delay and jitter. The resulting windows for
+bounds exposure time between those latches using the qualified minimum
+and maximum camera tick rates, then applies the camera profile's measured
+trigger delay and jitter. The resulting windows for
 each trigger must overlap across cameras and be distinct from those for
 the preceding trigger. Double Exposure checks A across all cameras, then B.
 A frame delivered during drain can be confirmed when its common trigger
@@ -149,6 +151,8 @@ For physical start, wait for **Armed** before pressing Run. The adapter
 records when OpenSync acknowledges enabling its clock. An exposure with
 a trigger window before that boundary stays unpaired, even if its pixels
 arrive after the operator presses Run.
+When no active status was sampled, the complete waveform must fit between
+the recorded IDLE queries, including the final illumination pulse.
 
 On each camera, A-to-B spacing must agree with the interframe time within
 twice the qualified trigger jitter plus one camera clock tick. The gap
@@ -233,6 +237,11 @@ A late terminal status gives the cameras a fresh five seconds to release
 buffered frames. Those frames are saved as unpaired and the original
 stop deadline fault stays in the report.
 
+A disconnect records a camera fault and the host drains completed pylon
+results. At cutoff, the adapter retains the observed line-counter value.
+A buffered grab can account for a pending edge. An edge still missing
+after transfer settlement is recorded as a count fault.
+
 The capture worker retrieves bounded batches of ready grab results between
 OpenSync status exchanges. One writer process publishes TIFFs and index
 rows in delivery order. When at least 64 writes are outstanding, the
@@ -272,6 +281,9 @@ match confirms publication. If the report differs or is absent, the
 controller attempts to publish a failure report and exposes the failure
 through the CLI and snapshot. Unavailable storage can leave the previous
 report on disk. After storage recovers, use **Retry cleanup** on that run.
+The CLI makes one cleanup retry after hardware release when only the
+report is pending. If publication still fails, it prints the output
+directory and exits with a failure code.
 The project keeps the retry action and folder visible after a subsequent
 capture. The retry reconciles outstanding TIFFs and retained arrays, recounts the index,
 and publishes the corrected report with the original failure. The host can
@@ -300,6 +312,10 @@ even after the host is free. Reconnect the identified Pico or restore
 access to the device or storage. A camera that exceeds its setup deadline
 also keeps the host reserved until the same setup operation settles and
 its buffers and settings have been recovered.
+Discovery and serial open also have a start deadline. A Stop during either
+operation leaves the host reserved until cleanup collects the outstanding
+open and closes any resulting connection. The run records the handshake
+transcript, including a partial reply when a version query fails.
 In the browser, choose **Retry cleanup**. An embedding application calls
 `retry_cleanup(run_id)` after resolving the error.
 

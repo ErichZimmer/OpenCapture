@@ -17,8 +17,11 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from enum import Enum
+from inspect import signature
+from pathlib import Path
 from time import monotonic, perf_counter, perf_counter_ns, sleep
 from typing import Protocol
+from uuid import uuid4
 
 import numpy as np
 from filelock import Timeout
@@ -53,6 +56,7 @@ class StreamEvent(Enum):
     OVERTRIGGER = 'overtrigger'
     OVERFLOW = 'overflow'
     INPUT_GAP = 'input_gap'
+    DISCONNECTED = 'disconnected'
     DRAINED = 'drained'
 
 
@@ -147,6 +151,7 @@ class RunSnapshot:
     cleanup_required: bool
     report_pending: bool
     first_image: str | None
+    frames_pending: bool = False
 
 
 @dataclass
@@ -264,6 +269,12 @@ def _serve_writer(connection, dataset):
             connection.send(None)
             last_progress = now
 
+    def send_allocation(allocated):
+        connection.send(allocated)
+        # The parent must hold its own descriptor before any further
+        # filesystem call can stall and cause this process to be stopped.
+        connection.recv()
+
     with connection:
         connection.send(None)
         while True:
@@ -280,7 +291,7 @@ def _serve_writer(connection, dataset):
             ):
                 kwargs['progress'] = row_completed
             elif operation is _allocate_dataset:
-                kwargs['on_allocate'] = connection.send
+                kwargs['on_allocate'] = send_allocation
 
             try:
                 value = operation(*args, **kwargs)
@@ -337,6 +348,7 @@ class _DatasetWriter:
                     self.last_index_progress = perf_counter()
                 else:
                     self.allocated_dataset = reply
+                    self.connection.send(None)
 
                 reply = self.connection.recv()
 
@@ -376,7 +388,7 @@ class _DatasetWriter:
         self.process = None
 
 
-def _allocate_dataset(plan, roots, image_layout, *, on_allocate=None):
+def _allocate_dataset(plan, roots, image_layout, allocation_id, *, on_allocate=None):
     global _writer_dataset
 
     _writer_dataset = RunDataset(
@@ -385,12 +397,17 @@ def _allocate_dataset(plan, roots, image_layout, *, on_allocate=None):
         image_layout,
         initialize_images=False,
         on_allocate=on_allocate,
+        allocation_id=allocation_id,
     )
     return _writer_dataset
 
 
 def _initialize_images():
     _writer_dataset.initialize_images()
+
+
+def _allocation_identity():
+    return _writer_dataset.verify_directory()
 
 
 def _reclaim_staging():
@@ -471,6 +488,7 @@ class _Run:
         self.stop_requested = threading.Event()
         self.cancel_preparation = threading.Event()
         self.devices: CaptureDevices | None = None
+        self.opening = None
         self.unclosed_devices = []
         self.close_futures = {}
         self.drain_deferred = False
@@ -501,6 +519,8 @@ class _Run:
         self.sample_start_windows = []
         self.last_quiet_ns = None
         self.software_start_sent = False
+        self.physical_idle_queries = []
+        self.first_waveform_ns = None
         self.terminal_observed_ns = None
         self.terminal_drain_deadline = None
         self.previous_trigger_end_ns = None
@@ -549,6 +569,7 @@ class _Run:
             self.state == 'Finalized' and owns_host,
             self.state == 'Finalized' and (self.report_pending or self.index_pending),
             self.first_image,
+            self.index_pending,
         )
 
     def report(self):
@@ -690,6 +711,9 @@ class _Run:
             if first_possible < first:
                 raise ValueError('Camera exposure precedes the first programmed trigger.')
 
+            lead = self.first_edge_ns * (1 + self.period_tolerance)
+            self.first_waveform_ns = first_possible - lead - warm_up * (period + tolerance)
+
         if not frequency or self.capture['samples'] == 1:
             lower = first if first_sample else previous_end
             self.sample_start_windows.append((lower, float('inf')))
@@ -815,6 +839,8 @@ class _Run:
             self.fault(message, stop=self.stop_on_frame_fault)
         elif event is StreamEvent.OVERFLOW:
             self.fault(f'{camera.slot} reported buffer overflow.')
+        elif event is StreamEvent.DISCONNECTED:
+            self.fault(f'Basler {camera.serial} disconnected.')
         else:
             raise ValueError('Unknown camera stream event.')
 
@@ -1015,6 +1041,16 @@ class _Run:
             status = None
 
         active = status in ('ARMING', 'RUNNING', 'DISARMING')
+        if (
+            status == 'IDLE'
+            and self.capture['start'] == 'physical'
+            and self.state in ('Armed', 'Acquiring', 'Draining')
+            and not self.started
+        ):
+            # The status applied somewhere between request and reply. A
+            # buffered physical run must fit wholly between idle queries.
+            self.physical_idle_queries.append((before_query_ns, perf_counter_ns()))
+
         if active:
             self.terminal_observed_ns = None
         elif status == 'IDLE' and self.software_start_sent and self.terminal_observed_ns is None:
@@ -1338,6 +1374,38 @@ class _Run:
             self.writer = None
             self.writer_closing = False
 
+    def open_devices(self):
+        selector = self.document['opensync']['device']
+        factory = self.controller.device_factory
+        if self.controller.capture_source != 'hardware':
+            self.devices = factory(selector)
+            return
+
+        def connect():
+            # Existing host factories take just the selector. Negotiate
+            # before opening so a failed handshake is never retried here.
+            try:
+                signature(factory).bind(selector, transcript=self.apply_log)
+            except (TypeError, ValueError):
+                return factory(selector)
+            return factory(selector, transcript=self.apply_log)
+
+        self.opening = _start_device_operation(connect, 'capture-open-opensync')
+        deadline = perf_counter() + self.controller.start_timeout
+        while not self.opening.done():
+            if self.stop_requested.is_set():
+                return
+
+            remaining = deadline - perf_counter()
+            if remaining <= 0:
+                raise RuntimeError('OpenSync discovery or connection timed out.')
+            wait([self.opening], timeout=min(remaining, 0.05))
+
+        opening, self.opening = self.opening, None
+        self.devices = opening.result()
+        self.apply_log = self.devices.transcript
+        self.diagnostics = self.devices.diagnostics
+
     def run_metadata_io(self, operation, *args):
         if self.writer_closing:
             raise RuntimeError('Dataset writer exit could not be confirmed.')
@@ -1378,12 +1446,20 @@ class _Run:
                 if attempt:
                     raise
 
-        self.dataset = self.run_metadata_io(
-            _allocate_dataset,
-            self.plan,
-            self.controller.roots,
-            image_layout,
-        )
+        allocation_id = uuid4()
+        try:
+            self.dataset = self.run_metadata_io(
+                _allocate_dataset,
+                self.plan,
+                self.controller.roots,
+                image_layout,
+                allocation_id,
+            )
+        except Exception as error:
+            parent = Path(self.document['destination']['path'])
+            intended = parent / f'run_{allocation_id.hex}'
+            raise RuntimeError(f'Could not allocate {intended}: {error}') from error
+
         self.controller._publish(self.snapshot())
 
         self.run_metadata_io(_initialize_images)
@@ -1395,10 +1471,9 @@ class _Run:
         if self.stop_requested.is_set():
             return
 
-        self.devices = self.controller.device_factory(self.document['opensync']['device'])
-        if self.controller.capture_source == 'hardware':
-            self.apply_log = self.devices.transcript
-            self.diagnostics = self.devices.diagnostics
+        self.open_devices()
+        if self.stop_requested.is_set():
+            return
 
         if self.observe() not in QUIESCENT:
             raise RuntimeError(f'Synchronizer is not quiescent: {self.status}')
@@ -1651,6 +1726,12 @@ class _Run:
         if self.requires_complete_sequence:
             timed = len(self.sample_end_times_ns)
             cutoff = self.terminal_observed_ns
+            if self.first_waveform_ns is not None:
+                for requested, received in self.physical_idle_queries:
+                    if received >= self.first_waveform_ns:
+                        cutoff = requested if cutoff is None else min(requested, cutoff)
+                        break
+
             if cutoff is not None:
                 ended = bisect_right(self.sample_end_times_ns, cutoff)
                 if ended < timed:
@@ -1740,6 +1821,10 @@ class _Run:
 
     def close_dataset(self):
         if self.dataset is not None and not self.dataset_closed:
+            if self.dataset.directory_id is None:
+                self.dataset.directory_id = self.run_metadata_io(_allocation_identity)
+                self.close_writer(terminate=False)
+
             self.dataset.close()
             self.dataset_closed = True
 
@@ -1927,7 +2012,7 @@ class AcquisitionController:
 
             released = False
             storage_only = run.dataset is None or run.dataset_closed or run.index_pending
-            devices_closed = not (run.unclosed_devices or run.drain_deferred)
+            devices_closed = not (run.opening or run.unclosed_devices or run.drain_deferred)
             if devices_closed and run.writer is None and storage_only:
                 try:
                     self.host.release()
@@ -1989,6 +2074,7 @@ class AcquisitionController:
                     pending.persist_report()
                 except Exception as error:
                     message = f'Could not publish the final report: {error}'
+                    self._publish(pending.snapshot())
                     raise ProjectError(message, 409) from error
 
                 with self.condition:
@@ -2020,6 +2106,22 @@ class AcquisitionController:
                 except Exception as error:
                     run.fault(f'{camera.slot} arm failed: {error}')
                 camera.arming = None
+
+            if run.opening is not None:
+                done, _ = wait([run.opening], timeout=self.drain_timeout)
+                if not done:
+                    raise ProjectError('OpenSync connection is still pending.', 409)
+
+                opening, run.opening = run.opening, None
+                run.report_pending = True
+                try:
+                    run.devices = opening.result()
+                except Exception as error:
+                    run.fault(f'OpenSync connection failed: {error}')
+                    run.outcome = 'failure'
+                else:
+                    run.unclosed_devices.append(run.devices)
+                    run.apply_log = run.devices.transcript
 
             if run.unclosed_devices:
                 run.report_pending = True

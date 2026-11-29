@@ -100,6 +100,28 @@ class StalledMetadataDataset(InstrumentedDataset):
             self.entered.set()
             self.release.acquire()
 
+        if self.operation in ('stat', 'failed_stat'):
+            allocated = False
+            handoff = kwargs['on_allocate']
+            fstat = os.fstat
+
+            def take_handle(dataset):
+                nonlocal allocated
+                handoff(dataset)
+                allocated = True
+
+            def inspect_descriptor(descriptor):
+                if allocated:
+                    if self.operation == 'failed_stat':
+                        raise OSError('Run directory attributes unavailable.')
+                    self.entered.set()
+                    self.release.acquire()
+                return fstat(descriptor)
+
+            with patch.object(os, 'fstat', inspect_descriptor):
+                super().__init__(*args, **{**kwargs, 'on_allocate': take_handle})
+            return
+
         super().__init__(*args, **kwargs)
         if self.operation == 'allocated':
             raise OSError('Allocated directory handle could not be transferred.')
@@ -469,7 +491,11 @@ class AcquisitionTests(unittest.TestCase):
             self.document['opensync']['trigger'] = ['rising']
         self.document['opensync']['profile']['clockDriftPpm'] = 25
         for assignment in self.document['cameras']:
-            assignment['profile'].update(triggerDelayUs=0, triggerJitterUs=1)
+            assignment['profile'].update(
+                triggerDelayUs=0,
+                triggerJitterUs=1,
+                clockDriftPpm=0,
+            )
 
         clock_start = 1_000_000_000
         host_now = clock_start
@@ -517,11 +543,19 @@ class AcquisitionTests(unittest.TestCase):
             hardware.status.side_effect = quiet_before_enable
             self.devices.arm_sequence = partial(HardwareDevices.arm_sequence, hardware)
 
+        def between_button_polls():
+            nonlocal host_now
+            host_now += 20_000_000
+
+        if missed_button_run:
+            self.on_tick = between_button_polls
+
         def status():
             nonlocal host_now, start_observation
             if missed_button_run or (missed_software_run and self.devices.start.called):
                 if self.streams:
-                    host_now += 20_000_000
+                    if not missed_button_run:
+                        host_now += 20_000_000
                     if host_now - clock_start >= 80_000_000:
                         self.sync.edges = self.sync.illuminated = self.sync.total
                 return 'IDLE'
@@ -935,13 +969,57 @@ class AcquisitionTests(unittest.TestCase):
         report, rows = self.timestamped_run(
             'single_exposure',
             0,
-            frequency=50,
+            frequency=100,
             missed_button_run=True,
         )
         self.assertEqual(report['outcome'], 'success', report['faults'])
         self.assertEqual(report['completed_samples'], 2)
         self.assertTrue(all(row['sample'] for row in rows))
         self.devices.start.assert_not_called()
+
+    def test_camera_removal_with_a_completed_grab_on_the_host(self):
+        self.document['cameras'].pop()
+        self.document['opensync']['outputs'][2] = 'unassigned'
+
+        def remove_after_exposure(camera, stream):
+            driver = stream.camera
+            driver.IsCameraDeviceRemoved.side_effect = lambda: self.sync.edges > 0
+            driver.IsGrabbing.side_effect = lambda: self.sync.edges == 0
+            queued = driver.GetGrabResultWaitObject.return_value.Wait
+            queued.side_effect = lambda _: not driver.RetrieveResult.called
+
+        report, rows = self.timestamped_run(
+            'single_exposure',
+            0,
+            samples=1,
+            setup_stream=remove_after_exposure,
+        )
+
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertIn('disconnected', ' '.join(report['faults']))
+        self.assertEqual(len(rows), 1)
+        folder = Path(self.controller.snapshot(self.run_id).output_directory)
+        pixels = read_frame(folder / rows[0]['path'])
+        self.assertEqual(pixels.tolist(), [[7, 1], [1, 255]])
+
+    def test_physical_idle_before_final_light_pulse_with_late_transfer(self):
+        self.document['capture']['start'] = 'physical'
+        for assignment in self.document['cameras']:
+            assignment['exposure_us'] = 75_000
+
+        report, rows = self.timestamped_run(
+            'autocorrelation',
+            0,
+            samples=1,
+            frequency=1,
+            interframe_us=50_000,
+            missed_button_run=True,
+        )
+
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertIn('sample waveform', ' '.join(report['faults']))
+        self.assertEqual(len(rows), 2)
+        self.assert_unpaired_originals(rows)
 
     def test_slow_status_does_not_overflow_a_finite_camera_buffer(self):
         self.document['capture'].update(
@@ -2793,7 +2871,7 @@ class AcquisitionTests(unittest.TestCase):
 
     def test_setup_io_deadlines_release_the_host_before_any_device_opens(self):
         self.controller.write_timeout = 1
-        for operation in ('allocation', 'images', 'experiment.yaml', 'run.yaml'):
+        for operation in ('allocation', 'stat', 'images', 'experiment.yaml', 'run.yaml'):
             with self.subTest(operation=operation):
                 entered = self.processes.Event()
                 release = self.processes.Semaphore(0)
@@ -2846,6 +2924,19 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(report['run_id'], self.run_id)
         self.assertEqual(report['outcome'], 'failure')
         self.assertIn('frame index header', ' '.join(report['faults']))
+
+    def test_failed_directory_stat_uses_the_created_directory_handle(self):
+        with instrument_writer(StalledMetadataDataset, operation='failed_stat'):
+            self.controller.start(self.run_id, self.plan())
+            final = self.controller.wait(self.run_id)
+
+        self.factory.assert_not_called()
+        self.assertFalse(self.controller.host.is_locked)
+        folder = Path(final.output_directory)
+        report = yaml.safe_load((folder / 'run.yaml').read_bytes())
+        self.assertEqual(report['run_id'], self.run_id)
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertIn('directory attributes unavailable', ' '.join(report['faults']))
 
     def test_allocation_receipt_pins_failure_report_after_handle_loss(self):
         with instrument_writer(StalledMetadataDataset, operation='allocated'):

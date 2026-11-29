@@ -197,6 +197,27 @@ class CaptureWorkflowTests(unittest.TestCase):
         plan = yaml.safe_load((folder / 'experiment.yaml').read_bytes())
         self.assertEqual(plan['capture']['start'], 'physical')
 
+    def test_reconnect_after_losing_a_busy_start_reply(self):
+        self.settings['sampleCount'] = 100
+        self.save()
+        active = self.start()
+        rejected = self.project + '/capture/' + str(uuid4())
+        body = {'revision': self.revision}
+
+        try:
+            self.assertEqual(self.client.post(rejected, json=body).status_code, 409)
+            current = self.client.get(self.project + '/capture/current').get_json()
+            receipt = self.client.get(rejected).get_json()
+            self.assertEqual(receipt['outcome'], 'failure')
+            self.assertEqual(receipt['state'], 'Finalized')
+            self.assertEqual(current['run']['run_id'], active.rsplit('/', 1)[1])
+            self.assertEqual(self.client.post(rejected, json=body).get_json(), receipt)
+        finally:
+            self.client.post(active + '/stop', json={})
+            stopped = self.wait(active, lambda row: row['state'] == 'Finalized')
+
+        self.assertEqual(stopped['outcome'], 'abort')
+
     def test_apply_rejects_external_delay_shorter_than_flashlamp_lead(self):
         manifest = self.folder / 'project.json'
         project = json.loads(manifest.read_bytes())

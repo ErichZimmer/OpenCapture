@@ -158,6 +158,10 @@ def _finish_cleanup(controller, snapshot):
             if not (snapshot.cleanup_required or snapshot.report_pending):
                 return snapshot
 
+            if not (snapshot.cleanup_required or snapshot.frames_pending):
+                print('Final report publication remains pending.', file=sys.stderr)
+                return snapshot
+
             if snapshot.cleanup_required:
                 reason = 'Host reserved. Restore the device or storage connection.'
             else:

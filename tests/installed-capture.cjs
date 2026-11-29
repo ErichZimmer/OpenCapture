@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const {randomUUID} = require('node:crypto');
 const {chromium} = require('playwright');
 
 async function startWithPhysicalButton(page, start, projectUrl) {
@@ -234,6 +235,46 @@ async function verifyLostCaptureStart(page, start) {
     }
 }
 
+async function verifyLostBusyReply(page, start, projectUrl) {
+    const activeUrl = projectUrl + '/capture/' + randomUUID();
+    const second = await page.context().newPage();
+
+    async function raceAdmission(route) {
+        const request = route.request();
+        if (request.method() !== 'POST') {
+            await route.continue();
+            return;
+        }
+
+        const accepted = await second.request.post(activeUrl, {data: request.postDataJSON()});
+        assert.equal(accepted.status(), 201);
+        const rejected = await route.fetch();
+        assert.equal(rejected.status(), 409);
+        await route.abort('failed');
+    }
+
+    await page.route('**/capture/*', raceAdmission);
+    try {
+        await start.click();
+        await page.locator('html-import.oc-error').getByRole('button', {name: 'OK'}).click();
+        await page.reload();
+
+        const stopped = page.waitForResponse(
+            function stoppedActiveRun(response) {
+                return response.url() === activeUrl + '/stop' && response.status() === 200;
+            }
+        );
+        await page.getByRole('button', {name: 'Stop Capture'}).click();
+        await stopped;
+        await page.waitForFunction(function recordedAbort() {
+            return document.querySelector('#capture-state').textContent.startsWith('abort');
+        });
+    } finally {
+        await page.unroute('**/capture/*', raceAdmission);
+        await second.close();
+    }
+}
+
 async function verifyFreshFocusPreview(page, focus) {
     const start = focus.getByRole('button', {name: 'Start', exact: true});
     const stop = focus.getByRole('button', {name: 'Stop', exact: true});
@@ -421,6 +462,7 @@ async function verifyInstalledWorkspace(url) {
         await image.close();
 
         await page.getByRole('spinbutton', {name: 'Pair count'}).fill('100');
+        await verifyLostBusyReply(page, start, projectUrl);
         await start.click();
         await page.waitForFunction(function receivedSample() {
             const value = document.querySelector('#capture-state').textContent;

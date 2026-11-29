@@ -238,6 +238,13 @@ and save the assignment. A blank value retains the exact-period check.
 The controller compares successive samples within that tolerance and the
 camera timestamp uncertainty. Qualify the bound over the intended run.
 
+Each physical camera needs its own `clockDriftPpm` in its camera profile.
+Enter the maximum fractional deviation of its timestamp tick rate from
+nominal, relative to the host clock, in **Camera clock rate bound (ppm)**.
+Qualify the bound throughout the exposure and transfer interval. The
+host uses it with both timestamp latches to bound a buffered exposure.
+A blank camera bound leaves simulation available and prevents physical arming.
+
 A saved A/B setup with 300 µs exposures and 60 µs interframe time fails
 validation because B would start during A. Set **Interframe time (µs)**
 to allow the exposure and the camera profile's recovery time.

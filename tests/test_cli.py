@@ -35,6 +35,14 @@ from tests.test_acquisition import (
 from tests.test_experiment import experiment_document, redirected_app_data
 
 
+class UnwritableFinalReport(RunDataset):
+    def write_yaml(self, name, document):
+        if name == 'run.yaml' and document.get('state') == 'Finalized':
+            raise OSError('final report volume unavailable')
+
+        super().write_yaml(name, document)
+
+
 def interrupt_console(cli_pid):
     if os.name == 'nt':
         members = (ctypes.c_ulong * 8)()
@@ -342,6 +350,23 @@ class CommandTests(unittest.TestCase):
         self.assertIn(f"Run {report['run_id']}", output.getvalue())
         self.assertIn('Finalized success', output.getvalue())
         self.assertEqual(report['outcome'], 'success')
+
+    def test_permanent_report_failure_prints_directory_and_returns_failure(self):
+        self.path.write_text(yaml.safe_dump(experiment_document()), encoding='utf-8')
+        args = ['run', str(self.path), '--simulate', '--projects', str(self.root)]
+        with (
+            instrument_writer(UnwritableFinalReport),
+            patch('opencapture.__main__.sleep', side_effect=AssertionError),
+            redirect_stdout(io.StringIO()) as output,
+            redirect_stderr(io.StringIO()) as errors,
+        ):
+            self.assertEqual(main(args), 1)
+
+        (folder,) = self.destination.iterdir()
+        self.assertIn('Finalized failure', output.getvalue())
+        self.assertIn(f'Output directory: {folder}', output.getvalue())
+        self.assertIn('Final report publication remains pending', errors.getvalue())
+        self.assertTrue(list(folder.rglob('*.tif')))
 
     def test_committed_report_survives_one_transient_readback_error(self):
         self.path.write_text(yaml.safe_dump(experiment_document()), encoding='utf-8')

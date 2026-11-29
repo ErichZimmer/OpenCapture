@@ -123,6 +123,57 @@ class BaslerStreamTests(unittest.TestCase):
                 if getter != 'GetBlockID':
                     self.assertEqual(frame.device_frame_id, 73)
 
+    def test_cutoff_reconciles_previously_observed_input_edges(self):
+        for transferred in (True, False):
+            with self.subTest(transferred=transferred):
+                self.camera.CounterValue.Value = 20
+                stream = self.open()
+                stream.arm()
+                stream.finish()
+                self.camera.CounterValue.Value = 21
+                ready = self.camera.GetGrabResultWaitObject.return_value.Wait
+                ready.return_value = False
+                self.assertIsNone(stream.read())
+                stream.stop_accepting_triggers()
+
+                self.camera.CounterValue.Value = 100
+                if transferred:
+                    result = Mock()
+                    result.Array = np.array([[4095]], dtype=np.uint16)
+                    result.ChunkCounterValue.Value = 21
+                    result.GetNumberOfSkippedImages.return_value = 0
+                    self.camera.RetrieveResult.return_value = nullcontext(result)
+                    ready.return_value = True
+                    self.assertEqual(stream.read().pixels.tolist(), [[4095]])
+
+                ready.return_value = False
+                stream.finish_deadline = 0
+                self.assertIs(stream.read(), StreamEvent.DRAINED)
+                expected = None if transferred else StreamEvent.INPUT_GAP
+                self.assertIs(stream.read_event(), expected)
+                stream.close()
+
+    def test_trigger_window_contains_midpoint_under_variable_clock_rate(self):
+        stream = self.open()
+        stream.assignment['profile'] = {
+            'triggerDelayUs': 0,
+            'triggerJitterUs': 0,
+            'clockDriftPpm': 100,
+        }
+        stream.clock_anchor = (0, 0, 0)
+        stream.adapter.timestamp_latch = Mock(
+            return_value=(2_000_000_000, 2_000_000_000, 2_000_000),
+        )
+
+        for ticks in (999_900, 1_000_100):
+            early, late = stream._trigger_window(ticks)
+            self.assertLessEqual(early, 1_000_000_000)
+            self.assertGreaterEqual(late, 1_000_000_000)
+
+        del stream.assignment['profile']['clockDriftPpm']
+        with self.assertRaisesRegex(RuntimeError, 'clock rate bound'):
+            stream._trigger_window(1_000_000)
+
     def test_frame_start_chunks_and_tail_without_live_counter(self):
         self.sdk.CameraEventHandler = object
         self.camera.CounterEventSource = Feature('FrameStart', ['FrameStart'])

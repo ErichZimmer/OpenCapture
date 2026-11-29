@@ -6,7 +6,7 @@ Simulation covers the three image modes. Physical qualification requires the ope
 
 The Windows offline installation on November 29, 2026 used Python 3.12.14 and
 `opencapture-0.3.0-py3-none-any.whl` with SHA-256
-`60bd6fac40244f4ea95e6c47b64d1f351a74576a3052f85e9430a9bd823facfc`.
+`890ecd0137e1d9c8ddd13ce96a48af0c1dda72d4b460a50e626cd14abbb3fc37`.
 The offline verifier installed this wheel with the hardware extra and
 copied the same bytes to `.venv/verified-wheel/` in the implementation
 worktree.
@@ -17,7 +17,7 @@ Use a fresh PowerShell session to recreate the temporary environment.
 The simulation output under `.venv/verified-wheel/four-camera` is retained.
 
 ```powershell
-$check = Join-Path $PWD '.venv\q-ltk6_3_o'
+$check = Join-Path $PWD '.venv\q-nvfiylc4'
 New-Item -ItemType Directory -Force $check | Out-Null
 $env:USERPROFILE = $check
 $envDir = Join-Path $check 'e'
@@ -41,8 +41,8 @@ The installed CLI produced 2 single-exposure, 16 A/B and 2
 autocorrelation TIFFs in the three mode checks. The supplied replay
 dataset is `.venv/verified-wheel/four-camera/run_f3a9ee1082de485580fdc0fc8961adbd`.
 The commands above used its effective YAML to produce run
-`887f2847-8b11-4bb5-98e1-bfb4d4c1001d` in
-`.venv/verified-wheel/four-camera/run_3b4af00794d8409ba0a0d7dfe8d20ca5`.
+`9f1fcce8-e9a6-4e4b-bf61-0680ed49c8e6` in
+`.venv/verified-wheel/four-camera/run_217e7ea82a2445bea22450687d1dec49`.
 All four cameras saved two complete pairs. Each TIFF matched the source
 TIFF byte for byte. Every ImageDescription field represented in the CSV
 matched its row. Pixel and bit-depth checks covered Mono8, Mono10,
@@ -60,9 +60,18 @@ preserved those images as unpaired.
 
 The installed Flask test client opened an indexed original TIFF, and the
 installed CLI replayed the effective YAML from that same run. The index
-and TIFF bytes matched. Six installed workflow tests passed, covering this
-replay, Sharpness reconnect and cleanup, four-camera CLI capture in all
-three modes, project reopening, calibration groups and device assignments.
+and TIFF bytes matched. Seven installed workflow tests passed, covering
+this replay, a lost busy admission reply, Sharpness reconnect and cleanup,
+four-camera CLI capture in all three modes, project reopening, calibration
+groups and device assignments.
+
+Hardware fixtures retained the raw identity and partial command-version
+reply after a failed handshake. Stop during blocked discovery finalized
+the run and kept the host reserved until the late serial session closed.
+A removed camera with a completed grab still supplied its original pixels.
+A line-counter fixture distinguished a late transfer from a rejected edge
+at cutoff. A variable-rate camera clock fixture covered both extremes of
+the qualified 100 ppm range between timestamp latches.
 
 Acquisition regressions exercised two distinct images in the timing window
 for sample 2, a competing exposure recovered when a stalled timestamp latch
@@ -94,8 +103,8 @@ For the shortest bench run, launch the installed app with `serve --port
 
 1. Unplug the Pico. Refresh **Assign Cameras**, select the Basler by
    serial, and save its camera profile, wired trigger input and slot.
-   Enter the measured trigger delay and jitter in the assigned profile
-   for timestamp alignment in all three modes.
+   Enter the measured trigger delay, jitter and camera clock rate bound
+   in the assigned profile for timestamp alignment in all three modes.
 2. Connect the Pico. Refresh **Assign Synchronizers**, check the raw
    identity, and save the synchronizer, illumination and output assignments.
 3. Choose **Single exposure**, software start, 5 Hz and a supported exposure.
@@ -144,6 +153,9 @@ timestamp readings and their uncertainty still require bench measurement.
 
 For each camera and capture mode, measure trigger delay and jitter
 relative to the exposure-start timestamp. Enter both in the camera profile.
+Qualify the camera timestamp rate against the host throughout acquisition,
+including rate variation between latches. Enter the maximum deviation
+from nominal in **Camera clock rate bound (ppm)**.
 Measure the largest host-relative period error over the intended run
 duration and enter the qualified bound in the assigned synchronizer
 profile. Check alignment across all wired cameras.

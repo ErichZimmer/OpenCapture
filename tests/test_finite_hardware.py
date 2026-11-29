@@ -531,6 +531,73 @@ class FiniteHardwareTests(unittest.TestCase):
         report = yaml.safe_load((Path(status['output_directory']) / 'run.yaml').read_bytes())
         self.assertIn(actual, report['opensync_apply'])
 
+    def test_failed_initial_handshake_records_raw_version_and_identity(self):
+        self.plan()
+        port = FirmwarePort({':SYST:COMM:VERS?': b'partial version'})
+        args = ['run', str(self.root / 'plan.yaml'), '--projects', str(self.root)]
+        with (
+            patch('opencapture.acquisition_hardware.Serial', return_value=port),
+            patch('opencapture.__main__._adapter_registry', return_value=None),
+            patch.dict(os.environ, OPENCAPTURE_HOST_LOCK=str(self.root / 'lock')),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(main(args), 1)
+
+        (path,) = self.root.rglob('run.yaml')
+        report = yaml.safe_load(path.read_bytes())
+        log = report['opensync_apply']
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertEqual(log[0]['reply'], self.devices[0]['identity'])
+        self.assertEqual(log[-1]['command'], ':SYST:COMM:VERS?')
+        self.assertEqual(log[-1]['raw'], ['partial version'])
+        self.assertIn('Incomplete', log[-1]['error'])
+        self.assertFalse(port.is_open)
+
+    def test_stop_during_discovery_keeps_ownership_until_late_session_closes(self):
+        client, url, body, catalog, definitions, registry = self.hardware_project()
+        definitions['cameraProfiles'][0]['triggerInput'] = 3
+        catalog.write_text(json.dumps(definitions), encoding='utf-8')
+        entered = threading.Event()
+        release = threading.Event()
+
+        def scan():
+            entered.set()
+            if not release.wait(15):
+                raise TimeoutError('Fixture discovery did not resume.')
+            return self.devices, []
+
+        registry.load.return_value.scan.side_effect = scan
+        run_url = url + '/capture/' + str(uuid4())
+        port = FirmwarePort()
+        with patch('opencapture.acquisition_hardware.Serial', return_value=port):
+            self.assertEqual(client.post(run_url, json=body).status_code, 201)
+            try:
+                self.assertTrue(entered.wait(8))
+                stop = client.post(run_url + '/stop', json={})
+                self.assertTrue(stop.get_json()['stop_requested'])
+                deadline = time.monotonic() + 4
+                while time.monotonic() < deadline:
+                    snapshot = client.get(run_url).get_json()
+                    if snapshot['state'] == 'Finalized':
+                        break
+                    time.sleep(0.025)
+
+                self.assertEqual(snapshot['state'], 'Finalized')
+                self.assertTrue(snapshot['cleanup_required'])
+                other = client.post(url + '/capture/' + str(uuid4()), json=body)
+                self.assertEqual(other.status_code, 409)
+            finally:
+                release.set()
+                closed = client.post(run_url + '/stop', json={}).get_json()
+
+        self.assertFalse(closed['cleanup_required'])
+        self.assertFalse(port.is_open)
+        self.assertNotIn(':DEV:START', port.history)
+        folder = Path(closed['output_directory'])
+        report = yaml.safe_load((folder / 'run.yaml').read_bytes())
+        self.assertEqual(report['opensync_apply'][0]['reply'], self.devices[0]['identity'])
+
     def test_single_camera_external_samples_report_limit_before_programming(self):
         client, url, body, catalog, definitions, _ = self.hardware_project()
         definitions['cameraProfiles'][0]['triggerInput'] = 1

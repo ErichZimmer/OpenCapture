@@ -10,7 +10,6 @@ import json
 import os
 import stat
 from contextlib import closing, contextmanager
-from copy import copy
 from io import StringIO, TextIOWrapper
 from multiprocessing import reduction
 from pathlib import Path
@@ -215,7 +214,16 @@ class _Directory:
         if not opened.st_ino or not os.path.samestat(selected, opened):
             raise ProjectError(message)
 
-    def create_directory(self, name, private=False):
+        return opened.st_dev, opened.st_ino
+
+    def verify_private(self):
+        if os.name == 'posix':
+            opened = os.fstat(self.fileno())
+            if opened.st_uid != os.geteuid() or opened.st_mode & 0o022:
+                message = 'Only the capture account may own and write the run directory.'
+                raise ProjectError(message)
+
+    def create_directory(self, name, private=False, on_created=None):
         if os.name == 'nt':
             descriptor = _windows_open_at(
                 self.fileno(),
@@ -233,22 +241,17 @@ class _Directory:
                 dir_fd=self.fileno(),
             )
 
+        directory = _Directory(descriptor)
+        try:
+            if on_created is not None:
+                on_created(directory)
             if private:
-                # A mount may assign fixed permissions regardless of mkdir.
-                try:
-                    opened = os.fstat(descriptor)
-                    owned = opened.st_uid == os.geteuid()
-                    if not owned or opened.st_mode & 0o022:
-                        message = (
-                            'Only the capture account may own and write '
-                            'the run directory.'
-                        )
-                        raise ProjectError(message)
-                except BaseException:
-                    os.close(descriptor)
-                    raise
+                directory.verify_private()
+        except BaseException:
+            directory.close()
+            raise
 
-        return _Directory(descriptor)
+        return directory
 
     def remove_output(self, relative):
         if os.name == 'nt':
@@ -361,7 +364,7 @@ def _check_posix_run_parent(metadata, capture_uid):
         raise ProjectError(message)
 
 
-def _allocate_run(roots, selection):
+def _allocate_run(roots, selection, name, on_created):
     expected = Path(selection['path'])
     with closing(_open_destination(expected)) as parent:
         destination = capture_destination(
@@ -377,13 +380,7 @@ def _allocate_run(roots, selection):
         if os.name == 'posix':
             _check_posix_run_parent(os.fstat(parent.fileno()), os.geteuid())
 
-        while True:
-            name = f'run_{uuid4().hex}'
-            try:
-                run = parent.create_directory(name, private=True)
-            except FileExistsError:
-                continue
-            return destination / name, run
+        return parent.create_directory(name, private=True, on_created=on_created)
 
 
 def open_dataset_input(path):
@@ -532,8 +529,8 @@ class RunDataset:
     calls close() to release its handle when writing finishes.
     With initialize_images=False, call initialize_images() once after
     taking ownership of the allocated folder. An optional on_allocate
-    callback receives a report-only copy pinned to the new folder's
-    filesystem identity before the live directory handle is transferred.
+    callback takes a duplicate of the newly created directory handle
+    before checking its filesystem identity.
     """
 
     def __init__(
@@ -544,6 +541,7 @@ class RunDataset:
         *,
         initialize_images=True,
         on_allocate=None,
+        allocation_id=None,
     ):
         snapshot = plan.as_dict()
         if image_layout is None:
@@ -558,23 +556,34 @@ class RunDataset:
 
         selection = snapshot['destination']
         self._stage_name = f'{uuid4().hex}.tmp'
-        self.folder, self._run = _allocate_run(roots, selection)
-        try:
-            opened = os.fstat(self._run.fileno())
-            self._directory_id = (opened.st_dev, opened.st_ino)
-            if on_allocate is not None:
-                # The report-only copy can reopen just this directory,
-                # even if verification or the handle transfer fails next.
-                receipt = copy(self)
-                receipt._run = None
-                on_allocate(receipt)
+        self.directory_id = None
 
-            self._run.verify_path(self.folder)
+        def record_allocation(directory):
+            self._run = directory
+            if on_allocate is not None:
+                on_allocate(self)
+
+        while True:
+            name = f'run_{(allocation_id or uuid4()).hex}'
+            self.folder = Path(selection['path']) / name
+            try:
+                self._run = _allocate_run(roots, selection, name, record_allocation)
+            except FileExistsError:
+                allocation_id = None
+                continue
+            break
+
+        try:
+            self.directory_id = self._run.verify_path(self.folder)
             if initialize_images:
                 self.initialize_images()
         except BaseException:
             self.close()
             raise
+
+    def verify_directory(self):
+        self._run.verify_private()
+        return self._run.verify_path(self.folder)
 
     def initialize_images(self):
         with closing(self._run.create_directory('images')) as images:
@@ -604,7 +613,10 @@ class RunDataset:
     @contextmanager
     def _metadata_directory(self, name):
         if self._run is not None and self._run.close.alive:
-            self._run.verify_path(self.folder)
+            if self.directory_id is None:
+                self.verify_directory()
+            else:
+                self._run.verify_path(self.folder)
             yield self._run
             return
 
@@ -615,7 +627,7 @@ class RunDataset:
         with closing(_open_destination(self.folder)) as directory:
             opened = os.fstat(directory.fileno())
             identity = (opened.st_dev, opened.st_ino)
-            if not opened.st_ino or identity != self._directory_id:
+            if not opened.st_ino or identity != self.directory_id:
                 raise ProjectError('The capture directory changed after validation.')
             yield directory
 

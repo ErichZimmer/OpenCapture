@@ -12,6 +12,7 @@ import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
+from fractions import Fraction
 
 from serial import Serial
 
@@ -50,6 +51,8 @@ class BaslerStream:
         self.finish_deadline = None
         self.finished = False
         self.cutoff_requested = False
+        self.input_edges = None
+        self.disconnected = False
 
     def _set_feature(self, name, value):
         try:
@@ -183,6 +186,13 @@ class BaslerStream:
                 )
                 raise RuntimeError(message)
 
+            if profile.get('clockDriftPpm') is None:
+                message = (
+                    f'{self.serial}: qualify the camera clock rate bound '
+                    'in the camera profile before arming.'
+                )
+                raise RuntimeError(message)
+
             try:
                 self.clock_anchor = self.adapter.timestamp_latch(self.slot)
             except Exception as error:
@@ -210,20 +220,31 @@ class BaslerStream:
         return None
 
     def _trigger_window(self, ticks):
-        # Interpolate on the camera clock between two host-bracketed
-        # latches. Camera epochs and transport latency differ by stream.
         first_lo, first_hi, first_ticks = self.clock_anchor
         last_lo, last_hi, last_ticks = self.adapter.timestamp_latch(self.slot)
         if not first_ticks < ticks <= last_ticks:
             raise RuntimeError('Exposure timestamp is outside the camera clock latches.')
 
-        span = last_ticks - first_ticks
-        offset = ticks - first_ticks
         profile = self.assignment['profile']
+        bound = profile.get('clockDriftPpm')
+        if bound is None:
+            raise RuntimeError('Qualify the camera clock rate bound in the camera profile.')
+
+        # For the earliest exposure, ticks accrue at the fastest allowed
+        # rate before exposure and the slowest afterwards. Reverse those
+        # rates for the latest exposure. The unknown nominal rate cancels.
+        drift = Fraction(str(bound)) / 1_000_000
+        before = ticks - first_ticks
+        after = last_ticks - ticks
+        short = before * (1 - drift)
+        long = before * (1 + drift)
+        earliest = short / (short + after * (1 + drift))
+        latest = long / (long + after * (1 - drift))
+        early = first_lo + math.floor((last_lo - first_lo) * earliest)
+        late = first_hi + math.ceil((last_hi - first_hi) * latest)
+
         delay = profile['triggerDelayUs'] * 1000
         jitter = profile['triggerJitterUs'] * 1000
-        early = first_lo + (last_lo - first_lo) * offset // span
-        late = first_hi + (last_hi - first_hi) * offset // span + 1
         return math.floor(early - delay - jitter), math.ceil(late - delay + jitter)
 
     def _pair_identity(self, edge, ticks):
@@ -259,31 +280,35 @@ class BaslerStream:
         return self.reader.submit(self.read)
 
     def read(self):
-        if self.finished or self.camera is None or not self.camera.IsGrabbing():
+        if self.finished or self.camera is None:
             return StreamEvent.DRAINED
-        if self.camera.IsCameraDeviceRemoved():
-            raise RuntimeError(f'Basler {self.serial} disconnected.')
+        if not self.disconnected and self.camera.IsCameraDeviceRemoved():
+            self.disconnected = True
+            self.events.append(StreamEvent.DISCONNECTED)
+
+        grabbing = not self.disconnected and self.camera.IsGrabbing()
+        draining = self.disconnected or self.cutoff_requested or self.input_edges is not None
+        if not grabbing and not draining:
+            return StreamEvent.DRAINED
 
         if not self.camera.GetGrabResultWaitObject().Wait(0):
-            if self.finish_deadline is None:
+            if grabbing and self.finish_deadline is None:
                 return None
 
-            if self.frame_start_counter or self.cutoff_requested:
-                # Line counters may still count external signals after a
-                # camera cutoff. Allow in-flight exposure and transfer.
-                if time.monotonic() < self.finish_deadline:
-                    return None
-            else:
-                observed = int(self.camera.CounterValue.Value) - (self.baseline or 0)
-                if observed > self.last_edge and time.monotonic() < self.finish_deadline:
-                    return None
-                if observed > self.last_edge:
-                    self.events.append(StreamEvent.INPUT_GAP)
-                elif observed < self.last_edge:
+            live_counter = not (self.frame_start_counter or self.cutoff_requested)
+            if grabbing and live_counter and self.baseline is not None:
+                observed = int(self.camera.CounterValue.Value) - self.baseline
+                if observed < max(self.last_edge, self.input_edges or 0):
                     self.events.append(StreamEvent.OVERFLOW)
+                self.input_edges = max(observed, self.input_edges or 0)
 
-            # StopGrabbing flushes the host queue and can block in the SDK.
-            # The controller's close worker owns it after the final result.
+            missing = self.input_edges is not None and self.input_edges > self.last_edge
+            settling = self.frame_start_counter or self.cutoff_requested or missing
+            if grabbing and settling and time.monotonic() < self.finish_deadline:
+                return None
+
+            if missing:
+                self.events.append(StreamEvent.INPUT_GAP)
             self.finished = True
             return StreamEvent.DRAINED
 
@@ -346,6 +371,17 @@ class BaslerStream:
     def stop_accepting_triggers(self):
         if self.camera is None or not self.camera.IsGrabbing():
             return
+
+        # Ignore external edges after AcquisitionStop, but retain the last
+        # input count for comparison with the final transferred chunk.
+        if not self.frame_start_counter and self.baseline is not None:
+            try:
+                observed = int(self.camera.CounterValue.Value) - self.baseline
+            except Exception as error:
+                self.diagnostics['counter_error'] = str(error)
+                self.events.append(StreamEvent.OVERFLOW)
+            else:
+                self.input_edges = max(self.input_edges or 0, observed)
 
         self.cutoff_requested = True
         try:

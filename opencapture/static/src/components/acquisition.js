@@ -131,7 +131,10 @@ export function bindCapture(element) {
 
                     drawRepairs(current, path);
                     run = current.run ?? run;
-                } else if (latest.run && latest.run.state !== 'Finalized') {
+                } else if (
+                    latest.run
+                    && (latest.run.state !== 'Finalized' || latest.run.cleanup_required)
+                ) {
                     run = latest.run;
                 }
             }

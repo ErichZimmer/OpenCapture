@@ -364,26 +364,26 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
             kind = 'sharpness' if focusing else 'run'
             project_key = project, kind
             previous = latest.get(project_key)
-            if previous is not None:
-                if focusing:
-                    retire_focus(project, previous)
-                else:
+            if focusing and previous is not None:
+                retire_focus(project, previous)
+
+            try:
+                if not focusing and previous is not None:
                     active = session(project, previous)
                     snapshot = active.controller.snapshot(previous)
                     if snapshot.state != 'Finalized' or snapshot.cleanup_required:
                         raise ProjectError('The capture host is busy.', 409)
 
-            with guard:
-                if key in finished:
-                    return jsonify(finished[key])
+                with guard:
+                    if key in finished:
+                        return jsonify(finished[key])
 
-                preparing[project_key] = {
-                    'run_id': token,
-                    'state': 'Preparing',
-                    'cameras': [],
-                }
+                    preparing[project_key] = {
+                        'run_id': token,
+                        'state': 'Preparing',
+                        'cameras': [],
+                    }
 
-            try:
                 return prepare_run(project, token, body, focusing)
             except Exception as error:
                 with guard:

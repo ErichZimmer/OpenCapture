@@ -66,6 +66,7 @@ function cameraDetails(profile) {
             [
                 ['triggerDelayUs', 'Trigger-to-exposure delay (µs)'],
                 ['triggerJitterUs', 'Trigger jitter (µs)'],
+                ['clockDriftPpm', 'Camera clock rate bound (ppm)'],
                 ['exposureJitterUs', 'Exposure jitter (µs)'],
                 ['blindTimeUs', 'Blind time (µs)'],
                 ['minInterframeUs', 'Minimum interframe time (µs)']
