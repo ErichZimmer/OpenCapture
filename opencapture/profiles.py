@@ -71,7 +71,8 @@ def validate_profile(category, payload, identifier):
         return {**payload, **base}
 
     if category == 'cameraProfiles':
-        object_fields(payload, ('name', 'adapter', *CAMERA_VALUES), ('adapter',))
+        fields = ('name', 'adapter', 'triggerInput', *CAMERA_VALUES)
+        object_fields(payload, fields, ('adapter',))
         if payload['adapter'] != 'GenICam':
             raise ProjectError('Choose the GenICam adapter.')
 
@@ -81,6 +82,12 @@ def validate_profile(category, payload, identifier):
             'adapter': 'GenICam',
             **timing,
         }
+
+        if 'triggerInput' in payload:
+            number = payload['triggerInput']
+            if type(number) is not int or not 0 <= number <= 7:
+                raise ProjectError('Choose a camera trigger input from 0 to 7.')
+            result['triggerInput'] = number
     else:
         result = _laser_profile(payload, base)
 

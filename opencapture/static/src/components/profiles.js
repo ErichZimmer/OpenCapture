@@ -50,8 +50,17 @@ function section(title, fields, profile, className = 'oc-two-columns') {
 }
 
 function cameraDetails(profile) {
+    const triggerInput = document.createElement('select');
+    triggerInput.dataset.key = 'triggerInput';
+    for (let line = 0; line <= 7; line++) {
+        triggerInput.add(new Option(String(line), String(line)));
+    }
+
+    triggerInput.value = String(profile.triggerInput ?? '');
+
     return [
         adapterField(profile.adapter),
+        field('Trigger input', triggerInput),
         section(
             'Measured timing',
             [
@@ -251,7 +260,11 @@ function readFields(form) {
             target = result.oscillators[Number(control.dataset.oscillator)];
         }
 
-        if (control.type === 'number') {
+        if (control.dataset.key === 'triggerInput') {
+            if (control.value !== '') {
+                target.triggerInput = Number(control.value);
+            }
+        } else if (control.type === 'number') {
             target[control.dataset.key] = control.value === '' ? null : control.valueAsNumber;
         } else {
             target[control.dataset.key] = control.value.trim();

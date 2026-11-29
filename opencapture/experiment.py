@@ -576,15 +576,19 @@ def _project_document(project, ids, destination, start, on_overtrigger):
     cameras = []
     for assignment in assignments:
         device = ids['cameraDevices'][assignment['deviceId']]
+        profile = ids['cameraProfiles'][assignment['profileId']]
+        # Legacy projects used Line1 in the simulator. Physical browser
+        # capture requires an explicit input in the assigned profile.
+        trigger_input = profile.get('triggerInput', 1)
         cameras.append(
             {
                 'alias': assignment['slot'],
                 'serial': _saved_camera_serial(device),
                 'pixel_format': 'Mono8',
                 'exposure_us': settings['exposureUs'],
-                'trigger_input': 'Line1',
+                'trigger_input': f'Line{trigger_input}',
                 'trigger_edge': 'rising',
-                'profile': ids['cameraProfiles'][assignment['profileId']],
+                'profile': profile,
             }
         )
 

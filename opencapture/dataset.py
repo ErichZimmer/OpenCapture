@@ -10,7 +10,7 @@ import json
 import os
 import stat
 from contextlib import closing, contextmanager
-from io import StringIO
+from io import StringIO, TextIOWrapper
 from multiprocessing import reduction
 from pathlib import Path
 from uuid import uuid4
@@ -19,6 +19,7 @@ from weakref import finalize
 import imageio.v3 as iio
 import numpy as np
 import yaml
+from PIL import Image
 
 from .project_folders import capture_destination, windows_extended_path
 from .validation import ProjectError, settings_changes
@@ -247,6 +248,20 @@ class _Directory:
                     raise
 
         return _Directory(descriptor)
+
+    def remove_output(self, relative):
+        if os.name == 'nt':
+            descriptor = _windows_open_at(
+                self.fileno(),
+                relative,
+                0x10000,  # DELETE
+                1,  # FILE_OPEN
+                0x40,  # FILE_NON_DIRECTORY_FILE
+            )
+            with open(descriptor, 'rb') as stream:
+                _windows_finish_frame(stream, None)
+        else:
+            os.unlink(relative, dir_fd=self.fileno())
 
     def open_output(self, path, mode, **options):
         if os.name == 'nt':
@@ -666,6 +681,56 @@ class RunDataset:
         if self._per_camera:
             return Path('images', camera_slot, name)
         return Path('images', f'{camera_slot}_{name}')
+
+    def _confirmed_identity(self, slot, order):
+        if slot not in self._formats or len(self._roles) != 1:
+            raise ValueError('Invalid single-exposure stream identity.')
+
+        role = self._roles[0]
+        relative = self._frame_path(slot, order, order, role)
+        return {
+            'path': relative.as_posix(),
+            'sample': order,
+            'exposure_role': role,
+        }
+
+    def prepare_confirmed_frame(self, slot, order):
+        # Keep the indexed original readable until the complete index can
+        # switch to the confirmed names and matching TIFF descriptions.
+        identity = self._confirmed_identity(slot, order)
+        original = self._frame_path(slot, order, None, None)
+        with self._run.open_output(original, 'rb') as stream:
+            with Image.open(stream) as image:
+                metadata = json.loads(image.tag_v2[270])
+                pixels = np.array(image)
+
+        metadata.update(identity)
+        _publish_tiff(self._run, Path(identity['path']), pixels, metadata)
+
+    def publish_confirmed_index(self):
+        relative = Path('frames.csv')
+        with _staged_output(self._run, relative, replace=True) as staged:
+            with self._run.open_output(relative, 'rb') as original:
+                reader = csv.DictReader(TextIOWrapper(original, encoding='utf-8', newline=''))
+                output = TextIOWrapper(staged, encoding='utf-8', newline='', write_through=True)
+                try:
+                    writer = csv.DictWriter(output, fieldnames=_INDEX_FIELDS)
+                    writer.writeheader()
+                    for row in reader:
+                        order = int(row['acquisition_order'])
+                        row.update(self._confirmed_identity(row['camera_slot'], order))
+                        writer.writerow(row)
+                finally:
+                    output.detach()
+
+    def discard_frame_copy(self, slot, order, *, confirmed):
+        if confirmed:
+            identity = self._confirmed_identity(slot, order)
+            relative = Path(identity['path'])
+        else:
+            relative = self._frame_path(slot, order, None, None)
+
+        self._run.remove_output(relative)
 
     def save_frame(
         self,

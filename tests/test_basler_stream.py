@@ -90,6 +90,48 @@ class BaslerStreamTests(unittest.TestCase):
         self.assertEqual(frame.pixels[0, 1], 4095)
         self.assertIs(stream.read(), StreamEvent.DRAINED)
 
+    def test_frame_start_chunks_and_tail_without_live_counter(self):
+        self.sdk.CameraEventHandler = object
+        self.camera.CounterEventSource = Feature('FrameStart', ['FrameStart'])
+        self.camera.EventSelector = Feature('ExposureEnd', ['FrameStartOvertrigger'])
+        self.camera.EventNotification = Feature('Off', ['Off', 'On'])
+        self.camera.GetNodeMap.return_value.GetNode.side_effect = {
+            'EventSelector': self.camera.EventSelector,
+        }.get
+        del self.camera.CounterStatus
+        del self.camera.CounterValue
+        del self.camera.CounterEventActivation
+
+        stream = BaslerStream(self.assignment, ('single_exposure',), self.sdk)
+        self.addCleanup(stream.close)
+        stream.arm()
+        self.assertTrue(stream.requires_complete_sequence)
+        self.assertTrue(stream.diagnostics['overtrigger_supported'])
+
+        result = Mock()
+        result.Array = np.array([[123]], dtype=np.uint16)
+        result.GetNumberOfSkippedImages.return_value = 0
+        result.ChunkCounterValue = Feature(81)
+        self.camera.RetrieveResult.return_value = nullcontext(result)
+        ready = self.camera.GetGrabResultWaitObject.return_value.Wait
+        ready.side_effect = [False, True, True, False]
+
+        stream.finish()
+        self.assertIsNone(stream.read())
+        self.assertEqual(stream.read().sample, 1)
+        result.ChunkCounterValue.Value = 83
+        self.assertEqual(stream.read().sample, 3)
+        self.assertIs(stream.read_event(), StreamEvent.OVERFLOW)
+        stream.finish_deadline = 0
+        self.assertIs(stream.read(), StreamEvent.DRAINED)
+
+    def test_frame_start_counter_cannot_identify_ab_roles(self):
+        self.camera.CounterEventSource = Feature('FrameStart', ['FrameStart'])
+        with self.assertRaisesRegex(RuntimeError, 'Double Exposure.*Line2'):
+            self.open().arm()
+
+        self.camera.StartGrabbing.assert_not_called()
+
     def test_unsupported_setting_and_readiness(self):
         self.camera.TriggerSource = Feature('Line1', ['Line1'])
         with self.assertRaisesRegex(RuntimeError, '123.*TriggerSource=Line2'):

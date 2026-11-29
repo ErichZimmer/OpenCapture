@@ -29,44 +29,64 @@ class BaslerStream:
         self.handler = None
         self.camera = None
         self.diagnostics = {'overtrigger_supported': False, 'settings': {}}
+        self.requires_complete_sequence = False
         self.baseline = None
         self.last_edge = 0
         self.finish_deadline = None
         self.finished = False
 
+    def _set_feature(self, name, value):
+        try:
+            feature = getattr(self.camera, name)
+            if feature.Value != value:
+                feature.SetValue(value)
+
+            actual = feature.Value
+            self.diagnostics['settings'][name] = actual
+            if actual != value:
+                raise RuntimeError(f'read back {actual!r}')
+        except Exception as error:
+            message = f'{self.serial}: cannot confirm {name}={value}: {error}'
+            raise RuntimeError(message) from error
+
     def _configure(self):
         camera = self.camera
         rising = self.assignment['trigger_edge'] == 'rising'
         activation = 'RisingEdge' if rising else 'FallingEdge'
-        configuration = {
-            'PixelFormat': self.assignment['pixel_format'],
-            'ExposureTime': self.assignment['exposure_us'],
-            'TriggerSource': self.assignment['trigger_input'],
-            'TriggerActivation': activation,
-            'TriggerMode': 'On',
-            'CounterSelector': 'Counter1',
-            'CounterEventSource': self.assignment['trigger_input'],
-            'CounterEventActivation': activation,
-            'ChunkModeActive': True,
-            'ChunkSelector': 'CounterValue',
-            'ChunkEnable': True,
-        }
-        for name, value in configuration.items():
-            try:
-                node = getattr(camera, name)
-                if node.Value != value:
-                    node.SetValue(value)
-                actual = node.Value
-                self.diagnostics['settings'][name] = actual
-                if actual != value:
-                    raise RuntimeError(f'read back {actual!r}')
-            except Exception as error:
-                message = f'{self.serial}: cannot confirm {name}={value}: {error}'
-                raise RuntimeError(message) from error
+        trigger = self.assignment['trigger_input']
+        self._set_feature('PixelFormat', self.assignment['pixel_format'])
+        self._set_feature('ExposureTime', self.assignment['exposure_us'])
+        self._set_feature('TriggerSource', trigger)
+        self._set_feature('TriggerActivation', activation)
+        self._set_feature('TriggerMode', 'On')
+
+        self._set_feature('CounterSelector', 'Counter1')
+        sources = camera.CounterEventSource.Symbolics
+        if trigger in sources or 'FrameStart' not in sources:
+            self._set_feature('CounterEventSource', trigger)
+            self._set_feature('CounterEventActivation', activation)
+        else:
+            # FrameStart counts accepted exposures. It cannot identify a
+            # missed input edge or establish the phase of an A/B sequence.
+            if len(self.roles) != 1:
+                message = (
+                    f'{self.serial}: Double Exposure requires a counter '
+                    f'on {trigger}. Available sources: {list(sources)}.'
+                )
+                raise RuntimeError(message)
+
+            self._set_feature('CounterEventSource', 'FrameStart')
+            self.requires_complete_sequence = True
+
+        self._set_feature('ChunkModeActive', True)
+        self._set_feature('ChunkSelector', 'CounterValue')
+        self._set_feature('ChunkEnable', True)
 
         selector = camera.GetNodeMap().GetNode('EventSelector')
         if selector is not None and 'FrameStartOvertrigger' in selector.Symbolics:
             self._enable_overtrigger()
+        elif self.requires_complete_sequence:
+            raise RuntimeError(f'{self.serial}: FrameStartOvertrigger events are required.')
 
     def _enable_overtrigger(self):
         events = self.events
@@ -77,7 +97,7 @@ class BaslerStream:
                 events.append(StreamEvent.OVERTRIGGER)
 
         self.handler = OvertriggerHandler()
-        self.camera.EventSelector.SetValue('FrameStartOvertrigger')
+        self._set_feature('EventSelector', 'FrameStartOvertrigger')
         self.camera.RegisterCameraEventHandler(
             self.handler,
             'EventFrameStartOvertriggerData',
@@ -86,7 +106,7 @@ class BaslerStream:
             sdk.Cleanup_None,
             sdk.CameraEventAvailability_Mandatory,
         )
-        self.camera.EventNotification.SetValue('On')
+        self._set_feature('EventNotification', 'On')
         self.diagnostics['overtrigger_supported'] = True
 
     def arm(self):
@@ -97,9 +117,10 @@ class BaslerStream:
 
         camera = self.camera
         camera.StartGrabbing(self.pylon.GrabStrategy_OneByOne)
-        if camera.CounterStatus.Value != 'CounterActive':
-            raise RuntimeError(f'{self.serial}: Counter1 must count physical trigger edges.')
-        self.baseline = int(camera.CounterValue.Value)
+        if not self.requires_complete_sequence:
+            if camera.CounterStatus.Value != 'CounterActive':
+                raise RuntimeError(f'{self.serial}: Counter1 must count physical trigger edges.')
+            self.baseline = int(camera.CounterValue.Value)
 
         ready = camera.CanWaitForFrameTriggerReady() and camera.WaitForFrameTriggerReady(
             1500, self.pylon.TimeoutHandling_Return,
@@ -122,11 +143,17 @@ class BaslerStream:
             if self.finish_deadline is None:
                 return None
 
-            observed = int(self.camera.CounterValue.Value) - (self.baseline or 0)
-            if observed > self.last_edge and time.monotonic() < self.finish_deadline:
-                return None
-            if observed != self.last_edge:
-                self.events.append(StreamEvent.OVERFLOW)
+            if self.requires_complete_sequence:
+                # Without a live line counter, allow the full exposure and
+                # transfer window after the synchronizer stops.
+                if time.monotonic() < self.finish_deadline:
+                    return None
+            else:
+                observed = int(self.camera.CounterValue.Value) - (self.baseline or 0)
+                if observed > self.last_edge and time.monotonic() < self.finish_deadline:
+                    return None
+                if observed != self.last_edge:
+                    self.events.append(StreamEvent.OVERFLOW)
 
             self.camera.StopGrabbing()
             self.finished = True
@@ -139,18 +166,23 @@ class BaslerStream:
             frame_id = result.GetBlockID()
             timestamp = result.GetTimeStamp()
             try:
-                if result.ChunkCounterSelector.Value != 'Counter1':
-                    result.ChunkCounterSelector.SetValue('Counter1')
-                edge = int(result.ChunkCounterValue.Value) - self.baseline
+                if not self.requires_complete_sequence:
+                    if result.ChunkCounterSelector.Value != 'Counter1':
+                        result.ChunkCounterSelector.SetValue('Counter1')
+
+                count = int(result.ChunkCounterValue.Value)
+                if self.baseline is None and self.requires_complete_sequence:
+                    self.baseline = count - 1
+                edge = count - self.baseline
             except Exception:
                 self.events.append(StreamEvent.OVERFLOW)
-                return Frame(None, None, pixels)
+                return Frame(None, None, pixels, frame_id, timestamp)
 
             if edge != self.last_edge + 1 or result.GetNumberOfSkippedImages():
                 self.events.append(StreamEvent.OVERFLOW)
             self.last_edge = edge
             if edge < 1:
-                return Frame(None, None, pixels)
+                return Frame(None, None, pixels, frame_id, timestamp)
 
             sample, role = divmod(edge - 1, len(self.roles))
             return Frame(sample + 1, self.roles[role], pixels, frame_id, timestamp)

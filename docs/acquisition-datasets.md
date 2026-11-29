@@ -111,6 +111,15 @@ Unresolved frames retain their per-camera acquisition order with empty
 sample and role fields. Completed TIFFs remain available after a stop or
 failure.
 
+If a camera can count only accepted FrameStart events, each stream's
+single-role TIFFs are indexed as unpaired during acquisition. A clean
+finite completion with contiguous camera chunks and exact counts across
+all streams confirms the sample order. The writer prepares the numbered
+TIFFs, atomically replaces the index, then removes the unpaired copies.
+Allow disk space for both copies during confirmation. A missing frame,
+overtrigger or early stop preserves the indexed unpaired images. Double
+Exposure requires an input-edge counter on every camera.
+
 Frames delivered before an ordered overtrigger or overflow can still
 complete a sample when their peers arrive. A separate fault notification
 has no position in the frame stream, so only samples already matched

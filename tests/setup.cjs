@@ -225,6 +225,12 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await editProfiles('Camera');
     await profiles.getByRole('button', {name: 'New Profile'}).click();
     await profiles.getByLabel('Profile Name', {exact: true}).fill('bench-camera');
+    const triggerInput = profiles.getByRole('combobox', {name: 'Trigger input'});
+    assert.deepEqual(
+        await triggerInput.locator('option').allTextContents(),
+        ['0', '1', '2', '3', '4', '5', '6', '7']
+    );
+    await triggerInput.selectOption('3');
     await profiles.getByLabel('Maximum frame rate (fps)').fill('50');
     await save(profiles);
     await editProfiles('Laser');

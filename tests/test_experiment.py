@@ -585,6 +585,7 @@ class ExperimentTests(unittest.TestCase):
             'laserProfiles': catalog['laserProfiles'][1:],
         }
         saved['cameraProfiles'][0].update(
+            triggerInput=0,
             triggerJitterUs=1e-6,
             maxExposureUs=2**53 + 1,
         )
@@ -625,7 +626,12 @@ class ExperimentTests(unittest.TestCase):
         opensync['profile'].update(triggerChannels=2, gateChannels=0)
         profile = self.root / 'camera.json'
         camera = self.document['cameras'][0]
-        camera['profile'].update(triggerJitterUs=1e-6, maxExposureUs=2**53 + 1)
+        camera['trigger_input'] = 'Line0'
+        camera['profile'].update(
+            triggerInput=0,
+            triggerJitterUs=1e-6,
+            maxExposureUs=2**53 + 1,
+        )
         contents = json.dumps({'type': 'camera', **camera['profile']})
         profile.write_text(contents, encoding='utf-8')
         camera['profile'] = profile.name

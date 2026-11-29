@@ -197,11 +197,15 @@ nonbreaking spaces. Definitions in `setupRecords` take precedence over
 those in the local `opensync.json` catalog. Within each source, an
 equipment ID must be unique in its category. V2 projects can supply all
 assigned equipment in `setupRecords` alone. Existing projects supply
-the exposure, sample timing, slot and output assignments. V2 has no stored
-pixel format, camera input or camera edge, so its plan uses Mono8, Line1
-and rising. Legacy scalar trigger and gate assignments select the first
-available input. Additional inputs default to disabled. When the profile has
-zero inputs of that kind, only a disabled scalar or an empty list is valid.
+the exposure, sample timing, slot and output assignments. The browser
+plan uses Mono8 and a rising edge. The assigned Camera Profile's
+**Trigger input** (0–7) selects the camera line. For example, 0 freezes
+as `trigger_input: Line0`. Simulation uses Line1 for older profiles
+without a selection. Physical browser capture requires an explicit input.
+
+Legacy scalar trigger and gate assignments select the first available
+input. Additional inputs default to disabled. When the profile has zero
+inputs of that kind, only a disabled scalar or an empty list is valid.
 
 For a selected device with a discovery ID (`gentl:<vendor>:<serial>` or
 `opensync:<serial>`), the saved identity must agree with the ID. Serial

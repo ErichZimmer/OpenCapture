@@ -44,12 +44,22 @@ def indexed_image(folder, *, latest=False):
     return image
 
 
+def require_profile_inputs(plan):
+    for camera in plan.as_dict()['cameras']:
+        if 'triggerInput' not in camera['profile']:
+            slot = camera['alias']
+            message = (
+                f'Choose Trigger input in the Camera Profile for {slot}, '
+                'then save its assignment before physical capture.'
+            )
+            raise ProjectError(message)
+
+
 class ProjectRun:
     def __init__(self, controller, project_folder, scratch):
         self.controller = controller
         self.project_folder = project_folder
         self.scratch = scratch
-        self.first_image = None
         self.preview_count = 0
         self.preview = None
 
@@ -62,10 +72,8 @@ class ProjectRun:
         folder = Path(snapshot.output_directory)
         try:
             if self.scratch is None:
-                if self.first_image is None:
-                    image = indexed_image(folder)
-                    self.first_image = image.relative_to(self.project_folder).as_posix()
-                result['image'] = self.first_image
+                image = indexed_image(folder)
+                result['image'] = image.relative_to(self.project_folder).as_posix()
             elif self.preview_count != count:
                 image = indexed_image(folder, latest=True)
                 score, png = focus_preview(image)
@@ -182,6 +190,9 @@ def acquisition_routes(projects, lock_path, demo, payload):
                             destination,
                             start=body.get('start', 'software'),
                         )
+
+                    if not demo:
+                        require_profile_inputs(plan)
 
                     controller = AcquisitionController(
                         roots,

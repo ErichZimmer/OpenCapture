@@ -61,6 +61,9 @@ class CameraStream(Protocol):
     arrived and any remaining diagnostics are available through read_event.
     Report buffer loss with OVERFLOW. Raise when the stream disconnects.
     close is idempotent and can be retried after the worker exits.
+    A stream that can count only accepted single exposures sets
+    requires_complete_sequence at arm time. Its sample ordinals are
+    provisional until the whole finite sequence has been accounted for.
     """
 
     slot: str
@@ -301,6 +304,18 @@ def _write_frame(pixels, **identity):
     _writer_dataset.save_frame(pixels, **identity)
 
 
+def _prepare_confirmed_frame(slot, order):
+    _writer_dataset.prepare_confirmed_frame(slot, order)
+
+
+def _publish_confirmed_index():
+    _writer_dataset.publish_confirmed_index()
+
+
+def _discard_frame_copy(slot, order, confirmed):
+    _writer_dataset.discard_frame_copy(slot, order, confirmed=confirmed)
+
+
 def _recover_index(outstanding):
     return _writer_dataset.reconcile_writes(outstanding)
 
@@ -355,6 +370,7 @@ class _Run:
         self.stop_sent = False
         self.terminal = False
 
+        self.requires_complete_sequence = False
         self.match_through = self.capture['samples']
         self.matched = 0
         self.completed = 0
@@ -488,7 +504,14 @@ class _Run:
                 for index in range(roles):
                     order, frame = camera.pending.popleft()
                     last = camera is self.cameras[-1] and index == roles - 1
-                    write = _FrameWrite(camera, order, frame, verified=True, ends_sample=last)
+                    verified = not self.requires_complete_sequence
+                    write = _FrameWrite(
+                        camera,
+                        order,
+                        frame,
+                        verified=verified,
+                        ends_sample=last and verified,
+                    )
                     self.submit_frame(write)
             self.matched += 1
 
@@ -838,6 +861,8 @@ class _Run:
             # A lost arm acknowledgement can leave an active camera.
             camera.drained = False
             stream.arm()
+            if getattr(stream, 'requires_complete_sequence', False):
+                self.requires_complete_sequence = True
 
         arm_sequence = getattr(self.devices, 'arm_sequence', None)
         if arm_sequence is not None and not self.stop_requested.is_set():
@@ -1050,6 +1075,51 @@ class _Run:
             self.writes.clear()
             self.reconcile_index()
 
+    def confirm_complete_sequence(self):
+        if not self.requires_complete_sequence or self.faults or self.abort_source:
+            return
+        if not (self.started and self.terminal and self.status == 'IDLE'):
+            return
+        if self.matched != self.capture['samples'] or self.stop_requested.is_set():
+            return
+        for camera in self.cameras:
+            if camera.saved != camera.expected or camera.received != camera.expected:
+                return
+
+        # A finite sequence with one exposure role and exactly the expected
+        # contiguous frames can now be numbered in acquisition order.
+        prepared = {}
+        index_known = True
+        try:
+            for camera in self.cameras:
+                for order in range(1, camera.expected + 1):
+                    if self.stop_requested.is_set():
+                        return
+
+                    self.run_metadata_io(_prepare_confirmed_frame, camera.slot, order)
+                    prepared[camera.slot] = order
+
+            index_known = False
+            self.run_metadata_io(_publish_confirmed_index)
+            self.completed = self.matched
+            index_known = True
+        except Exception as error:
+            self.fault(f'Could not confirm frame identities: {error}')
+            if not index_known:
+                # An index replacement can succeed before its reply is lost.
+                index_known = self.reconcile_index() is not None
+        finally:
+            if index_known:
+                discard_confirmed = self.completed != self.matched
+                for slot, count in prepared.items():
+                    for order in range(1, count + 1):
+                        self.run_metadata_io(
+                            _discard_frame_copy,
+                            slot,
+                            order,
+                            discard_confirmed,
+                        )
+
     def finalize(self):
         if self.stop_requested.is_set():
             self.abort_source = self.abort_source or 'operator'
@@ -1230,6 +1300,7 @@ class AcquisitionController:
 
             try:
                 run.finish_writes()
+                run.confirm_complete_sequence()
             except Exception as error:
                 run.fault(f'Could not drain writer: {error}')
 

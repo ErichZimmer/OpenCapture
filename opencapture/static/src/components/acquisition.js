@@ -10,7 +10,15 @@ export function progressText(run) {
     const count = run.completed_samples + '/' + run.samples + ' samples';
     const state = run.outcome ?? run.state;
     const status = run.device_status ?? '';
-    return [state, count, status, ...run.faults, run.preview_error].filter(Boolean).join(' · ');
+    const saved = run.cameras.reduce(
+        function countSaved(total, camera) {
+            return total + camera.saved;
+        },
+        0
+    );
+
+    return [state, count, saved + ' TIFFs saved', status, ...run.faults, run.preview_error]
+        .filter(Boolean).join(' · ');
 }
 
 export function bindCapture(element) {

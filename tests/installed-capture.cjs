@@ -26,7 +26,9 @@ async function verifyInstalledWorkspace(url) {
         await page.getByRole('checkbox', {name: 'Save TIFFs'}).check();
 
         await page.getByRole('button', {name: 'Apply to OpenSync'}).click();
-        const apply = page.getByRole('dialog', {name: 'Applied OpenSync settings'});
+        const apply = page.locator('html-import.oc-message').filter({
+            hasText: 'Applied OpenSync settings'
+        });
         await apply.getByText('Simulated sequence ready').waitFor();
         await apply.getByRole('button', {name: 'Close', exact: true}).last().click();
 

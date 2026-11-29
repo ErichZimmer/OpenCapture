@@ -4,7 +4,7 @@ OpenCapture records finite Basler and OpenSync experiments from the browser or a
 
 ## Install the wheel
 
-On the Windows capture host, install the Basler pylon runtime with the GenTL producer for the camera transport. Use a clean Python environment for the application. For the packaged offline handoff, put the OpenCapture wheel and dependency wheels in `wheelhouse`, then run
+On the Windows capture host, install the Basler pylon runtime with the GenTL producer for the camera transport. Use a clean Python environment for the application. On Windows hosts with the legacy path limit, run the following commands from a short directory such as `C:\capture` so pip can install the nested local Arcane modules. For the packaged offline handoff, put the OpenCapture wheel and dependency wheels in `wheelhouse`, then run
 
 ```powershell
 py -3.12 -m venv capture-env
@@ -67,6 +67,8 @@ OpenCapture stores project settings, TIFFs and calibration data in the respectiv
 The root `manifest.json` indexes profiles and adapters by ID and records the SHA-256 of every file in `~/.opencapture/` except the manifest itself. Profile and adapter changes update the manifest automatically. Run `opencapture --verify-state` to check for missing, added or modified files. Back up the manifest along with the files it indexes.
 
 ## Devices and adapters
+
+**Profiles → Camera Profiles → Trigger input** selects the camera-side input from 0 through 7. Choose the number wired to the synchronizer and save the camera assignment. A selection of 3 freezes as `Line3` in the effective YAML. Older profiles can still be opened and edited. Physical browser capture prompts for the missing input.
 
 **Devices → Assign Cameras** discovers cameras by serial number. Select a camera profile and an available slot from **cam0** through **cam7**, then save. The v2 project configuration supports at most eight distinct camera slots; discovery may report more physical cameras. Synchronizer camera output choices use the same cam0–cam7 range. Choose **Unassigned** to release the slot. A matching model name preselects a profile. **Assign Synchronizers** registers an identified OpenSync with its profile, selects the active device and saves its channel routing and laser profile. **Unregister** followed by **Save Assignment** removes a registration. A saved device that has been unplugged appears as **Offline** and can still be unassigned. **Refresh** rescans the host while keeping the open draft.
 

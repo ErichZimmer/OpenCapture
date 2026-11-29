@@ -164,6 +164,12 @@ class FiniteHardwareTests(unittest.TestCase):
         override = {':PULS0:PER?': b'0.02;0,"No error"\r\n'}
         ports = [FirmwarePort(override), FirmwarePort(override)]
 
+        missing = client.post(url + '/capture/' + str(uuid4()), json=body)
+        self.assertEqual(missing.status_code, 422)
+        self.assertIn('Choose Trigger input', missing.get_json()['error'])
+        definitions['cameraProfiles'][0]['triggerInput'] = 3
+        catalog.write_text(json.dumps(definitions), encoding='utf-8')
+
         with patch('opencapture.acquisition_hardware.Serial', side_effect=ports):
             applied = client.post(url + '/capture/apply', json=body).get_json()
             self.assertFalse(applied['ready'])

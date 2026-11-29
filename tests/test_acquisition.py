@@ -1,5 +1,6 @@
 import copy
 import csv
+import json
 import multiprocessing
 import os
 import signal
@@ -17,6 +18,7 @@ from uuid import uuid4
 
 import numpy as np
 import yaml
+from PIL import Image
 
 from opencapture import acquisition
 from opencapture.acquisition import AcquisitionController, Frame, StreamEvent, _serve_writer
@@ -272,6 +274,91 @@ class AcquisitionTests(unittest.TestCase):
             self.assertEqual(pixels[1, 0], int(row['acquisition_order']))
 
         return report, rows
+
+    def use_frame_start_camera(self):
+        self.document['capture']['mode'] = 'single_exposure'
+
+        def open_camera(assignment):
+            stream = self.open_camera(assignment)
+            stream.requires_complete_sequence = stream.slot == 'cam7'
+            return stream
+
+        self.devices.open_camera.side_effect = open_camera
+
+    def test_frame_start_counts_confirm_complete_single_exposure_run(self):
+        self.use_frame_start_camera()
+        report, rows = self.capture()
+        self.assertEqual(report['outcome'], 'success', report['faults'])
+        self.assertEqual(report['completed_samples'], 2)
+
+        folder = Path(self.controller.snapshot(self.run_id).output_directory)
+        self.assertEqual(len(list(folder.rglob('*.tif'))), 4)
+        for row in rows:
+            order = int(row['acquisition_order'])
+            self.assertEqual(int(row['sample']), order)
+            self.assertEqual(row['exposure_role'], 'single_exposure')
+            with Image.open(folder / row['path']) as image:
+                metadata = json.loads(image.tag_v2[270])
+            self.assertEqual(metadata['sample'], order)
+            self.assertEqual(metadata['path'], row['path'])
+
+    def test_frame_start_missing_edge_keeps_all_cameras_unpaired(self):
+        self.use_frame_start_camera()
+
+        def miss_first(camera, read):
+            packet = read()
+            if isinstance(packet, Frame):
+                if camera.order == 1:
+                    return None
+                accepted = camera.order - 1
+                packet.pixels[1, 0] = accepted
+                return replace(packet, sample=accepted)
+            return packet
+
+        self.reads['cam7'] = miss_first
+        report, rows = self.capture_streams()
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertEqual(report['completed_samples'], 0)
+        self.assertEqual(len(rows), 3)
+        for row in rows:
+            self.assertEqual((row['sample'], row['exposure_role']), ('', ''))
+            self.assertIn('unpaired_', row['path'])
+
+    def test_uncertain_alignment_index_reply_keeps_its_referenced_tiffs(self):
+        self.use_frame_start_camera()
+        publish = RunDataset.publish_confirmed_index
+
+        def lose_reply(dataset):
+            publish(dataset)
+            raise OSError('lost index acknowledgement')
+
+        with patch.object(RunDataset, 'publish_confirmed_index', lose_reply):
+            report, rows = self.capture_streams()
+
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertEqual(report['completed_samples'], 2)
+        folder = Path(self.controller.snapshot(self.run_id).output_directory)
+        names = {file.relative_to(folder).as_posix() for file in folder.rglob('*.tif')}
+        self.assertEqual(names, {row['path'] for row in rows})
+        self.assertTrue(all(row['sample'] for row in rows))
+
+    def test_alignment_write_failure_preserves_index_and_originals(self):
+        self.use_frame_start_camera()
+        prepare = RunDataset.prepare_confirmed_frame
+
+        def full_disk(dataset, slot, order):
+            if order == 2:
+                raise OSError('disk full confirming frame')
+            prepare(dataset, slot, order)
+
+        with patch.object(RunDataset, 'prepare_confirmed_frame', full_disk):
+            report, rows = self.capture_streams()
+
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertTrue(any('disk full' in fault for fault in report['faults']))
+        folder = Path(self.controller.snapshot(self.run_id).output_directory)
+        self.assertEqual(len(list(folder.rglob('*.tif'))), len(rows))
+        self.assertTrue(all('unpaired_' in row['path'] for row in rows))
 
     def test_mismatched_index_with_exact_counts_preserves_unpaired_group(self):
         def skew_last_index(camera, read):
