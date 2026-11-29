@@ -46,6 +46,7 @@ class Frame:
 class StreamEvent(Enum):
     OVERTRIGGER = 'overtrigger'
     OVERFLOW = 'overflow'
+    INPUT_GAP = 'input_gap'
     DRAINED = 'drained'
 
 
@@ -53,7 +54,7 @@ class CameraStream(Protocol):
     """
     Own one assigned camera until close. arm returns when ready.
 
-    read_event returns a pending OVERTRIGGER or OVERFLOW, or None. Fault
+    read_event returns a pending camera fault event, or None. Fault
     notifications must stay readable even when frame reads are paused.
     read returns the next owned array or ordered event, or None while waiting.
     finish disarms the camera independently of synchronizer status and
@@ -61,9 +62,9 @@ class CameraStream(Protocol):
     arrived and any remaining diagnostics are available through read_event.
     Report buffer loss with OVERFLOW. Raise when the stream disconnects.
     close is idempotent and can be retried after the worker exits.
-    A stream that can count only accepted single exposures sets
-    requires_complete_sequence at arm time. Its sample ordinals are
-    provisional until the whole finite sequence has been accounted for.
+    A camera-local counter cannot locate an edge that missed its input.
+    Such streams set requires_complete_sequence and may return unknown
+    roles until the whole finite sequence has been accounted for.
     """
 
     slot: str
@@ -380,6 +381,7 @@ class _Run:
         self.writer_expired = False
         self.writer_restarted = False
         self.write_failed = False
+        self.failed_identities = []
         self.writes = deque()
         self.last_write_progress = None
         self.sample_write_failed = False
@@ -473,6 +475,7 @@ class _Run:
                 return
             except Exception as error:
                 self.fault(f'{write.camera.slot} write failed at frame {write.order}: {error}')
+                self.failed_identities.append(write.identity())
                 self.write_failed = True
                 self.sample_write_failed = True
             else:
@@ -528,6 +531,10 @@ class _Run:
             self.fault(f'{camera.slot} supplied extra frames.')
             return
 
+        provisional = getattr(camera.stream, 'requires_complete_sequence', False)
+        if provisional and frame.sample is None and frame.role is None:
+            return
+
         offset, role_index = divmod(camera.received - 1, len(self.roles))
         sample = offset + 1
         role = self.roles[role_index]
@@ -556,6 +563,9 @@ class _Run:
             camera.overtriggers += 1
             stop = self.capture['on_overtrigger'] == 'stop'
             self.fault(f'{camera.slot} reported an overtrigger.', stop=stop)
+        elif event is StreamEvent.INPUT_GAP:
+            stop = self.capture['on_overtrigger'] == 'stop'
+            self.fault(f'{camera.slot} counted input edges without a frame.', stop=stop)
         elif event is StreamEvent.OVERFLOW:
             self.fault(f'{camera.slot} reported buffer overflow.')
         else:
@@ -1002,7 +1012,7 @@ class _Run:
         return errors
 
     def reconcile_index(self, outstanding=()):
-        identities = [write.identity() for write in outstanding]
+        identities = self.failed_identities + [write.identity() for write in outstanding]
         try:
             saved, self.completed, unpublished = self.run_metadata_io(
                 _recover_index,
@@ -1086,8 +1096,7 @@ class _Run:
             if camera.saved != camera.expected or camera.received != camera.expected:
                 return
 
-        # A finite sequence with one exposure role and exactly the expected
-        # contiguous frames can now be numbered in acquisition order.
+        # Every stream delivered a contiguous image for each planned edge.
         prepared = {}
         index_known = True
         try:

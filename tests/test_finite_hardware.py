@@ -10,7 +10,11 @@ import yaml
 
 from opencapture.acquisition_hardware import HardwareDevices
 from opencapture.app import create_app
+from opencapture.discovery import DeviceInventory
 from opencapture.experiment import load_experiment
+from opencapture.opensync_adapter import MAX_SCPI_REPLY_BYTES, exchange_scpi, finite_settings
+from opencapture.store import SAMPLES, read_record
+from opencapture.validation import ProjectError
 from test_capture_adapters import SerialFixture
 from test_experiment import experiment_document
 
@@ -108,6 +112,109 @@ class FiniteHardwareTests(unittest.TestCase):
                 self.assertNotIn(':DEV:STOP', port.history)
                 self.assertFalse(port.is_open)
 
+    def test_unterminated_scpi_replies_preserve_partial_bytes_and_release_port(self):
+        for slow in (False, True):
+            with self.subTest(slow=slow):
+                elapsed = 0
+
+                def next_byte(size):
+                    nonlocal elapsed
+                    self.assertEqual(size, 1)
+                    if slow:
+                        elapsed += 0.25
+                    return b'x'
+
+                port = FirmwarePort()
+                log = []
+                with (
+                    patch.object(port, 'read', side_effect=next_byte),
+                    patch('opencapture.opensync_adapter.time.monotonic', lambda: elapsed),
+                    patch('opencapture.acquisition_hardware.Serial', return_value=port),
+                    self.assertRaisesRegex(RuntimeError, 'Incomplete'),
+                ):
+                    HardwareDevices('opensync:XYZ', log)
+
+                expected = 6 if slow else MAX_SCPI_REPLY_BYTES
+                self.assertEqual(log[0]['raw'], ['x' * expected])
+                self.assertFalse(port.is_open)
+                self.assertEqual(port.history, ['*IDN?'])
+
+    def test_split_query_and_ack_preserve_both_raw_lines(self):
+        port = FirmwarePort({'*IDN?': b'identity\r\n0,"OK"\r\n'})
+        log = []
+        self.assertEqual(exchange_scpi(port, '*IDN?', log), 'identity')
+        self.assertEqual(log[0]['raw'], ['identity', '0,"OK"'])
+
+    def test_cleanup_reopens_only_the_owned_identity_on_its_new_port(self):
+        stale = FirmwarePort()
+        foreign = FirmwarePort()
+        replacement = FirmwarePort()
+        registry = Mock()
+        scan = registry.load.return_value.scan
+        scan.return_value = (self.devices, [])
+
+        ports = [stale, foreign, replacement]
+        with patch('opencapture.acquisition_hardware.Serial', side_effect=ports) as connect:
+            devices = HardwareDevices('opensync:XYZ', registry=registry)
+            devices.program(self.plan())
+            devices.arm_sequence()
+            stale.overrides[':DEV:STAT?'] = b''
+            with self.assertRaisesRegex(RuntimeError, 'Incomplete'):
+                devices.close()
+            self.assertFalse(stale.is_open)
+            self.assertTrue(devices.owns_sequence)
+
+            foreign.values['*IDN'] = 'OpenPIV,OpenSync,FOREIGN,2'
+            moved = {**self.devices[0], 'port': 'COM24'}
+            scan.return_value = ([{**moved, 'identity': foreign.values['*IDN']}], [])
+            with self.assertRaisesRegex(RuntimeError, 'identity changed'):
+                devices.close()
+            self.assertEqual(foreign.history, ['*IDN?'])
+            self.assertFalse(foreign.is_open)
+
+            scan.return_value = ([moved], [])
+            replacement.values[':DEV:STAT'] = 'RUNNING'
+            devices.close()
+
+        addresses = [call.args[0] for call in connect.call_args_list]
+        self.assertEqual(addresses, ['COM17', 'COM24', 'COM24'])
+        self.assertEqual(replacement.history.count(':DEV:STOP'), 1)
+        self.assertEqual(replacement.values[':DEV:STAT'], 'ABORTED')
+        self.assertEqual(replacement.values[':PULS0:STAT'], '0')
+        self.assertFalse(replacement.is_open)
+        self.assertFalse(devices.owns_sequence)
+        self.scan.assert_not_called()
+
+    def test_external_delay_anchors_falling_camera_edge_and_flashlamp_lead(self):
+        capture = self.document['capture']
+        capture.pop('repetition_frequency_hz')
+        capture.update(timing='hardware', trigger_delay_us=100)
+        self.document['cameras'][0]['trigger_edge'] = 'falling'
+
+        sync = self.document['opensync']
+        sync['trigger'] = ['rising']
+        sync['laser_profile'] = read_record(SAMPLES / 'opensync.json')['laserProfiles'][0]
+        sync['outputs'] = [
+            'flashlamp-1',
+            'q-switch-1',
+            'flashlamp-2',
+            'q-switch-2',
+            'camera-7',
+        ] + ['unassigned'] * 3
+        for oscillator in sync['laser_profile']['oscillators']:
+            oscillator.update(fullPowerDelayUs=80, lowPowerDelayUs=80)
+
+        settings = dict(finite_settings(self.plan()))
+        camera = settings[':PULS5:BUF'].split(',')
+        self.assertEqual(camera[:4], ['OFF', '99US', 'ON', '1US'])
+        self.assertEqual(camera[4:8], ['OFF', '399US', 'ON', '1US'])
+        self.assertEqual(settings[':PULS1:BUF'].split(',')[:2], ['OFF', '20US'])
+        self.assertEqual(settings[':PULS2:BUF'].split(',')[:2], ['OFF', '100US'])
+
+        capture['trigger_delay_us'] = 79
+        with self.assertRaisesRegex(ProjectError, 'allow 80'):
+            finite_settings(self.plan())
+
     def test_period_mismatch_unsupported_and_timeout_gate_start(self):
         for reply, comparison in (
             (b'200000;0,"No error"\r\n', 'mismatch'),
@@ -159,7 +266,10 @@ class FiniteHardwareTests(unittest.TestCase):
             url + '/acquisition',
             json={'revision': workspace['project']['revision'], 'acquisition': settings},
         ).get_json()
-        client = create_app(projects, inventory=Mock(), **options).test_client()
+        registry = Mock()
+        registry.load.return_value.scan.return_value = (self.devices, [])
+        inventory = DeviceInventory(options['capture_lock'], registry)
+        client = create_app(projects, inventory=inventory, **options).test_client()
         body = {'revision': saved['project']['revision']}
         override = {':PULS0:PER?': b'0.02;0,"No error"\r\n'}
         ports = [FirmwarePort(override), FirmwarePort(override)]
@@ -190,6 +300,8 @@ class FiniteHardwareTests(unittest.TestCase):
 
         self.assertEqual(status['outcome'], 'failure', status)
         self.assertTrue(any('PER?' in fault for fault in status['faults']))
+        self.scan.assert_not_called()
+        self.assertGreaterEqual(registry.load.return_value.scan.call_count, 2)
         for port in ports:
             self.assertNotIn(':DEV:START', port.history)
             self.assertFalse(port.is_open)

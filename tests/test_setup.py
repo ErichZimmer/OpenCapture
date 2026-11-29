@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 import unittest
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -328,7 +329,7 @@ class SetupTests(unittest.TestCase):
         handles = [MagicMock(), MagicMock()]
         for handle, reply in zip(handles, [b'Other,Board,001,F1;0,"No error"\r\n', b'OpenPIV,OpenSync,XYZ,F2;+0,"No error"\r\n']):
             handle.__enter__.return_value = handle
-            handle.readline.return_value = reply
+            handle.read.side_effect = BytesIO(reply).read
         with patch("serial.tools.list_ports.comports", return_value=ports), patch("serial.Serial", side_effect=handles) as open_port:
             rows, issues = scan_opensync()
         self.assertEqual(issues, [])

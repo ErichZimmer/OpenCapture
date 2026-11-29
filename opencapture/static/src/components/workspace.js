@@ -317,8 +317,9 @@ export function mountWorkspace(element, actions) {
         }
     }
 
-    function restoreAcquisition(acquisition) {
+    function restoreAcquisition(acquisition, selectedStart) {
         form.reset();
+        startMode.value = selectedStart;
 
         if (acquisition) {
             for (const [key, input] of Object.entries(acquisitionNumbers)) {
@@ -362,6 +363,7 @@ export function mountWorkspace(element, actions) {
         }
 
         const draft = readAcquisition();
+        const selectedStart = startMode.value;
         const previousStatus = status.textContent;
 
         savingAcquisition = true;
@@ -388,9 +390,9 @@ export function mountWorkspace(element, actions) {
 
         try {
             if (trigger === apply) {
-                await showApply(acquisitionProject, startMode.value, trigger);
+                await showApply(acquisitionProject, selectedStart, trigger);
             } else if (trigger === submit && draft.saveTiffs) {
-                await capture.start(acquisitionProject, startMode.value);
+                await capture.start(acquisitionProject, selectedStart);
             } else if (trigger === submit) {
                 await showSampleResult(trigger);
             }
@@ -529,7 +531,7 @@ export function mountWorkspace(element, actions) {
             !== JSON.stringify(next.project.acquisition);
         const restore = changed || reloadAcquisition || (!acquisitionEdited && acquisitionChanged);
         if (restore) {
-            restoreAcquisition(next.project.acquisition);
+            restoreAcquisition(next.project.acquisition, changed ? 'software' : startMode.value);
             acquisitionEdited = false;
         }
 

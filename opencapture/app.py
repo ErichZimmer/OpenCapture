@@ -13,6 +13,7 @@ from .adapter_registry import AdapterRegistry
 from .calibration import CalibrationService
 from .calibration_api import calibration_routes
 from .capture_rig import FixtureRig
+from .dataset import open_dataset_input
 from .discovery import DeviceInventory, basler_producers
 from .folder_picker import DesktopPicker
 from .host import capture_lock_path
@@ -96,15 +97,18 @@ def create_app(
         user_state.verify()
 
     profiles = ProfileLibrary(state=user_state) if home_profiles else ProfileLibrary(profile_root)
+    registry = AdapterRegistry(user_state) if user_state is not None else None
     if inventory is None:
-        registry = AdapterRegistry(user_state) if user_state is not None else None
         inventory = DeviceInventory(capture_lock, registry)
+    elif isinstance(inventory, DeviceInventory):
+        registry = inventory.adapters
 
     projects = ProjectStore(root, profiles, inventory, demo=demo, state_root=home_state)
     picker = DesktopPicker()
     calibration = CalibrationService(projects, capture_rig, capture_lock)
     app.register_blueprint(calibration_routes(calibration, project_payload))
-    app.register_blueprint(acquisition_routes(projects, capture_lock, demo, project_payload))
+    capture = acquisition_routes(projects, capture_lock, demo, project_payload, registry)
+    app.register_blueprint(capture)
 
     @app.get('/')
     def workspace():
@@ -229,14 +233,33 @@ def create_app(
         if request.args.get('view') == '1':
             return render_template('image.html', filename=path.name, relative=request.args['path'])
         if request.args.get('preview') == '1':
-            with Image.open(path) as image:
+            with open_dataset_input(path) as stream, Image.open(stream) as image:
                 image.thumbnail((1280, 960))
                 encoded = BytesIO()
                 image.save(encoded, format='PNG')
             encoded.seek(0)
             return send_file(encoded, mimetype='image/png')
 
-        return send_file(path, as_attachment=True)
+        stream = open_dataset_input(path)
+        try:
+            info = os.fstat(stream.fileno())
+            response = send_file(
+                stream,
+                download_name=path.name,
+                as_attachment=True,
+                last_modified=info.st_mtime,
+                etag=f'{info.st_ino}-{info.st_mtime_ns}-{info.st_size}',
+                conditional=False,
+            )
+            response.content_length = info.st_size
+            return response.make_conditional(
+                request,
+                accept_ranges=True,
+                complete_length=info.st_size,
+            )
+        except BaseException:
+            stream.close()
+            raise
 
     @app.post('/api/projects')
     def create_project():

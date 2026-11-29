@@ -84,7 +84,8 @@ class BaslerStreamTests(unittest.TestCase):
         stream.finish()
         self.assertIsNone(stream.read())
         frame = stream.read()
-        self.assertEqual((frame.sample, frame.role), (1, 'A'))
+        self.assertEqual((frame.sample, frame.role), (None, None))
+        self.assertTrue(stream.requires_complete_sequence)
         self.assertEqual((frame.device_frame_id, frame.device_timestamp_ticks), (73, 121000))
         result.Array[0, 1] = 0
         self.assertEqual(frame.pixels[0, 1], 4095)
@@ -118,9 +119,9 @@ class BaslerStreamTests(unittest.TestCase):
 
         stream.finish()
         self.assertIsNone(stream.read())
-        self.assertEqual(stream.read().sample, 1)
+        self.assertIsNone(stream.read().sample)
         result.ChunkCounterValue.Value = 83
-        self.assertEqual(stream.read().sample, 3)
+        self.assertIsNone(stream.read().sample)
         self.assertIs(stream.read_event(), StreamEvent.OVERFLOW)
         stream.finish_deadline = 0
         self.assertIs(stream.read(), StreamEvent.DRAINED)

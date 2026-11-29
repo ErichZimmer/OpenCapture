@@ -44,7 +44,7 @@ export async function showSharpness(workspace, trigger) {
         if (busy && run.cameras?.length) {
             camera.value = run.cameras[0].slot;
         }
-        state.textContent = run ? progressText(run) : 'Idle';
+        state.textContent = run?.cameras ? progressText(run) : (run?.state ?? 'Idle');
         if (run?.focus) {
             preview.src = 'data:image/png;base64,' + run.focus.png;
             preview.hidden = false;
@@ -96,16 +96,13 @@ export async function showSharpness(workspace, trigger) {
             } catch {
                 run = {
                     run_id: token,
-                    state: 'Awaiting capture host',
-                    completed_samples: 0,
-                    samples: 60,
-                    faults: []
+                    state: 'Awaiting capture host'
                 };
             }
 
             draw();
-            await showError('Sharpness could not start', error, start);
             await poll();
+            await showError('Sharpness could not start', error, start);
         } finally {
             close.disabled = false;
         }

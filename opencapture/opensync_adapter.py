@@ -6,6 +6,10 @@ import time
 from .validation import ProjectError
 
 
+SCPI_REPLY_TIMEOUT = 1.5
+MAX_SCPI_REPLY_BYTES = 4096
+
+
 class CommandRejected(RuntimeError):
     def __init__(self, command, reply, code):
         super().__init__(f'OpenSync rejected {command}: {reply}')
@@ -18,15 +22,31 @@ def exchange_scpi(port, command, transcript=None):
     if transcript is not None:
         transcript.append(record)
 
+    remaining = MAX_SCPI_REPLY_BYTES
+
     def read_line():
-        response = port.readline().decode('ascii')
-        record['raw'].append(response.rstrip('\r\n'))
-        if not response.endswith('\n'):
-            raise RuntimeError(f'Incomplete OpenSync reply to {command}.')
-        return response.strip()
+        nonlocal remaining
+        line = bytearray()
+        try:
+            while remaining and time.monotonic() < deadline:
+                byte = port.read(1)
+                if not byte:
+                    break
+
+                line.extend(byte)
+                remaining -= len(byte)
+                if byte == b'\n':
+                    return line.decode('ascii').strip()
+        finally:
+            raw = line.decode('ascii', errors='backslashreplace')
+            record['raw'].append(raw.rstrip('\r\n'))
+
+        message = f'Incomplete OpenSync reply to {command}: {raw!r}'
+        raise RuntimeError(message)
 
     try:
         port.write(request.encode('ascii'))
+        deadline = time.monotonic() + SCPI_REPLY_TIMEOUT
         response = read_line()
         reply, separator, error = response.rpartition(';')
 
@@ -267,9 +287,15 @@ def _waveforms(plan):
             lamp_width = oscillator['flashlampWidthUs']
             pulses.setdefault(lamp, []).append((at - lead, 1 if lamp_width is None else lamp_width))
 
-    # Make room for the flashlamp lead without changing light-to-camera timing.
     first = min(at for output in pulses.values() for at, _ in output)
-    shift = delay - min(0, first)
+    if plan['capture']['timing'] == 'hardware':
+        if first + delay < 0:
+            message = f'The external trigger delay must allow {-first:g} µs of pulse lead.'
+            raise ProjectError(message)
+        shift = delay
+    else:
+        shift = -min(0, first)
+
     buffers = {}
     last_end = 0
     for channel, output in pulses.items():

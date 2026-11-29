@@ -611,7 +611,8 @@ class CommandTests(unittest.TestCase):
             redirect_stdout(io.StringIO()) as output,
         ):
             connection = serial.return_value.__enter__.return_value
-            connection.readline.return_value = b'OpenPIV,OpenSync,abc,v1;0,"OK"\r\n'
+            reply = io.BytesIO(b'OpenPIV,OpenSync,abc,v1;0,"OK"\r\n')
+            connection.read.side_effect = reply.read
             main(['devices'])
 
         result = json.loads(output.getvalue())

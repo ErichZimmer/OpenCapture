@@ -7,13 +7,14 @@ OpenCapture records finite Basler and OpenSync experiments from the browser or a
 On the Windows capture host, install the Basler pylon runtime with the GenTL producer for the camera transport. Use a clean Python environment for the application. On Windows hosts with the legacy path limit, run the following commands from a short directory such as `C:\capture` so pip can install the nested local Arcane modules. For the packaged offline handoff, put the OpenCapture wheel and dependency wheels in `wheelhouse`, then run
 
 ```powershell
+Get-FileHash .\wheelhouse\opencapture-0.3.0-py3-none-any.whl -Algorithm SHA256
 py -3.12 -m venv capture-env
-.\capture-env\Scripts\python.exe -m pip install --no-index --find-links wheelhouse "opencapture[hardware]==0.3.0"
+.\capture-env\Scripts\python.exe -m pip install --no-index --find-links wheelhouse ".\wheelhouse\opencapture-0.3.0-py3-none-any.whl[hardware]"
 .\capture-env\Scripts\python.exe -m opencapture.assets
 .\capture-env\Scripts\opencapture.exe serve --port 5107
 ```
 
-Open http://127.0.0.1:5107 on the capture host. For a simulated browser session, use `serve --demo --projects DEMO_DIRECTORY --port 5107`. The sample project includes assigned equipment. Set **Interframe time (µs)** to 500, **Pair count** to 2, and **Rep. frequency (Hz)** to 5. Check **Save TIFFs** and click **Start Capture**. When the status reaches success, choose **Open saved TIFF** to inspect the image or download the original.
+Compare the printed SHA-256 with the handoff digest for the tested wheel. Open http://127.0.0.1:5107 on the capture host. For a simulated browser session, use `serve --demo --projects DEMO_DIRECTORY --port 5107`. The sample project includes assigned equipment. Set **Interframe time (µs)** to 500, **Pair count** to 2, and **Rep. frequency (Hz)** to 5. Check **Save TIFFs** and click **Start Capture**. When the status reaches success, choose **Open saved TIFF** to inspect the image or download the original.
 
 To run the packaged YAML example, create a destination and extract the sample from the installed package.
 

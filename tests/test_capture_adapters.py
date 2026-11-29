@@ -38,8 +38,10 @@ class SerialFixture:
             self.values[key] = value
         self.response = (result + '0,"No error"\r\n').encode("ascii")
 
-    def readline(self):
-        return self.response
+    def read(self, size):
+        chunk = self.response[:size]
+        self.response = self.response[size:]
+        return chunk
 
     def close(self):
         pass

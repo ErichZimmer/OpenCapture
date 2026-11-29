@@ -1,6 +1,56 @@
 const assert = require('node:assert/strict');
 const {chromium} = require('playwright');
 
+async function startWithPhysicalButton(page, start, projectUrl) {
+    const selector = page.getByRole('combobox', {name: 'Capture start'});
+    await selector.selectOption({label: 'Physical button'});
+    const submitted = page.waitForRequest(
+        function isCaptureRequest(request) {
+            return request.method() === 'POST' && request.url().startsWith(projectUrl + '/capture/');
+        }
+    );
+
+    await start.click();
+    const request = await submitted;
+    assert.equal(request.postDataJSON().start, 'physical');
+    assert.equal(await selector.inputValue(), 'physical');
+}
+
+async function recoverFocusStart(page, focus) {
+    let tokenUrl;
+    let lostCurrent = false;
+    let retried = false;
+
+    async function loseStartAndStatus(route) {
+        const request = route.request();
+        if (request.method() === 'POST' && request.postDataJSON().focus_camera) {
+            tokenUrl = request.url();
+            const accepted = await route.fetch();
+            assert.equal(accepted.status(), 201);
+            await route.abort('failed');
+        } else if (tokenUrl && !lostCurrent && request.url().endsWith('/current')) {
+            lostCurrent = true;
+            await route.abort('failed');
+        } else if (request.method() === 'GET' && request.url() === tokenUrl && !retried) {
+            retried = true;
+            await route.abort('failed');
+        } else {
+            await route.continue();
+        }
+    }
+
+    await page.route('**/capture/*', loseStartAndStatus);
+    try {
+        await focus.getByRole('button', {name: 'Start', exact: true}).click();
+        const error = page.locator('html-import.oc-error');
+        await error.getByRole('button', {name: 'OK'}).click();
+        await focus.getByText('Mean squared image gradient', {exact: false}).waitFor();
+        assert.ok(lostCurrent && retried);
+    } finally {
+        await page.unroute('**/capture/*', loseStartAndStatus);
+    }
+}
+
 async function verifyInstalledWorkspace(url) {
     const target = new URL(url);
     assert.equal(target.hostname, '127.0.0.1');
@@ -33,7 +83,7 @@ async function verifyInstalledWorkspace(url) {
         await apply.getByRole('button', {name: 'Close', exact: true}).last().click();
 
         const start = page.getByRole('button', {name: 'Start Capture', exact: true});
-        await start.click();
+        await startWithPhysicalButton(page, start, projectUrl);
         await page.locator('#capture-progress').waitFor();
         await page.reload();
         await page.waitForFunction(function finalized() {
@@ -68,8 +118,7 @@ async function verifyInstalledWorkspace(url) {
         await page.getByRole('button', {name: 'Utilities', exact: true}).click();
         await page.getByRole('menuitem', {name: 'Sharpness', exact: true}).click();
         const focus = page.locator('html-import.oc-sharpness');
-        await focus.getByRole('button', {name: 'Start', exact: true}).click();
-        await focus.getByText('Mean squared image gradient', {exact: false}).waitFor();
+        await recoverFocusStart(page, focus);
         await focus.getByRole('button', {name: 'Close', exact: true}).last().click();
         await focus.waitFor({state: 'detached'});
         console.log(dataset);

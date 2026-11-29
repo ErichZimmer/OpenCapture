@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from io import BytesIO
@@ -14,6 +15,7 @@ from uuid import uuid4
 import yaml
 from PIL import Image
 
+from opencapture import acquisition
 from opencapture.app import create_app
 from opencapture.experiment import load_experiment
 from opencapture.simulated_acquisition import SimulatedDevices
@@ -132,6 +134,88 @@ class CaptureWorkflowTests(unittest.TestCase):
         for row in rows:
             image = Path(row['path'])
             self.assertEqual((replay_folder / image).read_bytes(), (folder / image).read_bytes())
+
+    def test_physical_start_waits_for_device_without_software_start(self):
+        program = SimulatedDevices.program
+        physical_start = threading.Event()
+
+        def wait_for_button(devices, plan):
+            program(devices, plan)
+            devices.physical_wait = None
+
+        status = SimulatedDevices.status
+
+        def observe_button(devices):
+            if physical_start.is_set():
+                physical_start.clear()
+                devices.physical_wait = 0
+            return status(devices)
+
+        with (
+            patch.object(SimulatedDevices, 'program', wait_for_button),
+            patch.object(SimulatedDevices, 'status', observe_button),
+            patch.object(SimulatedDevices, 'start') as software_start,
+        ):
+            url = self.start(start='physical')
+            armed = self.wait(url, lambda row: row['state'] == 'Armed')
+            self.assertEqual(armed['device_status'], 'IDLE')
+            self.assertEqual(armed['completed_samples'], 0)
+            physical_start.set()
+            final = self.wait(url, lambda row: row['state'] == 'Finalized')
+
+        software_start.assert_not_called()
+        self.assertEqual(final['outcome'], 'success', final['faults'])
+        folder = Path(final['output_directory'])
+        plan = yaml.safe_load((folder / 'experiment.yaml').read_bytes())
+        self.assertEqual(plan['capture']['start'], 'physical')
+
+    def test_open_original_download_survives_confirmed_index_publication(self):
+        ready = threading.Event()
+        release = threading.Event()
+        open_camera = SimulatedDevices.open_camera
+        confirm = acquisition._Run.confirm_complete_sequence
+
+        def provisional_camera(devices, assignment):
+            camera = open_camera(devices, assignment)
+            camera.requires_complete_sequence = True
+            return camera
+
+        def pause_before_confirmation(run):
+            ready.set()
+            if not release.wait(10):
+                raise RuntimeError('Test did not open the download.')
+            confirm(run)
+
+        with (
+            patch.object(SimulatedDevices, 'open_camera', provisional_camera),
+            patch.object(acquisition._Run, 'confirm_complete_sequence', pause_before_confirmation),
+        ):
+            url = self.start()
+            try:
+                self.assertTrue(ready.wait(10))
+                status = self.client.get(url).get_json()
+                folder = Path(status['output_directory'])
+                with (folder / 'frames.csv').open(newline='') as index:
+                    original = next(csv.DictReader(index))
+                path = folder / original['path']
+                response = self.client.get(
+                    self.project + '/file',
+                    query_string={'path': path.relative_to(self.folder).as_posix()},
+                    buffered=False,
+                )
+                self.addCleanup(response.close)
+                self.assertEqual(response.status_code, 200)
+            finally:
+                release.set()
+
+            final = self.wait(url, lambda row: row['state'] == 'Finalized')
+
+        self.assertEqual(final['outcome'], 'success', final['faults'])
+        with Image.open(BytesIO(response.data)) as image:
+            self.assertEqual(image.getpixel((1, 1)), 255)
+            self.assertIsNone(json.loads(image.tag_v2[270])['exposure_role'])
+        response.close()
+        self.assertFalse(path.exists())
 
     def test_focus_feedback_reconnect_stop_and_release(self):
         url = self.start(focus_camera='cam0')

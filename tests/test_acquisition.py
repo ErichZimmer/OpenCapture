@@ -8,7 +8,7 @@ import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import FrozenInstanceError, replace
 from functools import partial
 from multiprocessing.util import Finalize
@@ -22,6 +22,7 @@ from PIL import Image
 
 from opencapture import acquisition
 from opencapture.acquisition import AcquisitionController, Frame, StreamEvent, _serve_writer
+from opencapture.acquisition_hardware import BaslerStream
 from opencapture.calibration import CalibrationService
 from opencapture.dataset import RunDataset, read_frame
 from opencapture.experiment import load_experiment
@@ -323,6 +324,95 @@ class AcquisitionTests(unittest.TestCase):
         for row in rows:
             self.assertEqual((row['sample'], row['exposure_role']), ('', ''))
             self.assertIn('unpaired_', row['path'])
+
+    def capture_with_input_counter(self, *, missed=None, counted=False):
+        def open_stream(assignment):
+            camera = self.open_camera(assignment)
+            if camera.slot != 'cam7':
+                return camera
+
+            stream = BaslerStream(assignment, ('A', 'B'), Mock())
+            stream.baseline = 20
+            stream.camera = Mock()
+            stream.camera.IsCameraDeviceRemoved.return_value = False
+
+            result = Mock()
+            result.GetNumberOfSkippedImages.return_value = 0
+            result.ChunkCounterSelector.Value = 'Counter1'
+            stream.camera.RetrieveResult.return_value = nullcontext(result)
+
+            read = camera.read
+            delivered = 0
+
+            def accept_edge():
+                nonlocal delivered
+                packet = read()
+                if not isinstance(packet, Frame):
+                    return packet
+                if camera.order == missed:
+                    if counted:
+                        stream.events.append(StreamEvent.OVERTRIGGER)
+                    return None
+
+                delivered += 1
+                edge = camera.order if counted else delivered
+                result.ChunkCounterValue.Value = stream.baseline + edge
+                result.GetBlockID.return_value = delivered
+                result.GetTimeStamp.return_value = camera.order * 100
+                result.Array = packet.pixels
+                result.Array[1, 0] = delivered
+                return stream.read()
+
+            camera.read = accept_edge
+            camera.read_event = stream.read_event
+            camera.requires_complete_sequence = stream.requires_complete_sequence
+            return camera
+
+        self.devices.open_camera.side_effect = open_stream
+        return self.capture_streams()
+
+    def assert_unpaired_originals(self, rows):
+        folder = Path(self.controller.snapshot(self.run_id).output_directory)
+        for row in rows:
+            self.assertIn('unpaired_', row['path'])
+            self.assertEqual((row['sample'], row['exposure_role']), ('', ''))
+            with Image.open(folder / row['path']) as image:
+                description = json.loads(image.tag_v2[270])
+            self.assertEqual(description['path'], row['path'])
+            self.assertIsNone(description['sample'])
+            self.assertIsNone(description['exposure_role'])
+
+    def test_input_counter_misses_first_pulse_with_contiguous_chunks(self):
+        report, rows = self.capture_with_input_counter(missed=1)
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertEqual(report['completed_samples'], 0)
+        self.assertEqual(len(rows), 7)
+        self.assert_unpaired_originals(rows)
+
+    def test_rejected_counted_edge_continues_without_losing_later_frames(self):
+        self.document['capture']['on_overtrigger'] = 'continue'
+        report, rows = self.capture_with_input_counter(missed=2, counted=True)
+        self.devices.stop.assert_not_called()
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertEqual(report['last_device_status'], 'IDLE')
+        self.assertEqual(report['cameras']['cam7']['overtriggers'], 1)
+        self.assertIn('counted input edges', ' '.join(report['faults']))
+        self.assertEqual(len(rows), 7)
+        self.assert_unpaired_originals(rows)
+
+    def test_complete_input_counter_run_confirms_all_ab_roles(self):
+        report, rows = self.capture_with_input_counter()
+        self.assertEqual(report['outcome'], 'success', report['faults'])
+        self.assertEqual(report['completed_samples'], 2)
+        folder = Path(self.controller.snapshot(self.run_id).output_directory)
+        for row in rows:
+            sample, role = divmod(int(row['acquisition_order']) - 1, 2)
+            self.assertEqual(row['sample'], str(sample + 1))
+            self.assertEqual(row['exposure_role'], ('A', 'B')[role])
+            with Image.open(folder / row['path']) as image:
+                metadata = json.loads(image.tag_v2[270])
+            self.assertEqual(metadata['sample'], sample + 1)
+            self.assertEqual(metadata['exposure_role'], row['exposure_role'])
 
     def test_uncertain_alignment_index_reply_keeps_its_referenced_tiffs(self):
         self.use_frame_start_camera()
@@ -1551,15 +1641,15 @@ class AcquisitionTests(unittest.TestCase):
 
         self.assertEqual(report['outcome'], 'failure')
         self.assertIn('partial index append', ' '.join(report['faults']))
-        self.assertEqual(report['completed_samples'], 1)
-        self.assertEqual(len(rows), 7)
+        self.assertEqual(report['completed_samples'], 2)
+        self.assertEqual(len(rows), 8)
         for slot, counts in report['cameras'].items():
             orders = [
                 int(row['acquisition_order'])
                 for row in rows
                 if row['camera_slot'] == slot
             ]
-            self.assertEqual(orders, [1, 2, 4] if slot == 'cam7' else [1, 2, 3, 4])
+            self.assertEqual(sorted(orders), [1, 2, 3, 4])
             self.assertEqual(counts['saved'], len(orders))
 
         folder = Path(self.controller.snapshot(self.run_id).output_directory)
@@ -1572,9 +1662,9 @@ class AcquisitionTests(unittest.TestCase):
 
         self.assertEqual(report['outcome'], 'failure')
         self.assertIn('Could not roll back the index', ' '.join(report['faults']))
-        self.assertEqual(report['cameras'][last_slot]['saved'], 3)
-        self.assertEqual(report['completed_samples'], 1)
-        self.assertEqual(len(rows), 7)
+        self.assertEqual(report['cameras'][last_slot]['saved'], 4)
+        self.assertEqual(report['completed_samples'], 2)
+        self.assertEqual(len(rows), 8)
 
         folder = Path(self.controller.snapshot(self.run_id).output_directory)
         self.assertTrue((folder / 'frames.csv').read_bytes().endswith(b'\n'))

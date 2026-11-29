@@ -79,6 +79,10 @@ leaves the published TIFF available. After a partial append, the writer
 truncates the index to the last committed row. If that repair fails,
 the next append restores the boundary. After any failed frame write,
 the controller also reconciles the final index before reporting counts.
+It compares each missing row with the identity embedded in its published
+TIFF. A match restores the row without re-encoding the pixels. Repaired
+rows can appear at the end of the CSV. Use the acquisition order column
+to order each camera's frames. The report retains the I/O failure.
 
 ## Run metadata and partial samples
 
@@ -111,11 +115,14 @@ Unresolved frames retain their per-camera acquisition order with empty
 sample and role fields. Completed TIFFs remain available after a stop or
 failure.
 
-If a camera can count only accepted FrameStart events, each stream's
-single-role TIFFs are indexed as unpaired during acquisition. A clean
-finite completion with contiguous camera chunks and exact counts across
-all streams confirms the sample order. The writer prepares the numbered
-TIFFs, atomically replaces the index, then removes the unpaired copies.
+Basler counters observe local camera inputs or accepted FrameStart events.
+A pulse that misses a camera input leaves no gap in its local counter.
+During a physical run, each stream's TIFFs are therefore indexed as
+unpaired. A clean finite completion with contiguous chunks and exact
+counts across all streams confirms the sample and exposure roles. The
+writer prepares the numbered TIFFs, atomically replaces the index, then
+removes the unpaired copies. An open download finishes from its original
+file handle.
 Allow disk space for both copies during confirmation. A missing frame,
 overtrigger or early stop preserves the indexed unpaired images. Double
 Exposure requires an input-edge counter on every camera.
@@ -127,7 +134,9 @@ across all cameras retain their identities.
 
 An operator or observed physical stop records an abort. An overtrigger
 marks the run failed under both policies. The `stop` policy requests a
-device stop and `continue` keeps collecting. An explicit conflicting
+device stop and `continue` keeps collecting. A forward input-counter gap
+with no skipped grab results follows the same policy. A skipped grab or
+regressing counter reports buffer loss and requests a stop. An explicit conflicting
 sample index or role still stops the sequence under either policy.
 A stop during preparation cancels the remaining setup. The controller
 also drains a camera whose arm acknowledgement was lost. It checks the

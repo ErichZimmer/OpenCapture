@@ -7,6 +7,7 @@ from io import BytesIO
 import numpy as np
 from PIL import Image
 
+from .dataset import open_dataset_input
 from .experiment import project_experiment, resolve_experiment
 from .validation import ProjectError
 
@@ -49,7 +50,7 @@ def focus_plan(folder, roots, slot):
 
 
 def focus_preview(path):
-    with Image.open(path) as image:
+    with open_dataset_input(path) as stream, Image.open(stream) as image:
         pixels = np.asarray(image, dtype=float)
         gradients = []
         for axis in (0, 1):

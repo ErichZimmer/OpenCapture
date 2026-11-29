@@ -385,6 +385,17 @@ def _allocate_run(roots, selection):
             return destination / name, run
 
 
+def open_dataset_input(path):
+    """
+    Open a dataset file for reading while its directory entries may change.
+
+    The caller closes the stream. On Windows, sharing delete access lets
+    a download finish from its original handle after index confirmation.
+    """
+    with closing(_open_destination(path.parent)) as directory:
+        return directory.open_output(path.name, 'rb')
+
+
 def read_frame(path):
     """
     Read the original grayscale pixels from one saved frame.
@@ -626,17 +637,29 @@ class RunDataset:
         """
         Recount the index and identify safe retries after writer exit.
 
-        Each outstanding identity belongs to a retained camera array.
-        Retry only when both its row and its final TIFF are absent.
+        Restore missing rows from published TIFFs with matching identity.
+        Only a frame with neither a row nor a file is safe to write again.
         """
         unindexed = {
             (item['camera_slot'], item['acquisition_order']): item for item in outstanding
         }
         saved = dict.fromkeys(self._formats, 0)
         expected = {(slot, role) for slot in saved for role in self._roles}
-        identities = set()
-        current_sample = None
+        partial_samples = {}
         completed = 0
+
+        def count_frame(slot, sample, role):
+            nonlocal completed
+            saved[slot] += 1
+            if not sample:
+                return
+
+            sample = int(sample)
+            identities = partial_samples.setdefault(sample, set())
+            identities.add((slot, role))
+            if identities == expected:
+                completed += 1
+                del partial_samples[sample]
 
         with self._run.open_output('frames.csv', 'r+b') as index:
             index.readline()
@@ -651,14 +674,7 @@ class RunDataset:
 
                 _, slot, order, sample, role, *_ = next(csv.reader([line.decode('utf-8')]))
                 unindexed.pop((slot, int(order)), None)
-                saved[slot] += 1
-                if sample != current_sample:
-                    current_sample = sample
-                    identities.clear()
-                if sample:
-                    identities.add((slot, role))
-                    if identities == expected:
-                        completed += 1
+                count_frame(slot, sample, role)
 
         unpublished = set()
         for key, identity in unindexed.items():
@@ -669,10 +685,26 @@ class RunDataset:
                 identity['exposure_role'],
             )
             try:
-                with self._run.open_output(relative, 'rb'):
-                    pass
+                stream = self._run.open_output(relative, 'rb')
             except FileNotFoundError:
                 unpublished.add(key)
+                continue
+
+            with stream, Image.open(stream) as image:
+                metadata = json.loads(image.tag_v2[270])
+
+            slot = identity['camera_slot']
+            expected_metadata = {
+                **identity,
+                'pixel_format': self._formats[slot],
+                'path': relative.as_posix(),
+            }
+            if metadata != expected_metadata:
+                message = f'TIFF identity differs from the pending write: {relative}'
+                raise ValueError(message)
+
+            _write_index_row(self._run, [metadata[field] for field in _INDEX_FIELDS])
+            count_frame(slot, identity['sample'], identity['exposure_role'])
 
         return saved, completed, unpublished
 
@@ -683,14 +715,16 @@ class RunDataset:
         return Path('images', f'{camera_slot}_{name}')
 
     def _confirmed_identity(self, slot, order):
-        if slot not in self._formats or len(self._roles) != 1:
-            raise ValueError('Invalid single-exposure stream identity.')
+        if slot not in self._formats or order < 1:
+            raise ValueError('Invalid camera stream identity.')
 
-        role = self._roles[0]
-        relative = self._frame_path(slot, order, order, role)
+        sample_index, role_index = divmod(order - 1, len(self._roles))
+        sample = sample_index + 1
+        role = self._roles[role_index]
+        relative = self._frame_path(slot, order, sample, role)
         return {
             'path': relative.as_posix(),
-            'sample': order,
+            'sample': sample,
             'exposure_role': role,
         }
 

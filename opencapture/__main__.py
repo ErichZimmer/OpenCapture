@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 import sys
+from functools import partial
 from importlib import import_module
 from pathlib import Path
 from uuid import uuid4
@@ -75,9 +76,13 @@ def main(argv=None):
 
 
 def _run_capture(plan, roots, simulate):
+    devices = SimulatedDevices
+    if not simulate:
+        devices = partial(HardwareDevices, registry=_adapter_registry())
+
     controller = AcquisitionController(
         roots,
-        SimulatedDevices if simulate else HardwareDevices,
+        devices,
         capture_source='simulated' if simulate else 'hardware',
     )
     run_id = str(uuid4())
@@ -122,14 +127,16 @@ def _run_capture(plan, roots, simulate):
     return 0 if snapshot.outcome == 'success' else 1
 
 
-def _discover_devices():
+def _adapter_registry():
     state_root = app_data_root()
-    registry = None
     if (state_root / MANIFEST).exists():
-        state = UserState(state_root, initialize=False)
-        registry = AdapterRegistry(state)
+        return AdapterRegistry(UserState(state_root, initialize=False))
+    return None
 
-    inventory = DeviceInventory(capture_lock_path(state_root=state_root), registry)
+
+def _discover_devices():
+    lock = capture_lock_path(state_root=app_data_root())
+    inventory = DeviceInventory(lock, _adapter_registry())
     return inventory.snapshot(refresh=True)
 
 

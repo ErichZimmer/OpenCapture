@@ -3,7 +3,7 @@ Open the selected OpenSync and externally triggered Basler streams.
 
 The acquisition controller or utility holds the capture-host lock for
 the lifetime of these connections. Camera edge counters identify frames
-relative to the baseline taken while the synchronizer is quiescent.
+relative to each camera's own input. Roles require a complete sequence.
 """
 
 import time
@@ -18,6 +18,8 @@ from .opensync_adapter import CommandRejected, apply_finite_sequence, exchange_s
 
 
 class BaslerStream:
+    requires_complete_sequence = True
+
     def __init__(self, assignment, roles, pylon):
         self.slot = assignment['alias']
         self.serial = assignment['serial']
@@ -29,7 +31,7 @@ class BaslerStream:
         self.handler = None
         self.camera = None
         self.diagnostics = {'overtrigger_supported': False, 'settings': {}}
-        self.requires_complete_sequence = False
+        self.frame_start_counter = False
         self.baseline = None
         self.last_edge = 0
         self.finish_deadline = None
@@ -76,7 +78,7 @@ class BaslerStream:
                 raise RuntimeError(message)
 
             self._set_feature('CounterEventSource', 'FrameStart')
-            self.requires_complete_sequence = True
+            self.frame_start_counter = True
 
         self._set_feature('ChunkModeActive', True)
         self._set_feature('ChunkSelector', 'CounterValue')
@@ -85,7 +87,7 @@ class BaslerStream:
         selector = camera.GetNodeMap().GetNode('EventSelector')
         if selector is not None and 'FrameStartOvertrigger' in selector.Symbolics:
             self._enable_overtrigger()
-        elif self.requires_complete_sequence:
+        elif self.frame_start_counter:
             raise RuntimeError(f'{self.serial}: FrameStartOvertrigger events are required.')
 
     def _enable_overtrigger(self):
@@ -117,7 +119,7 @@ class BaslerStream:
 
         camera = self.camera
         camera.StartGrabbing(self.pylon.GrabStrategy_OneByOne)
-        if not self.requires_complete_sequence:
+        if not self.frame_start_counter:
             if camera.CounterStatus.Value != 'CounterActive':
                 raise RuntimeError(f'{self.serial}: Counter1 must count physical trigger edges.')
             self.baseline = int(camera.CounterValue.Value)
@@ -143,7 +145,7 @@ class BaslerStream:
             if self.finish_deadline is None:
                 return None
 
-            if self.requires_complete_sequence:
+            if self.frame_start_counter:
                 # Without a live line counter, allow the full exposure and
                 # transfer window after the synchronizer stops.
                 if time.monotonic() < self.finish_deadline:
@@ -152,7 +154,9 @@ class BaslerStream:
                 observed = int(self.camera.CounterValue.Value) - (self.baseline or 0)
                 if observed > self.last_edge and time.monotonic() < self.finish_deadline:
                     return None
-                if observed != self.last_edge:
+                if observed > self.last_edge:
+                    self.events.append(StreamEvent.INPUT_GAP)
+                elif observed < self.last_edge:
                     self.events.append(StreamEvent.OVERFLOW)
 
             self.camera.StopGrabbing()
@@ -166,26 +170,27 @@ class BaslerStream:
             frame_id = result.GetBlockID()
             timestamp = result.GetTimeStamp()
             try:
-                if not self.requires_complete_sequence:
+                if not self.frame_start_counter:
                     if result.ChunkCounterSelector.Value != 'Counter1':
                         result.ChunkCounterSelector.SetValue('Counter1')
 
                 count = int(result.ChunkCounterValue.Value)
-                if self.baseline is None and self.requires_complete_sequence:
+                if self.baseline is None and self.frame_start_counter:
                     self.baseline = count - 1
                 edge = count - self.baseline
             except Exception:
                 self.events.append(StreamEvent.OVERFLOW)
                 return Frame(None, None, pixels, frame_id, timestamp)
 
-            if edge != self.last_edge + 1 or result.GetNumberOfSkippedImages():
+            if result.GetNumberOfSkippedImages() or edge <= self.last_edge:
                 self.events.append(StreamEvent.OVERFLOW)
-            self.last_edge = edge
-            if edge < 1:
-                return Frame(None, None, pixels, frame_id, timestamp)
+            elif edge > self.last_edge + 1:
+                event = StreamEvent.OVERFLOW if self.frame_start_counter else StreamEvent.INPUT_GAP
+                self.events.append(event)
 
-            sample, role = divmod(edge - 1, len(self.roles))
-            return Frame(sample + 1, self.roles[role], pixels, frame_id, timestamp)
+            self.last_edge = edge
+
+            return Frame(None, None, pixels, frame_id, timestamp)
 
     def finish(self):
         if self.camera is None or not self.camera.IsGrabbing():
@@ -197,28 +202,40 @@ class BaslerStream:
 
 
 class HardwareDevices:
-    def __init__(self, selector, transcript=None):
+    def __init__(self, selector, transcript=None, *, registry=None):
+        self.selector = selector
+        self.registry = registry
+        self.identity = None
         self.transcript = [] if transcript is None else transcript
         self.owns_sequence = False
         self.diagnostics = {}
-        found, issues = scan_opensync()
-        matches = [device for device in found if device['id'] == selector]
+        self.port = self._connect()
+
+    def _connect(self):
+        scan = self.registry.load('opensync').scan if self.registry is not None else scan_opensync
+        found, issues = scan()
+        matches = [device for device in found if device['id'] == self.selector]
         if len(matches) != 1:
             detail = ' '.join(issues)
-            raise RuntimeError(f'OpenSync {selector!r} is unavailable. {detail}'.strip())
+            message = f'OpenSync {self.selector!r} is unavailable. {detail}'
+            raise RuntimeError(message.strip())
 
         device = matches[0]
-        self.port = Serial(device['port'], baudrate=19200, timeout=0.75, write_timeout=0.75)
+        port = Serial(device['port'], baudrate=19200, timeout=0.75, write_timeout=0.75)
         try:
-            identity = exchange_scpi(self.port, '*IDN?', self.transcript)
-            if identity != device['identity']:
+            identity = exchange_scpi(port, '*IDN?', self.transcript)
+            changed = self.identity is not None and identity != self.identity
+            if changed or identity != device['identity']:
                 raise RuntimeError('OpenSync identity changed after discovery.')
 
             for command in (':SYST:FIRM:VERS?', ':SYST:COMM:VERS?'):
-                exchange_scpi(self.port, command, self.transcript)
-        except Exception:
-            self.port.close()
+                exchange_scpi(port, command, self.transcript)
+        except BaseException:
+            port.close()
             raise
+
+        self.identity = identity
+        return port
 
     def program(self, plan):
         self.roles = plan['sequence']['frame_roles']
@@ -291,6 +308,21 @@ class HardwareDevices:
         self.owns_sequence = False
 
     def close(self):
-        if self.port.is_open:
+        reconnect = self.owns_sequence and not self.port.is_open
+        if reconnect:
+            self.port = self._connect()
+
+        try:
+            if reconnect:
+                status = self.status()
+                if status in ('ARMING', 'RUNNING', 'DISARMING'):
+                    self.stop()
+
+                deadline = time.monotonic() + 4
+                while status not in QUIESCENT and time.monotonic() < deadline:
+                    time.sleep(0.025)
+                    status = self.status()
+
             self.disarm_sequence()
+        finally:
             self.port.close()

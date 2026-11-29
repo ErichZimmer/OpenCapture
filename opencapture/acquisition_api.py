@@ -7,6 +7,8 @@ import csv
 import tempfile
 import threading
 from dataclasses import asdict
+from functools import partial
+from io import TextIOWrapper
 from pathlib import Path
 
 from filelock import Timeout
@@ -14,6 +16,7 @@ from flask import Blueprint, jsonify
 
 from .acquisition import AcquisitionController
 from .acquisition_hardware import HardwareDevices
+from .dataset import open_dataset_input
 from .experiment import load_project_plan
 from .host import capture_host_lock
 from .project_folders import safe_child
@@ -23,7 +26,8 @@ from .validation import ProjectError, object_fields
 
 
 def indexed_image(folder, *, latest=False):
-    with safe_child(folder, 'frames.csv').open(encoding='utf-8', newline='') as index:
+    stream = open_dataset_input(safe_child(folder, 'frames.csv'))
+    with TextIOWrapper(stream, encoding='utf-8', newline='') as index:
         rows = csv.DictReader(index)
         row = next(rows, None)
         if latest:
@@ -90,9 +94,9 @@ class ProjectRun:
         return result
 
 
-def acquisition_routes(projects, lock_path, demo, payload):
+def acquisition_routes(projects, lock_path, demo, payload, registry=None):
     api = Blueprint('capture', __name__, url_prefix='/api/projects/<project>/capture')
-    device_factory = SimulatedDevices if demo else HardwareDevices
+    device_factory = SimulatedDevices if demo else partial(HardwareDevices, registry=registry)
     source = 'simulated' if demo else 'hardware'
     sessions = {}
     latest = {}
@@ -127,7 +131,7 @@ def acquisition_routes(projects, lock_path, demo, payload):
                     finally:
                         devices.close()
                 else:
-                    devices = HardwareDevices(selector, result['commands'])
+                    devices = device_factory(selector, result['commands'])
                     devices.apply_idle(plan)
 
                 result['ready'] = True
