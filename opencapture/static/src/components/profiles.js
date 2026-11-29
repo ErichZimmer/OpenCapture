@@ -242,7 +242,8 @@ function syncDetails(profile) {
         numericFields(
             [
                 ['triggerChannels', 'Trigger channels'],
-                ['gateChannels', 'Gate channels']
+                ['gateChannels', 'Gate channels'],
+                ['clockDriftPpm', 'OpenSync to host period tolerance (ppm)']
             ],
             profile,
             'oc-two-columns'

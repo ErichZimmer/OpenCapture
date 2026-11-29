@@ -341,21 +341,50 @@ class AcquisitionTests(unittest.TestCase):
             self.assertEqual((row['sample'], row['exposure_role']), ('', ''))
             self.assertIn('unpaired_', row['path'])
 
-    def frame_start_run(self, mode, first_offset_us):
+    def timestamped_run(
+        self,
+        mode,
+        first_offset_us,
+        *,
+        frequency=10,
+        samples=2,
+        drift_ppm=0,
+        slow_idle=False,
+    ):
+        paired = mode == 'double_exposure_ab'
         self.document['capture'].update(
             mode=mode,
-            interframe_us=60,
-            repetition_frequency_hz=10,
+            samples=samples,
+            interframe_us=500 if paired else 60,
+            repetition_frequency_hz=frequency,
         )
+        if frequency is None:
+            self.document['capture']['timing'] = 'hardware'
+            self.document['opensync']['trigger'] = ['rising']
+        self.document['opensync']['profile']['clockDriftPpm'] = 25
         for assignment in self.document['cameras']:
             assignment['profile'].update(triggerDelayUs=0, triggerJitterUs=1)
 
         clock_start = 1_000_000_000
+        host_now = clock_start
+        roles = ('A', 'B') if paired else (mode,)
+        period_us = round(1_000_000 / (frequency or 10) * (1 + drift_ppm / 1_000_000))
 
+        def status():
+            nonlocal host_now
+            value = self.sync.status()
+            if slow_idle and value == 'IDLE' and not self.sync.edges:
+                host_now += 30_000_000
+            return value
+
+        self.devices.status.side_effect = status
         def open_stream(assignment):
             camera = self.open_camera(assignment)
-            stream = BaslerStream(assignment, (mode,), Mock(), self.document['capture'])
-            stream.frame_start_counter = True
+            stream = BaslerStream(assignment, roles, Mock(), self.document['capture'])
+            stream.frame_start_counter = not paired
+            stream.baseline = 30
+            stream.timestamp_hz = 1_000_000
+            stream.timing_tolerance_us = 3
             stream.camera = Mock()
             stream.camera.IsCameraDeviceRemoved.return_value = False
 
@@ -363,8 +392,9 @@ class AcquisitionTests(unittest.TestCase):
             # exposure between an arm-time latch and a later host latch.
             epoch = 45_000 if camera.slot == 'cam7' else 1_000
             stream.clock_anchor = clock_start, clock_start + 100, epoch
-            later = clock_start + 200_000_000
-            latch = later, later + 100, epoch + 200_000
+            span_us = samples * period_us + 1_000_000
+            later = clock_start + span_us * 1000
+            latch = later, later + 100, epoch + span_us
             stream.adapter.timestamp_latch = Mock(return_value=latch)
             result = Mock()
             result.GetNumberOfSkippedImages.return_value = 0
@@ -378,10 +408,12 @@ class AcquisitionTests(unittest.TestCase):
                 if not isinstance(frame, Frame):
                     return frame
 
-                offset = (camera.order - 1) * 100_000
-                if camera.slot == 'cam7' and camera.order == 1:
-                    offset = first_offset_us
-                result.GetTimeStamp.return_value = epoch + 1_000 + offset
+                sample, phase = divmod(camera.order - 1, len(roles))
+                offset = sample * period_us + phase * 500
+                if camera.slot == 'cam7' and sample == 0:
+                    offset += first_offset_us
+                origin = (host_now - clock_start) // 1000
+                result.GetTimeStamp.return_value = epoch + origin + 1_000 + offset
                 result.ChunkCounterValue.Value = 30 + camera.order
                 result.GetBlockID.return_value = camera.order
                 result.Array = frame.pixels
@@ -393,27 +425,61 @@ class AcquisitionTests(unittest.TestCase):
             return camera
 
         self.devices.open_camera.side_effect = open_stream
-        with patch.object(acquisition, 'perf_counter_ns', return_value=clock_start):
+        with patch.object(acquisition, 'perf_counter_ns', side_effect=lambda: host_now):
             return self.capture_streams()
 
     def test_frame_start_only_rejects_equal_counts_with_a_substituted_single(self):
-        report, rows = self.frame_start_run('single_exposure', 90_000)
+        report, rows = self.timestamped_run('single_exposure', 90_000)
         self.assertEqual(report['outcome'], 'failure')
         self.assertIn('common, distinct sample trigger', ' '.join(report['faults']))
         self.assertEqual(len(rows), 4)
         self.assert_unpaired_originals(rows)
 
     def test_frame_start_only_rejects_shifted_autocorrelation_samples(self):
-        report, rows = self.frame_start_run('autocorrelation', 90_000)
+        report, rows = self.timestamped_run('autocorrelation', 90_000)
         self.assertEqual(report['outcome'], 'failure')
         self.assertEqual(len(rows), 4)
         self.assert_unpaired_originals(rows)
 
     def test_frame_start_only_confirms_common_timed_samples(self):
-        report, rows = self.frame_start_run('single_exposure', 0)
+        report, rows = self.timestamped_run('single_exposure', 0)
         self.assertEqual(report['outcome'], 'success', report['faults'])
         self.assertEqual(len(rows), 4)
         self.assertTrue(all(row['sample'] == row['acquisition_order'] for row in rows))
+
+    def test_external_pair_substitution_with_correct_local_spacing(self):
+        report, rows = self.timestamped_run('double_exposure_ab', 50_000, frequency=None)
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertEqual(report['completed_samples'], 0)
+        self.assertIn('common, distinct sample trigger', ' '.join(report['faults']))
+        self.assertEqual(len(rows), 8)
+        self.assert_unpaired_originals(rows)
+
+    def test_external_pairs_with_a_common_trigger_are_confirmed(self):
+        report, rows = self.timestamped_run('double_exposure_ab', 0, frequency=None)
+        self.assertEqual(report['outcome'], 'success', report['faults'])
+        self.assertEqual(len(rows), 8)
+        self.assertEqual({row['exposure_role'] for row in rows}, {'A', 'B'})
+
+    def test_slow_idle_reply_precedes_software_start_timing_window(self):
+        report, rows = self.timestamped_run('single_exposure', 0, frequency=50, slow_idle=True)
+        self.assertEqual(report['outcome'], 'success', report['faults'])
+        self.assertEqual(len(rows), 4)
+
+    def test_long_free_run_accepts_qualified_clock_drift(self):
+        def advance(interval):
+            self.tick(0.25 if self.sync.state == 'RUNNING' else interval)
+
+        self.pause = advance
+        report, rows = self.timestamped_run(
+            'single_exposure',
+            0,
+            frequency=0.025,
+            samples=4,
+            drift_ppm=20,
+        )
+        self.assertEqual(report['outcome'], 'success', report['faults'])
+        self.assertEqual(len(rows), 8)
 
     def capture_with_input_counter(
         self,

@@ -165,7 +165,7 @@ class BaslerStream:
                     )
                     raise RuntimeError(message)
 
-        if self.capture is not None and len(self.roles) == 1:
+        if self.capture is not None:
             profile = self.assignment['profile']
             if profile['triggerDelayUs'] is None or profile['triggerJitterUs'] is None:
                 message = (
@@ -227,10 +227,6 @@ class BaslerStream:
             tolerance = self.timing_tolerance_us
             within_pair = abs(elapsed - spacing) <= tolerance
             valid = elapsed > 0 and within_pair == bool(phase)
-            frequency = self.capture['repetition_frequency_hz']
-            if not phase and frequency:
-                expected = 1_000_000 / frequency - spacing
-                valid = valid and abs(elapsed - expected) <= tolerance
 
             if not valid:
                 self.timing_fault = True
@@ -298,18 +294,20 @@ class BaslerStream:
                 self.timing_fault = True
 
             self.last_edge = edge
+            window = None
             if self.clock_anchor is not None and not self.timing_fault:
                 try:
                     window = self._trigger_window(timestamp)
                 except Exception as error:
                     self.timing_fault = True
                     self.diagnostics['pairing_error'] = str(error)
-                else:
-                    return Frame(edge, self.roles[0], pixels, frame_id, timestamp, window)
+
+            if len(self.roles) == 1 and window is not None:
+                return Frame(edge, self.roles[0], pixels, frame_id, timestamp, window)
 
             sample, role = self._pair_identity(edge, timestamp)
             error = self.diagnostics.get('pairing_error')
-            return Frame(sample, role, pixels, frame_id, timestamp, timing_error=error)
+            return Frame(sample, role, pixels, frame_id, timestamp, window, error)
 
     def finish(self):
         if self.camera is None or not self.camera.IsGrabbing():
@@ -388,6 +386,16 @@ class HardwareDevices:
     def program_until_stopped(self, plan, stop_requested):
         self.roles = plan['sequence']['frame_roles']
         self.capture = plan['capture']
+
+        external = self.capture['timing'] == 'hardware'
+        lone_stream = len(plan['cameras']) == 1 and len(self.roles) == 1
+        if external and lone_stream and self.capture['samples'] > 1:
+            message = (
+                'One Basler camera cannot verify repeated external sample triggers. '
+                'Select free-run timing, one sample, or a second wired camera.'
+            )
+            raise RuntimeError(message)
+
         settings = finite_settings(plan)
         status = exchange_scpi(self.port, ':DEV:STAT?', self.transcript)
         if status not in QUIESCENT:

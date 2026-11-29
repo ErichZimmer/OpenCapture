@@ -372,8 +372,14 @@ class ProjectStore:
         library = self.library.read()
         inventory = self.inventory.snapshot() if not self.demo else {'issues': []}
         catalog = workspace_catalog(stored, project, library, inventory, self.demo)
+        laser_id = project['synchronizer']['laserProfileId']
+        assigned_laser = next(
+            (row for row in stored['laserProfiles'] if row['id'] == laser_id),
+            None,
+        )
         workspace = {
             'project': project,
+            'assignedLaser': assigned_laser,
             'opensync': catalog,
             'profileRevision': library['revision'],
             'projectPath': str(folder),

@@ -10,7 +10,8 @@ import time
 
 import numpy as np
 
-from .acquisition import Frame, StreamEvent, sample_end_us
+from .acquisition import Frame, StreamEvent
+from .opensync_adapter import finite_waveform
 
 
 class SimulatedCamera:
@@ -83,11 +84,15 @@ class SimulatedDevices:
         sequence = plan['sequence']
         self.roles = tuple(sequence['frame_roles'])
         events = sequence['events_per_sample']
+        waveform = finite_waveform(plan)
+        shift = waveform.event_shift_us
         self.offsets = [
-            event['offset_us'] / 1_000_000 for event in events if event['camera_outputs']
+            (shift + event['offset_us']) / 1_000_000
+            for event in events
+            if event['camera_outputs']
         ]
         pulse_ends = [
-            (event['offset_us'] + event['illumination_duration_us']) / 1_000_000
+            (shift + event['offset_us'] + event['illumination_duration_us']) / 1_000_000
             for event in events
             if event['illumination_output'] is not None
         ]
@@ -95,7 +100,7 @@ class SimulatedDevices:
         if self.roles == ('autocorrelation',):
             pulse_ends = [max(pulse_ends)]
         self.light_offsets = pulse_ends
-        self.sample_duration = sample_end_us(events) / 1_000_000
+        self.sample_duration = waveform.end_us / 1_000_000
 
         capture = plan['capture']
         self.total = capture['samples'] * len(self.roles)
@@ -106,7 +111,6 @@ class SimulatedDevices:
             final_period = self.warm_up + capture['samples'] - 1
             self.sequence_end = final_period / self.frequency + self.sample_duration
 
-        self.delay = (capture['trigger_delay_us'] or 0) / 1_000_000
         self.skips = capture['trigger_skips'] or 0
         self.skips_left = self.skips
         self.first_edge_at = None
@@ -145,7 +149,7 @@ class SimulatedDevices:
             return
 
         self.sample_base = self.edges
-        self.first_edge_at = now + self.delay
+        self.first_edge_at = now
 
     def _update_external_edges(self, now):
         if self.first_edge_at is None:

@@ -56,7 +56,7 @@ def validate_profile(category, payload, identifier):
 
     if category == 'profiles':
         required = ('adapter', *CHANNEL_COUNTS)
-        object_fields(payload, ('name', *required), required)
+        object_fields(payload, ('name', 'clockDriftPpm', *required), required)
 
         if payload['adapter'] != 'OpenSync':
             raise ProjectError('Choose the OpenSync adapter.')
@@ -67,6 +67,11 @@ def validate_profile(category, payload, identifier):
             if type(count) is not int or not low <= count <= MAX_PROFILE_CHANNELS:
                 message = f'{key} must be an integer from {low} to {MAX_PROFILE_CHANNELS}.'
                 raise ProjectError(message)
+
+        if 'clockDriftPpm' in payload:
+            drift = optional_numbers(payload, ('clockDriftPpm',))['clockDriftPpm']
+            if drift is not None and drift * 3 >= 1_000_000:
+                raise ProjectError('The clock rate bound must distinguish adjacent triggers.')
 
         return {**payload, **base}
 

@@ -522,8 +522,7 @@ export function mountWorkspace(element, actions) {
         const sampleFramesChanged = snapshot?.project.sampleFrames !== next.project.sampleFrames;
         snapshot = next;
 
-        const laser = findDevice(next.opensync.laserProfiles, next.project.synchronizer.laserProfileId);
-        const fixedPulse = laser?.kind === 'diode';
+        const fixedPulse = next.assignedLaser?.kind === 'diode';
         acquisitionNumbers.pulseEnergyPercent.disabled = fixedPulse;
         element.querySelector('#energy-label').textContent = fixedPulse
             ? 'Pulse energy (unsupported for diode)'

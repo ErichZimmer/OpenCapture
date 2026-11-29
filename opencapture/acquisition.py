@@ -24,6 +24,7 @@ from filelock import Timeout
 
 from .dataset import RunDataset
 from .host import capture_host_lock
+from .opensync_adapter import finite_waveform
 from .validation import ProjectError, settings_changes
 
 
@@ -190,18 +191,6 @@ def _timestamp():
     return datetime.now(timezone.utc).isoformat()
 
 
-def sample_end_us(events):
-    """
-    Return the final programmed event end in microseconds from sample start.
-    """
-    last_end = 0
-    for event in events:
-        duration = event['illumination_duration_us'] or 0
-        last_end = max(last_end, event['offset_us'] + duration)
-
-    return last_end
-
-
 def _serve_writer(connection, dataset):
     global _writer_dataset
 
@@ -347,7 +336,10 @@ class _Run:
 
         events = self.document['sequence']['events_per_sample']
         camera_edges = [event['offset_us'] for event in events if event['camera_outputs']]
-        remaining_us = sample_end_us(events) - max(camera_edges)
+        waveform = finite_waveform(self.document)
+        self.first_edge_ns = (waveform.event_shift_us + min(camera_edges)) * 1000
+        last_edge_us = waveform.event_shift_us + max(camera_edges)
+        remaining_us = waveform.end_us - last_edge_us
         self.seconds_after_last_trigger = remaining_us / 1_000_000
 
         self.cameras = [
@@ -383,7 +375,9 @@ class _Run:
         self.unverified_slots = set()
         self.last_quiet_ns = None
         self.previous_trigger_end_ns = None
-        self.first_window = None
+        self.previous_sample_window = None
+        sync_profile = self.document['opensync']['profile']
+        self.period_tolerance = (sync_profile.get('clockDriftPpm') or 0) / 1_000_000
         self.match_through = self.capture['samples']
         self.matched = 0
         self.completed = 0
@@ -518,8 +512,10 @@ class _Run:
                 self.fault('Writer deadline expired without a completed frame.')
                 self.writer_expired = True
 
-    def check_sample_windows(self):
-        windows = [camera.pending[0][1].trigger_window_ns for camera in self.cameras]
+    def check_trigger_windows(self, phase):
+        windows = [
+            camera.pending[phase][1].trigger_window_ns for camera in self.cameras
+        ]
         if not any(windows):
             return
         if not all(windows):
@@ -536,39 +532,38 @@ class _Run:
             self.fault('Camera timestamps do not identify a common, distinct sample trigger.')
             return
 
+        self.previous_trigger_end_ns = last_possible
         frequency = self.capture['repetition_frequency_hz']
-        if frequency is None and len(windows) == 1 and self.capture['samples'] > 1:
-            # A lone camera cannot identify a substituted external pulse.
-            self.unverified_slots.add(self.cameras[0].slot)
+        if phase or frequency is None or self.capture['samples'] == 1:
             return
 
-        if frequency is not None and self.capture['samples'] > 1:
-            period = 1_000_000_000 / frequency
-            if any(end - start >= period / 2 for start, end in windows):
-                self.fault('Camera timestamp uncertainty cannot distinguish adjacent samples.')
+        period = 1_000_000_000 / frequency
+        tolerance = period * self.period_tolerance
+        # Separate even the longest single interval from two short ones.
+        separation = period - 3 * tolerance
+        if any(2 * (end - start) >= separation for start, end in windows):
+            self.fault('Camera timestamp uncertainty cannot distinguish adjacent samples.')
+            return
+
+        if self.previous_sample_window is None:
+            warm_up = self.capture['warm_up_triggers'] or 0
+            origin = self.last_quiet_ns + self.first_edge_ns
+            first = origin + warm_up * (period - tolerance)
+            next_trigger = origin + (warm_up + 1) * (period - tolerance)
+            if latest < first or last_possible >= next_trigger:
+                self.fault('The first sample could belong to a later trigger.')
+                return
+        else:
+            # Propagate only between successive observations so a bounded
+            # clock-rate difference can accumulate over a long sequence.
+            start, end = self.previous_sample_window
+            earliest = max(earliest, start + period - tolerance)
+            latest = min(latest, end + period + tolerance)
+            if earliest > latest:
+                self.fault('Measured camera timing conflicts with the programmed sample period.')
                 return
 
-            if self.first_window is None:
-                warm_up = self.capture['warm_up_triggers'] or 0
-                first_trigger = self.last_quiet_ns + warm_up * period
-                if first_possible < first_trigger or last_possible >= first_trigger + period:
-                    self.fault('The first sample could belong to a later trigger.')
-                    return
-            else:
-                offset = self.matched * period
-                first_start, first_end = self.first_window
-                common_start = max(first_start, earliest - offset)
-                common_end = min(first_end, latest - offset)
-                if common_start > common_end:
-                    message = 'Measured camera timing conflicts with the programmed sample period.'
-                    self.fault(message)
-                    return
-
-                self.first_window = common_start, common_end
-
-        self.previous_trigger_end_ns = last_possible
-        if self.first_window is None:
-            self.first_window = earliest, latest
+        self.previous_sample_window = earliest, latest
 
     def queue_pending(self):
         if self.writer_expired:
@@ -579,8 +574,8 @@ class _Run:
             if any(len(camera.pending) < roles for camera in self.cameras):
                 return
 
-            if roles == 1:
-                self.check_sample_windows()
+            for phase in range(roles):
+                self.check_trigger_windows(phase)
 
             for camera in self.cameras:
                 for index in range(roles):
@@ -891,6 +886,7 @@ class _Run:
                 if completion_deadline is None:
                     periods = self.capture['samples'] + (self.capture['warm_up_triggers'] or 0)
                     duration = periods / self.capture['repetition_frequency_hz']
+                    duration *= 1 + self.period_tolerance
                     completion_deadline = now + duration + self.controller.drain_timeout
                 elif now > completion_deadline and terminal_deadline is None:
                     self.fault('Free-run completion deadline expired.')
@@ -987,11 +983,11 @@ class _Run:
             with self.controller.condition:
                 if self.stop_requested.is_set():
                     return
+            self.last_quiet_ns = perf_counter_ns()
             self.devices.start()
 
     def check_start_status(self):
         previous = self.status
-        self.last_quiet_ns = perf_counter_ns()
         status = self.observe()
         aborting = status in ('ABORT_REQUESTED', 'ABORTING')
         new_abort = status == 'ABORTED' and previous != 'ABORTED'

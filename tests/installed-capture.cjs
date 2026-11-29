@@ -51,6 +51,61 @@ async function recoverFocusStart(page, focus) {
     }
 }
 
+async function verifyEarlyFocusClose(page, focus) {
+    let delayedStart;
+    let attempts = 0;
+    let releaseClose;
+    const delayedClose = new Promise(function holdResponse(resolve) {
+        releaseClose = resolve;
+    });
+
+    async function intercept(route) {
+        const request = route.request();
+        if (request.method() === 'POST' && request.postDataJSON().focus_camera) {
+            attempts++;
+            delayedStart = request;
+            await route.abort('failed');
+        } else if (request.url().endsWith('/close')) {
+            const confirmed = await route.fetch();
+            await delayedClose;
+            await route.fulfill({response: confirmed});
+        } else {
+            await route.continue();
+        }
+    }
+
+    await page.route('**/capture/**', intercept);
+    try {
+        const start = focus.getByRole('button', {name: 'Start', exact: true});
+        await start.click();
+        const error = page.locator('html-import.oc-error');
+        await error.getByRole('button', {name: 'OK'}).click();
+        assert.ok(await start.isDisabled());
+
+        const closing = page.waitForRequest(function closed(request) {
+            return request.url().endsWith('/close');
+        });
+        await focus.getByRole('button', {name: 'Close', exact: true}).last().click();
+        await closing;
+
+        assert.ok(await start.isDisabled());
+        await start.dispatchEvent('click');
+        const late = await page.request.post(
+            delayedStart.url(),
+            {data: delayedStart.postDataJSON()}
+        );
+        const snapshot = await late.json();
+        assert.equal(snapshot.state, 'Finalized');
+        assert.equal(snapshot.outcome, 'abort');
+        assert.equal(attempts, 1);
+    } finally {
+        releaseClose();
+        await page.unroute('**/capture/**', intercept);
+    }
+
+    await focus.waitFor({state: 'detached'});
+}
+
 async function verifyInstalledWorkspace(url) {
     const target = new URL(url);
     assert.equal(target.hostname, '127.0.0.1');
@@ -121,6 +176,10 @@ async function verifyInstalledWorkspace(url) {
         await recoverFocusStart(page, focus);
         await focus.getByRole('button', {name: 'Close', exact: true}).last().click();
         await focus.waitFor({state: 'detached'});
+
+        await page.getByRole('button', {name: 'Utilities', exact: true}).click();
+        await page.getByRole('menuitem', {name: 'Sharpness', exact: true}).click();
+        await verifyEarlyFocusClose(page, focus);
         console.log(dataset);
     } finally {
         await browser.close();

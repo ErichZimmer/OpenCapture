@@ -6,7 +6,7 @@ import base64
 import csv
 import tempfile
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict
 from functools import partial
 from io import TextIOWrapper
@@ -115,6 +115,8 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
     latest = {}
     guard = threading.Lock()
     admission = threading.Lock()
+    focus_handoff = threading.Lock()
+    preparing_focus = {}
     closed_focus = {}
     apply_guard = threading.Lock()
     pending_apply = None
@@ -218,13 +220,16 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
     @api.get('/current')
     def current(project):
         selected = {}
+        captures = {}
         with guard:
+            if project in preparing_focus:
+                captures['sharpness'] = preparing_focus[project]
+
             for kind in ('run', 'sharpness'):
                 token = latest.get((project, kind))
                 if token is not None:
                     selected[kind] = session(project, token), token
 
-        captures = {}
         for kind, (active, token) in selected.items():
             captures[kind] = active.response(active.controller.snapshot(token))
         return jsonify(captures)
@@ -251,78 +256,138 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
             del sessions[project, token]
             del latest[project, 'sharpness']
 
+    def prepare_run(project, token, body, focusing):
+        scratch = None
+        with projects.capture_project(project, body['revision']) as folder:
+            try:
+                if focusing:
+                    scratch = tempfile.TemporaryDirectory(prefix='opencapture-focus-')
+                    roots = {'projects': Path(scratch.name)}
+                    plan = focus_plan(folder, roots, body['focus_camera'])
+                else:
+                    roots = {'projects': folder}
+                    destination = {'root': 'projects', 'folder': 'images'}
+                    plan = load_project_plan(
+                        folder,
+                        roots,
+                        destination,
+                        start=body.get('start', 'software'),
+                    )
+
+                if not demo:
+                    require_profile_inputs(plan)
+
+                controller = AcquisitionController(
+                    roots,
+                    device_factory,
+                    lock_path,
+                    capture_source=source,
+                )
+                active = ProjectRun(controller, folder, scratch)
+                kind = 'sharpness' if focusing else 'run'
+
+                # Order cancellation against this UUID's admission. Project
+                # reads and unrelated status/stop requests use no handoff lock.
+                with focus_handoff if focusing else nullcontext():
+                    if focusing and (project, token) in closed_focus:
+                        scratch.cleanup()
+                        return jsonify(closed_focus[project, token])
+
+                    snapshot = controller.start(token, plan)
+                    with guard:
+                        sessions[project, token] = active
+                        latest[project, kind] = token
+            except BaseException:
+                if scratch is not None:
+                    scratch.cleanup()
+                raise
+
+        return jsonify(active.response(snapshot)), 201
+
     @api.post('/<uuid:run_id>')
     def start(project, run_id):
         body = payload()
         object_fields(body, ('revision', 'start', 'focus_camera'), ('revision',))
         token = str(run_id)
+        key = project, token
         with admission:
-            key = project, token
-            if key in closed_focus:
-                return jsonify(closed_focus[key])
-            if key in sessions:
-                active = session(project, token)
-                return jsonify(active.response(active.controller.snapshot(token)))
+            with guard:
+                if key in closed_focus:
+                    return jsonify(closed_focus[key])
+                if key in sessions:
+                    active = sessions[key]
+                    return jsonify(active.response(active.controller.snapshot(token)))
 
             focusing = 'focus_camera' in body
-            kind = 'sharpness' if focusing else 'run'
-            previous = latest.get((project, kind))
-            if focusing and previous is not None:
+            if not focusing:
+                return prepare_run(project, token, body, focusing=False)
+
+            previous = latest.get((project, 'sharpness'))
+            if previous is not None:
                 retire_focus(project, previous)
 
-            scratch = None
-            with projects.capture_project(project, body['revision']) as folder:
-                try:
-                    if focusing:
-                        scratch = tempfile.TemporaryDirectory(prefix='opencapture-focus-')
-                        roots = {'projects': Path(scratch.name)}
-                        plan = focus_plan(folder, roots, body['focus_camera'])
-                    else:
-                        roots = {'projects': folder}
-                        destination = {'root': 'projects', 'folder': 'images'}
-                        plan = load_project_plan(
-                            folder,
-                            roots,
-                            destination,
-                            start=body.get('start', 'software'),
-                        )
-
-                    if not demo:
-                        require_profile_inputs(plan)
-
-                    controller = AcquisitionController(
-                        roots,
-                        device_factory,
-                        lock_path,
-                        capture_source=source,
-                    )
-                    snapshot = controller.start(token, plan)
-                except BaseException:
-                    if scratch is not None:
-                        scratch.cleanup()
-                    raise
-
-            active = ProjectRun(controller, folder, scratch)
             with guard:
-                sessions[project, token] = active
-                latest[project, kind] = token
+                if key in closed_focus:
+                    return jsonify(closed_focus[key])
 
-            return jsonify(active.response(snapshot)), 201
+                preparing_focus[project] = {
+                    'run_id': token,
+                    'state': 'Preparing',
+                    'cameras': [],
+                }
+            try:
+                return prepare_run(project, token, body, focusing=True)
+            finally:
+                with guard:
+                    preparing_focus.pop(project, None)
 
     @api.get('/<uuid:run_id>')
     def status(project, run_id):
         token = str(run_id)
         with guard:
+            if (project, token) in closed_focus:
+                return jsonify(closed_focus[project, token])
+
+            pending = preparing_focus.get(project)
+            if pending and pending['run_id'] == token and (project, token) not in sessions:
+                return jsonify(pending)
+
             active = session(project, token)
 
         return jsonify(active.response(active.controller.snapshot(token)))
 
     @api.post('/<uuid:run_id>/stop')
     def stop(project, run_id):
-        object_fields(payload(), ())
+        body = payload()
+        object_fields(body, ('sharpness',))
+        focusing = body.get('sharpness', False)
+        if type(focusing) is not bool:
+            raise ProjectError('Expected a boolean Sharpness stop flag.')
+
         token = str(run_id)
-        with guard:
-            active = session(project, token)
+        key = project, token
+
+        with focus_handoff if focusing else nullcontext():
+            with guard:
+                if focusing and key not in sessions:
+                    if key not in closed_focus:
+                        closed_focus[key] = {
+                            'run_id': token,
+                            'state': 'Finalized',
+                            'outcome': 'abort',
+                            'stop_requested': True,
+                            'cleanup_required': False,
+                            'cameras': [],
+                        }
+
+                    pending = preparing_focus.get(project)
+                    if pending and pending['run_id'] == token:
+                        del preparing_focus[project]
+                    return jsonify(closed_focus[key])
+
+                active = session(project, token)
+                if focusing and active.scratch is None:
+                    raise ProjectError('This capture is a recorded project run.', 409)
 
         snapshot = active.controller.stop(token)
         if snapshot.cleanup_required or snapshot.report_pending:
@@ -345,6 +410,10 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
     def close_focus(project, run_id):
         object_fields(payload(), ())
         token = str(run_id)
+        with guard:
+            if (project, token) in closed_focus:
+                return '', 204
+
         with admission:
             if (project, token) not in closed_focus:
                 retire_focus(project, token)

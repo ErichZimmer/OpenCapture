@@ -80,6 +80,35 @@ async function verifyLaserProfiles(page) {
     await dialog.waitFor({state: 'detached'});
 }
 
+async function verifyAssignedIllumination(page) {
+    await openMenuCommand(page, 'Profiles', 'Laser Profiles…');
+    const profiles = page.locator('html-import.oc-profiles');
+    await profiles.getByRole('button', {name: 'OpenLDS', exact: true}).click();
+    await profiles.getByRole('radio', {name: 'Flashlamp'}).check();
+    await profiles.getByLabel('Profile name', {exact: true}).fill('Replacement flashlamp');
+    await profiles.getByRole('button', {name: 'Save Changes'}).click();
+    await profiles.waitFor({state: 'detached'});
+
+    const energy = page.locator('input[name="energy"]');
+    assert.ok(await energy.isDisabled());
+    await openMenuCommand(page, 'Utilities', 'Sharpness');
+    const focus = page.locator('html-import.oc-sharpness');
+    await focus.getByText('Illumination · OpenLDS', {exact: true}).waitFor();
+    await focus.getByRole('button', {name: 'Close', exact: true}).last().click();
+    await focus.waitFor({state: 'detached'});
+
+    await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
+    const sync = page.locator('html-import.oc-sync');
+    await sync.getByRole('button', {name: 'Save Assignment', exact: true}).click();
+    await sync.waitFor({state: 'detached'});
+    assert.ok(await energy.isEnabled());
+
+    await openMenuCommand(page, 'Utilities', 'Sharpness');
+    await focus.getByText('Illumination · Replacement flashlamp', {exact: true}).waitFor();
+    await focus.getByRole('button', {name: 'Close', exact: true}).last().click();
+    await focus.waitFor({state: 'detached'});
+}
+
 async function verifyInterframeControl(page) {
     const mode = page.locator('select[name="mode"]');
     const interframe = page.getByRole(
@@ -490,6 +519,7 @@ async function verifyWorkspace(t) {
         }
     );
     await verifyPreviewCameras(page);
+    await verifyAssignedIllumination(page);
     assert.deepEqual(errors, []);
     assert.deepEqual(remoteRequests, []);
 }

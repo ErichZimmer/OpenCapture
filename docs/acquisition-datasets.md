@@ -123,24 +123,23 @@ A pulse that misses a camera input leaves no gap in its local counter.
 During a physical run, each stream's TIFFs are therefore indexed as
 unpaired through the end of a finite sequence.
 
-For Single exposure and Autocorrelation, OpenCapture brackets each
-camera's timestamp latch on the host clock before arming and after reading
-a frame. It interpolates the exposure time between those two latches and
-applies the camera profile's measured trigger delay and jitter. Trigger
-windows must overlap across all cameras for a sample and be distinct from
-the preceding sample. Free-run windows must also support the programmed
-cadence. Qualify the timing uncertainty for the longest intended run.
-A lone camera recording irregular external triggers has no independent
-sample reference. Repeated exposures from that setup stay unpaired.
+For every exposure role, OpenCapture brackets each camera's timestamp
+latch on the host clock before arming and after reading a frame. It
+interpolates exposure time between those latches and applies the camera
+profile's measured trigger delay and jitter. The resulting windows for
+each trigger must overlap across cameras and be distinct from those for
+the preceding trigger. Double Exposure checks A across all cameras, then B.
 
-Double Exposure checks the intervals between exposure timestamps on each
-camera. The
-A-to-B interval must match the programmed interframe time within twice
-the qualified trigger jitter plus one camera clock tick. The interval
-between pairs must be distinguishable from A-to-B. Free-run capture also
-checks that interval against the programmed period minus the interframe
-time. A timing conflict requests a stop and drain immediately. Every
-provisional image stays unpaired and the report retains the measured fault.
+On each camera, A-to-B spacing must agree with the interframe time within
+twice the qualified trigger jitter plus one camera clock tick. The gap
+between pairs must be distinguishable from A-to-B. Free-run capture
+checks successive sample starts against the programmed period and the
+synchronizer profile's qualified host-relative period tolerance. A timing
+conflict stops the sequence and leaves the provisional TIFFs unpaired.
+
+One physical camera taking multiple Single exposure or Autocorrelation
+samples with external timing has no independent sample reference. Apply
+and capture flag that configuration before programming the outputs.
 
 After a verified completion the writer prepares the numbered TIFFs,
 atomically replaces the index, then removes the unpaired copies. The

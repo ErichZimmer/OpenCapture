@@ -299,6 +299,62 @@ class CaptureWorkflowTests(unittest.TestCase):
         other = self.start(start='physical')
         self.assertEqual(self.wait(other, lambda row: row['outcome'])['outcome'], 'success')
 
+    def test_early_sharpness_stop_prevents_late_admission(self):
+        url = self.project + '/capture/' + str(uuid4())
+        body = {'revision': self.revision, 'focus_camera': 'cam0'}
+        entered = threading.Event()
+        release = threading.Event()
+        capture_project = ProjectStore.capture_project
+        replies = []
+
+        def wait_for_project(store, project, revision):
+            entered.set()
+            if not release.wait(5):
+                raise RuntimeError('Project read remained blocked.')
+            return capture_project(store, project, revision)
+
+        def request_focus():
+            with self.app.test_client() as client:
+                replies.append(client.post(url, json=body))
+
+        with (
+            patch.object(ProjectStore, 'capture_project', wait_for_project),
+            patch.object(acquisition.AcquisitionController, 'start') as start,
+        ):
+            worker = threading.Thread(target=request_focus)
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(2))
+                pending = self.client.get(url).get_json()
+                current = self.client.get(self.project + '/capture/current').get_json()
+                self.assertEqual(current['sharpness'], pending)
+                self.assertEqual(pending['state'], 'Preparing')
+
+                stopped = self.client.post(url + '/stop', json={'sharpness': True}).get_json()
+                self.assertEqual(stopped['outcome'], 'abort')
+                self.assertEqual(self.client.post(url + '/close', json={}).status_code, 204)
+                self.assertTrue(worker.is_alive())
+            finally:
+                release.set()
+                worker.join(5)
+
+            self.assertEqual(replies[0].get_json(), stopped)
+            self.assertEqual(self.client.post(url, json=body).get_json(), stopped)
+            start.assert_not_called()
+
+    def test_cancel_unknown_focus_uuid_before_start_reaches_server(self):
+        url = self.project + '/capture/' + str(uuid4())
+        self.assertEqual(self.client.get(url).status_code, 404)
+        stop = self.client.post(url + '/stop', json={'sharpness': True})
+        self.assertEqual(stop.get_json()['state'], 'Finalized')
+
+        with patch.object(acquisition.AcquisitionController, 'start') as start:
+            body = {'revision': self.revision, 'focus_camera': 'cam0'}
+            response = self.client.post(url, json=body)
+            self.assertEqual(response.get_json(), stop.get_json())
+            self.assertEqual(self.client.post(url + '/close', json={}).status_code, 204)
+            start.assert_not_called()
+
     def test_stalled_image_lookup_leaves_stop_and_reconnect_responsive(self):
         self.settings.update(sampleCount=100)
         self.save()
@@ -389,6 +445,53 @@ class CaptureWorkflowTests(unittest.TestCase):
             self.client.post(url + '/stop', json={})
             self.wait(url, lambda row: row['state'] == 'Finalized')
             self.client.post(url + '/close', json={})
+
+    def test_library_edit_takes_effect_only_on_saving_laser_assignment(self):
+        workspace = self.client.get(self.project).get_json()
+        original = workspace['assignedLaser']
+        self.assertEqual(original['kind'], 'flashlamp')
+        diode = {'kind': 'diode', 'name': 'New diode', 'minDurationUs': 8}
+        updated = self.client.put(
+            '/api/profiles/laserProfiles/' + original['id'],
+            json={'revision': workspace['profileRevision'], 'profile': diode},
+        )
+        self.assertEqual(updated.status_code, 200, updated.data)
+
+        workspace = self.client.get(self.project).get_json()
+        self.assertEqual(workspace['assignedLaser'], original)
+        settings = []
+
+        def record(devices, plan):
+            settings.append(dict(finite_settings(plan)))
+
+        with patch.object(SimulatedDevices, 'program', record):
+            url = self.project + '/capture/apply'
+            applied = self.client.post(url, json={'revision': self.revision}).get_json()
+            self.assertTrue(applied['ready'], applied)
+            self.assertNotIn('illumination', applied)
+            self.assertIn(':PULS2:BUF', settings[-1])
+
+            assignment = workspace['project']['synchronizer']
+            assignment['outputs'][:4] = ['diode-1', 'unassigned', 'unassigned', 'unassigned']
+            saved = self.client.put(
+                self.project + '/synchronizer',
+                json={
+                    'revision': self.revision,
+                    'profileRevision': workspace['profileRevision'],
+                    'synchronizer': assignment,
+                },
+            )
+            self.assertEqual(saved.status_code, 200, saved.data)
+            workspace = saved.get_json()
+            self.assertEqual(workspace['assignedLaser']['kind'], 'diode')
+            self.assertEqual(workspace['assignedLaser']['name'], 'New diode')
+
+            revision = workspace['project']['revision']
+            applied = self.client.post(url, json={'revision': revision}).get_json()
+            self.assertTrue(applied['ready'], applied)
+            self.assertIn('8 µs', applied['illumination'])
+            self.assertIn('ON,8US', settings[-1][':PULS1:BUF'])
+            self.assertNotIn(':PULS2:BUF', settings[-1])
 
     def test_diode_apply_and_sharpness_use_the_selected_pulse_width_and_spacing(self):
         manifest = self.folder / 'project.json'

@@ -223,6 +223,14 @@ serial. OpenSync registrations without a saved serial use the serial in
 the discovery ID or, for an opaque ID, the saved port. The caller can
 select `start` and `on_overtrigger` when resolving a project.
 
+An OpenSync profile can specify `clockDriftPpm`, the qualified maximum
+difference, in parts per million, between a programmed sample period
+and its duration on the host performance clock. Enter the measured bound
+in **Synchronizer Profiles → OpenSync to host period tolerance (ppm)**
+and save the assignment. A blank value retains the exact-period check.
+The controller compares successive samples within that tolerance and the
+camera timestamp uncertainty. Qualify the bound over the intended run.
+
 A saved A/B setup with 300 µs exposures and 60 µs interframe time fails
 validation because B would start during A. Set **Interframe time (µs)**
 to allow the exposure and the camera profile's recovery time.
@@ -234,8 +242,9 @@ records the experiment under its selected destination. Omit `--projects`
 to use the same root selection as `validate`. Set `save_tiffs: true` for
 a recorded run. Each assigned slot has a separate simulated camera stream.
 Free-run simulations use the programmed repetition frequency and A/B spacing
-on the same monotonic clock as the controller. Each stream records camera
-edges from the moment it arms. A camera that misses an earlier trigger
+on the same monotonic clock as the controller. The generated waveform
+includes the lead for the flashlamp and falling-edge outputs. Each stream
+records camera edges from the moment it arms. A camera that misses an earlier trigger
 keeps the original sample and role of subsequent exposures. Frames due
 between status polls remain available to the armed cameras.
 

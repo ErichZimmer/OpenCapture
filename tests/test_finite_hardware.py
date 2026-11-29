@@ -12,13 +12,14 @@ from uuid import uuid4
 import yaml
 
 from opencapture.__main__ import main
-from opencapture.acquisition import AcquisitionController
+from opencapture.acquisition import AcquisitionController, StreamEvent
 from opencapture.acquisition_hardware import HardwareDevices
 from opencapture.app import create_app
 from opencapture.discovery import DeviceInventory
 from opencapture.experiment import load_experiment
 from opencapture.host import capture_host_lock
 from opencapture.opensync_adapter import MAX_SCPI_REPLY_BYTES, exchange_scpi, finite_settings
+from opencapture.simulated_acquisition import SimulatedDevices
 from opencapture.store import SAMPLES, read_record
 from opencapture.validation import ProjectError
 from test_capture_adapters import SerialFixture
@@ -229,6 +230,37 @@ class FiniteHardwareTests(unittest.TestCase):
             self.assertIn('allow 80', errors.getvalue())
         self.scan.assert_not_called()
 
+    def test_simulated_stop_before_flashlamp_lead_finishes(self):
+        sync = self.document['opensync']
+        sync['laser_profile'] = read_record(SAMPLES / 'opensync.json')['laserProfiles'][0]
+        sync['outputs'] = [
+            'flashlamp-1',
+            'q-switch-1',
+            'flashlamp-2',
+            'q-switch-2',
+            'camera-7',
+        ] + ['unassigned'] * 3
+        for oscillator in sync['laser_profile']['oscillators']:
+            oscillator.update(fullPowerDelayUs=300, lowPowerDelayUs=300)
+
+        plan = self.plan()
+        settings = dict(finite_settings(plan))
+        self.assertTrue(settings[':PULS5:BUF'].startswith('OFF,300US,ON,1US'))
+        clock = Mock(return_value=0.0)
+        devices = SimulatedDevices('fixture', clock=clock)
+        devices.program(plan)
+        camera = devices.open_camera(plan['cameras'][0])
+        camera.arm()
+        devices.start()
+        self.assertEqual(devices.status(), 'ARMING')
+
+        clock.return_value = 0.0001
+        devices.stop()
+        camera.finish()
+        self.assertEqual(devices.edges, 0)
+        self.assertEqual(devices.illuminated, 0)
+        self.assertIs(camera.read(), StreamEvent.DRAINED)
+
     def test_stop_during_slow_successful_readback_skips_later_settings(self):
         entered = threading.Event()
         release = threading.Event()
@@ -425,6 +457,47 @@ class FiniteHardwareTests(unittest.TestCase):
 
         report = yaml.safe_load((Path(status['output_directory']) / 'run.yaml').read_bytes())
         self.assertIn(actual, report['opensync_apply'])
+
+    def test_single_camera_external_samples_report_limit_before_programming(self):
+        client, url, body, catalog, definitions, _ = self.hardware_project()
+        definitions['cameraProfiles'][0]['triggerInput'] = 1
+        catalog.write_text(json.dumps(definitions), encoding='utf-8')
+        path = catalog.with_name('project.json')
+        project = json.loads(path.read_bytes())
+        project['synchronizer']['trigger'] = 'rising'
+        project['acquisition'].update(triggerMode='triggered', triggerDelayUs=500)
+        ports = []
+
+        def connect(*args, **kwargs):
+            port = FirmwarePort()
+            ports.append(port)
+            return port
+
+        with patch('opencapture.acquisition_hardware.Serial', side_effect=connect):
+            for mode in ('single_exposure', 'autocorrelation'):
+                with self.subTest(mode=mode):
+                    project['acquisition'].update(mode=mode, interframeUs=50)
+                    path.write_text(json.dumps(project), encoding='utf-8')
+                    result = client.post(url + '/capture/apply', json=body).get_json()
+                    self.assertFalse(result['ready'], result)
+                    self.assertIn('second wired camera', result['error'])
+
+                    run = url + '/capture/' + str(uuid4())
+                    response = client.post(run, json=body)
+                    self.assertEqual(response.status_code, 201, response.data)
+                    deadline = time.monotonic() + 15
+                    status = response.get_json()
+                    while status['state'] != 'Finalized' and time.monotonic() < deadline:
+                        time.sleep(0.025)
+                        status = client.get(run).get_json()
+
+                    self.assertEqual(status['outcome'], 'failure')
+                    self.assertIn('second wired camera', ' '.join(status['faults']))
+
+        for port in ports:
+            self.assertNotIn(':DEV:START', port.history)
+            self.assertFalse(any(cmd.startswith(':PULS') for cmd in port.history))
+            self.assertFalse(port.is_open)
 
     def test_saving_an_identified_legacy_port_pins_the_project_serial(self):
         client, url, body, catalog, definitions, registry = self.hardware_project()

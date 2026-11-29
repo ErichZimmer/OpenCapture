@@ -2,6 +2,7 @@ import csv
 import math
 import re
 import time
+from dataclasses import dataclass
 
 from .validation import ProjectError
 
@@ -251,7 +252,14 @@ class OpenSyncAdapter:
             self.port = None
 
 
-def _waveforms(plan):
+@dataclass(frozen=True)
+class FiniteWaveform:
+    buffers: dict
+    event_shift_us: float
+    end_us: float
+
+
+def finite_waveform(plan):
     sync = plan['opensync']
     laser = sync['laser_profile']
     events = plan['sequence']['events_per_sample']
@@ -316,7 +324,7 @@ def _waveforms(plan):
         buffers[channel] = segments
         last_end = max(cursor + 0.044, last_end)
 
-    return buffers, last_end
+    return FiniteWaveform(buffers, shift, last_end)
 
 
 def finite_settings(plan):
@@ -326,7 +334,9 @@ def finite_settings(plan):
     if len(sync['outputs']) > 8 or any(mode != 'disabled' for mode in extra_inputs):
         raise ProjectError('OpenSync supports eight outputs, one trigger and one gate.')
 
-    buffers, last_end = _waveforms(plan)
+    waveform = finite_waveform(plan)
+    buffers = waveform.buffers
+    last_end = waveform.end_us
     frequency = capture['repetition_frequency_hz']
     period = 1_000_000 / frequency if frequency else math.ceil(last_end + 1)
     if period < last_end:
