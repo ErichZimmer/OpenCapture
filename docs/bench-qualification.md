@@ -6,7 +6,7 @@ Simulation covers the three image modes. Physical qualification requires the ope
 
 The Windows offline installation used Python 3.12.14 and
 `opencapture-0.3.0-py3-none-any.whl` with SHA-256
-`cbd13a0613ab390b2f065dd8ca31856eed5201775dbde9f3d40a573dafa79bb3`.
+`a9b0070c5868b7a4c4499ede7565cf0386c8e8b7176d3f90375650c5cb34762f`.
 The offline verifier installed this wheel with the hardware extra and
 copied the same bytes to `.venv/verified-wheel/` in the implementation
 worktree.
@@ -17,7 +17,7 @@ Use a fresh PowerShell session to recreate the temporary environment.
 The simulation output under `.venv/verified-wheel/four-camera` is retained.
 
 ```powershell
-$check = Join-Path $PWD '.venv\v-ibs6pvx_'
+$check = Join-Path $PWD '.venv\v-CMUQG6'
 New-Item -ItemType Directory -Force $check | Out-Null
 $env:USERPROFILE = $check
 $envDir = Join-Path $check 'e'
@@ -41,11 +41,12 @@ The installed CLI produced 2 single-exposure, 16 A/B and 2
 autocorrelation TIFFs in the three mode checks. The supplied replay
 dataset is `.venv/verified-wheel/four-camera/run_f3a9ee1082de485580fdc0fc8961adbd`.
 The commands above used its effective YAML to produce run
-`93294e59-0bca-4573-9f54-27eee123df72` in
-`.venv/verified-wheel/four-camera/run_5c70dffaa3c94b22b22c2770ed29abd3`.
+`32c07739-80da-4d47-803d-644730169a41` in
+`.venv/verified-wheel/four-camera/run_e0c055c2c08b48c8b86d9f22170c0c3a`.
 All four cameras saved two complete pairs. Each TIFF matched the source
-TIFF byte for byte. Pixel and index checks covered Mono8, Mono10, Mono12
-and Mono16. The cam3 B frame for sample 2 contained the 16-bit pixels
+TIFF byte for byte. Every ImageDescription field represented in the CSV
+matched its row. Pixel and bit-depth checks covered Mono8, Mono10,
+Mono12 and Mono16. The cam3 B frame for sample 2 contained the 16-bit pixels
 `[[3, 2], [4, 65535]]`.
 
 All 94 packaged application files matched the worktree byte for byte.
@@ -57,32 +58,32 @@ failure. Stop sent one STOP command. Continue sent zero. A separate
 fixture supplied the invalid exposure role `single`, and the controller
 preserved those images as unpaired.
 
-The source fixture suite ran 341 tests in 453.979 seconds with 10 skips
-for POSIX behavior and directory links unavailable on this Windows host.
-An earlier suite run overlapped source edits and reached the ten-minute
-limit.
-The clean installation ran 55 project, capture and calibration fixture
-tests in 58.971 seconds with one skip. Six additional installed-wheel
-tests passed for CLI progress, storage retries, Pico reconnection and
-stalled Basler save, restore and stop operations. Flask's test client
-opened an indexed TIFF through the project viewer and replayed the
-browser's effective YAML through the installed CLI. The saved plan
-included the project's `on_overtrigger: continue` preference. The two captures produced the
-same frame index and TIFF bytes.
+The source fixture suite ran 347 tests in 526.208 seconds with 10 skips
+for platform-specific behavior and unavailable directory links.
+The clean installation ran 55 project, capture and calibration tests in
+63.222 seconds with one skip. Flask's test client opened an indexed TIFF
+and replayed the browser's effective YAML through the installed CLI. Both
+entry points produced the same index and TIFF bytes.
 
-The installed Flask server reported listening at `http://127.0.0.1:5107`.
-Windows denied the loopback HTTP client connection with error 10013.
-The five Playwright regression files could not load the Playwright
-dependency in this worktree. Two Flask clients verified Sharpness
-admission, monitor, stop and close after a competing start. A Node
-component fixture exercised the dialog after a rejected start whose ID
-returned HTTP 404 and after a lost start acknowledgement. The final
-wheel still needs a browser run on a host with loopback access and
-Playwright. The operator's Edge
-record for commit `eb3029a2a45ae63b594adf28189fb426dc242f93` covers
-the previous wheel. The final browser test uses an explicit context so
-both project tabs can share it. Ruff was unavailable for the configured
-format and lint checks.
+Nine additional installed recovery and timing tests passed. A stalled
+Basler cutoff kept the host reserved while a second camera saved its
+buffered TIFF. A FrameStart-only fixture delivered its original pixels
+1.25 seconds after IDLE and the installed controller confirmed the sample.
+With storage unavailable through a write retry and an index read, cleanup
+retained the pixels and recovered one row per TIFF when storage returned.
+
+The installed Flask server announced `http://127.0.0.1:5107`. Windows
+denied the loopback client connection with error 10013. The five
+Playwright project and calibration regression files could not load the
+Playwright module. The installed two-tab browser scenario also needs a
+host with Playwright and loopback access. Two Flask clients verified that
+the second client could still read the terminal outcome and counts after
+the first closed Sharpness. A Node component check ran the wheel's dialog
+code and preserved the confirmed abort when the preview returned HTTP 404.
+
+Ruff was unavailable for the repository format and lint commands. The
+operator's Edge record for commit
+`eb3029a2a45ae63b594adf28189fb426dc242f93` covers an earlier wheel.
 
 ## Physical qualification
 

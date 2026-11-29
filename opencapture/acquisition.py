@@ -32,6 +32,7 @@ from .validation import ProjectError, settings_changes
 QUIESCENT = ('IDLE', 'ABORTED')
 MAX_PENDING_FRAMES_PER_CAMERA = 32
 MAX_QUEUED_WRITES = 64
+DEFAULT_DRAIN_TIMEOUT = 5.0
 
 _writer_dataset: RunDataset
 
@@ -64,6 +65,8 @@ class CameraStream(Protocol):
     finish disarms the camera independently of synchronizer status and
     releases buffered frames. DRAINED seals both producers: all frames have
     arrived and any remaining diagnostics are available through read_event.
+    Streams that need a transfer grace may implement finish_by(deadline)
+    to use the controller's absolute monotonic drain deadline.
     Report buffer loss with OVERFLOW. Raise when the stream disconnects.
     close is idempotent and can be retried after the worker exits.
     A camera-local counter cannot locate an edge that missed its input.
@@ -152,6 +155,7 @@ class _Camera:
     drained: bool = True
     frames_ended: bool = False
     arming: Future | None = None
+    cutoff: Future | None = None
     finish_requested: bool = False
     excess_deadline: float | None = None
     pending: deque[tuple[int, Frame]] = field(default_factory=deque)
@@ -569,10 +573,14 @@ class _Run:
                 return
             except Exception as error:
                 self.fault(f'{write.camera.slot} write failed at frame {write.order}: {error}')
-                self.failed_identities.append(write.identity())
-                if len(self.failed_frames) < MAX_QUEUED_WRITES:
-                    self.failed_frames.append(write)
                 self.write_failed = True
+                if len(self.failed_frames) >= MAX_QUEUED_WRITES:
+                    # Leave this array in the write queue and backpressure the cameras.
+                    self.writer_expired = True
+                    return
+
+                self.failed_identities.append(write.identity())
+                self.failed_frames.append(write)
             else:
                 write.camera.saved += 1
                 if write.order == write.camera.saved_through + 1:
@@ -619,6 +627,9 @@ class _Run:
         tolerance = period * self.period_tolerance
         first_sample = self.previous_sample_window is None
         if first_sample:
+            if self.last_quiet_ns is None:
+                raise ValueError('OpenSync clock enable was not confirmed.')
+
             warm_up = self.capture['warm_up_triggers'] or 0
             first = self.last_quiet_ns + self.first_edge_ns
             first += warm_up * (period - tolerance)
@@ -757,7 +768,9 @@ class _Run:
         batch = min(16, max(1, budget // len(self.cameras)))
 
         for camera in self.cameras:
-            if camera.drained or camera.stream is None or camera.arming is not None:
+            if camera.drained or camera.stream is None:
+                continue
+            if camera.arming is not None or camera.cutoff is not None:
                 continue
 
             if self.terminal and camera.received > camera.expected:
@@ -835,27 +848,29 @@ class _Run:
         sleep(0 if received else 0.005)
         return 0.0
 
-    def finish_streams(self):
-        if not self.drain_deferred:
-            self.source_quiet = self.terminal
-            disarm = getattr(self.devices, 'disarm_sequence', None)
-            if self.source_quiet and disarm is not None:
-                try:
-                    disarm()
-                except Exception as error:
-                    self.source_quiet = False
-                    self.fault(f'Synchronizer disarm failed: {error}')
-                    self.match_through = self.matched
-
+    def finish_streams(self, deadline):
         for camera in self.cameras:
-            if camera.drained or camera.arming is not None or camera.finish_requested:
+            if camera.drained or camera.arming is not None:
                 continue
 
-            camera.finish_requested = True
-            cutoff = getattr(camera.stream, 'stop_accepting_triggers', None)
-            if not self.source_quiet and cutoff is not None:
+            if not camera.finish_requested:
+                camera.finish_requested = True
+                cutoff = getattr(camera.stream, 'stop_accepting_triggers', None)
+                if not self.source_quiet and cutoff is not None:
+                    camera.cutoff = _start_device_operation(
+                        cutoff,
+                        f'capture-cutoff-{camera.slot}',
+                    )
+            elif camera.cutoff is None:
+                continue
+
+            if camera.cutoff is not None:
+                if not camera.cutoff.done():
+                    continue
+
+                completed, camera.cutoff = camera.cutoff, None
                 try:
-                    cutoff()
+                    completed.result()
                 except Exception as error:
                     message = (
                         f'{camera.slot} trigger cutoff failed: {error}. '
@@ -867,12 +882,16 @@ class _Run:
                     camera.drained = True
                     self.close_futures[id(camera.stream)] = _start_device_operation(
                         camera.stream.close,
-                        f'capture-cutoff-{camera.slot}',
+                        f'capture-close-{camera.slot}',
                     )
                     continue
 
             try:
-                camera.stream.finish()
+                finish_by = getattr(camera.stream, 'finish_by', None)
+                if finish_by is None:
+                    camera.stream.finish()
+                else:
+                    finish_by(deadline)
             except Exception as error:
                 self.fault(f'{camera.slot} drain failed: {error}')
                 self.match_through = self.matched
@@ -951,10 +970,20 @@ class _Run:
         if recovering:
             self.match_through = self.matched
 
-        self.finish_streams()
+        if not self.drain_deferred:
+            self.source_quiet = self.terminal
+            disarm = getattr(self.devices, 'disarm_sequence', None)
+            if self.source_quiet and disarm is not None:
+                try:
+                    disarm()
+                except Exception as error:
+                    self.source_quiet = False
+                    self.fault(f'Synchronizer disarm failed: {error}')
+                    self.match_through = self.matched
 
         deferred = 0
         while not self.terminal or not all(camera.drained for camera in self.cameras):
+            self.finish_streams(deadline)
             if not self.terminal:
                 self.observe_execution()
                 if self.terminal:
@@ -977,11 +1006,16 @@ class _Run:
             unread = [camera for camera in self.cameras if not camera.drained]
             storage_blocked = self.writer_closing or self.writer_expired
             deferred = sum(
-                camera.arming is not None or (storage_blocked and camera.retention_full)
+                camera.arming is not None
+                or (camera.cutoff is not None and now >= deadline)
+                or (storage_blocked and camera.retention_full)
                 for camera in unread
             )
 
-            if now > deadline:
+            if now > deadline and (unread or not self.terminal):
+                for camera in unread:
+                    if camera.cutoff is not None:
+                        self.fault(f'Camera trigger cutoff still pending for {camera.slot}.')
                 self.fault('Drain deadline expired before all cameras confirmed completion.')
                 self.match_through = self.matched
                 if recovering:
@@ -1090,7 +1124,8 @@ class _Run:
             return
 
         software = self.capture['start'] == 'software'
-        if software:
+        arm_sequence = getattr(self.devices, 'arm_sequence', None)
+        if software or arm_sequence is not None:
             if not self.check_start_status():
                 return
         else:
@@ -1117,12 +1152,16 @@ class _Run:
             if getattr(stream, 'requires_complete_sequence', False):
                 self.requires_complete_sequence = True
 
-        arm_sequence = getattr(self.devices, 'arm_sequence', None)
         if arm_sequence is not None and not self.stop_requested.is_set():
-            if not software and not self.started:
-                # IDLE after arming can already be the end of a short run.
-                self.last_quiet_ns = perf_counter_ns()
-            arm_sequence()
+            if not software:
+                self.last_quiet_ns = None
+
+            enabled_ns = arm_sequence()
+            if not software:
+                # Older adapters confirm enable only when arm_sequence returns.
+                if enabled_ns is None:
+                    enabled_ns = perf_counter_ns()
+                self.last_quiet_ns = enabled_ns
 
         with self.controller.condition:
             if self.stop_requested.is_set():
@@ -1380,31 +1419,37 @@ class _Run:
             for order, frame in camera.pending:
                 queued.append(_FrameWrite(camera, order, frame))
 
-        unpublished = self.reconcile_index(queued)
+        retained = [*self.failed_frames, *queued]
+        unpublished = self.reconcile_index(retained)
         if unpublished is None:
             return
 
         for camera in self.cameras:
             camera.pending.clear()
 
-        retained = [*self.failed_frames, *queued]
+        self.failed_frames = [
+            write
+            for write in retained
+            if (write.camera.slot, write.order) in unpublished
+        ]
         self.writes.clear()
-        self.failed_frames.clear()
 
-        # Retry once, only after proving both the TIFF and its row absent.
-        attempted = []
-        for write in retained:
-            if (write.camera.slot, write.order) not in unpublished:
-                continue
-
-            attempted.append(write)
+        # Keep the pixels until reconciliation confirms publication.
+        for write in self.failed_frames:
             try:
                 self.run_metadata_io(_write_frame, write.frame.pixels, write.identity())
             except Exception as error:
                 self.fault(f'Frame retry failed for {write.camera.slot}/{write.order}: {error}')
 
-        if attempted:
-            self.reconcile_index(attempted)
+        if self.failed_frames:
+            missing = self.reconcile_index(self.failed_frames)
+            if missing is not None:
+                self.failed_frames = [
+                    write
+                    for write in self.failed_frames
+                    if (write.camera.slot, write.order) in missing
+                ]
+                self.index_pending = bool(self.failed_frames)
 
     def discard_frame_copies(self):
         # The atomic index replacement selects one set of paths for all
@@ -1577,7 +1622,7 @@ class AcquisitionController:
         *,
         capture_source='unspecified',
         start_timeout=5.0,
-        drain_timeout=5.0,
+        drain_timeout=DEFAULT_DRAIN_TIMEOUT,
         write_timeout=5.0,
     ):
         self.roots = dict(roots)
@@ -1672,7 +1717,7 @@ class AcquisitionController:
 
             if not run.drain_deferred:
                 run.close_capture_devices()
-            elif any(camera.arming is not None for camera in run.cameras):
+            elif any(camera.arming or camera.cutoff for camera in run.cameras):
                 drained = [camera for camera in run.cameras if camera.drained and camera.stream]
                 for error in run.close_devices([camera.stream for camera in drained]):
                     run.fault(error)
@@ -1754,7 +1799,8 @@ class AcquisitionController:
                         pending.finish_writes()
                         pending.confirm_complete_sequence()
                         if pending.index_pending:
-                            raise RuntimeError('The frame index is still unavailable.')
+                            pending.persist_report()
+                            raise RuntimeError('Frame storage recovery is still pending.')
 
                     pending.close_dataset()
                     pending.persist_report()
@@ -1769,6 +1815,12 @@ class AcquisitionController:
                 return
 
             for camera in run.cameras:
+                if camera.cutoff is not None:
+                    done, _ = wait([camera.cutoff], timeout=self.drain_timeout)
+                    if not done:
+                        message = f'Camera trigger cutoff still pending for {camera.slot}.'
+                        raise ProjectError(message, 409)
+
                 if camera.arming is None:
                     continue
                 done, _ = wait([camera.arming], timeout=self.drain_timeout)
@@ -1796,6 +1848,12 @@ class AcquisitionController:
                         raise RuntimeError(message)
 
                     if run.drain_deferred:
+                        # Free retained storage capacity before reading more from the cameras.
+                        if run.failed_frames:
+                            run.finish_writes()
+                            if run.index_pending or run.writer_expired:
+                                raise RuntimeError('Frame storage recovery is still pending.')
+
                         run.queue_pending()
                         run.drain_streams()
                         if run.drain_deferred:

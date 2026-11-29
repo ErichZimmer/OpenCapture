@@ -4,7 +4,7 @@ import threading
 import unittest
 from contextlib import nullcontext
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 import yaml
@@ -100,6 +100,28 @@ class BaslerStreamTests(unittest.TestCase):
         self.assertEqual(frame.pixels[0, 1], 4095)
         self.assertIs(stream.read(), StreamEvent.DRAINED)
 
+    def test_grab_metadata_failure_preserves_unpaired_pixels(self):
+        stream = self.open()
+        stream.arm()
+        for getter in ('GetBlockID', 'GetTimeStamp', 'GetNumberOfSkippedImages'):
+            with self.subTest(getter=getter):
+                result = Mock()
+                result.Array = np.array([[7, 4095]], dtype=np.uint16)
+                result.GetBlockID.return_value = 73
+                result.GetTimeStamp.return_value = 121000
+                getattr(result, getter).side_effect = OSError('metadata unavailable')
+                self.camera.RetrieveResult.return_value = nullcontext(result)
+
+                frame = stream.read()
+                result.Array.fill(0)
+                self.assertEqual(frame.pixels.tolist(), [[7, 4095]])
+                self.assertIsNone(frame.sample)
+                self.assertIsNone(frame.role)
+                self.assertIn('metadata unavailable', frame.timing_error)
+                self.assertIs(stream.read_event(), StreamEvent.OVERFLOW)
+                if getter != 'GetBlockID':
+                    self.assertEqual(frame.device_frame_id, 73)
+
     def test_frame_start_chunks_and_tail_without_live_counter(self):
         self.sdk.CameraEventHandler = object
         self.camera.CounterEventSource = Feature('FrameStart', ['FrameStart'])
@@ -124,11 +146,16 @@ class BaslerStreamTests(unittest.TestCase):
         result.ChunkCounterValue = Feature(81)
         self.camera.RetrieveResult.return_value = nullcontext(result)
         ready = self.camera.GetGrabResultWaitObject.return_value.Wait
-        ready.side_effect = [False, True, True, False]
+        ready.side_effect = [False, False, True, True, False]
 
-        stream.finish()
-        self.assertIsNone(stream.read())
-        self.assertIsNone(stream.read().sample)
+        with patch('opencapture.acquisition_hardware.time.monotonic') as clock:
+            clock.return_value = 0.0
+            stream.finish()
+            self.assertIsNone(stream.read())
+
+            clock.return_value = 1.2
+            self.assertIsNone(stream.read())
+            self.assertEqual(stream.read().pixels.tolist(), [[123]])
         result.ChunkCounterValue.Value = 83
         self.assertIsNone(stream.read().sample)
         self.assertIs(stream.read_event(), StreamEvent.OVERFLOW)
@@ -203,6 +230,7 @@ class BaslerStreamTests(unittest.TestCase):
             'save': sdk.FeaturePersistence.Save,
             'restore': sdk.FeaturePersistence.Load,
             'stop': self.camera.StopGrabbing,
+            'cutoff': self.camera.AcquisitionStop.Execute,
         }
         calls[operation].side_effect = stall
         if operation == 'restore':
@@ -223,7 +251,15 @@ class BaslerStreamTests(unittest.TestCase):
                         sdk,
                         cancel_preparation=self.cancelled,
                     )
-                return super().open_camera(assignment)
+                peer = super().open_camera(assignment)
+                if operation == 'cutoff':
+                    read = peer.read
+                    peer.read = lambda: read() if peer.finishing else None
+                return peer
+
+            def disarm_sequence(self):
+                if operation == 'cutoff':
+                    raise OSError('OpenSync clock disable unconfirmed')
 
             def stop(self):
                 super().stop()
@@ -254,6 +290,12 @@ class BaslerStreamTests(unittest.TestCase):
             self.assertTrue(final.cleanup_required)
             healthy = next(camera for camera in final.cameras if camera.slot == 'cam0')
             self.assertEqual(healthy.saved, 1, final)
+            if operation == 'cutoff':
+                self.assertIn('trigger cutoff still pending', ' '.join(final.faults))
+                folder = Path(final.output_directory)
+                self.assertEqual(len(list((folder / 'images/cam0').glob('*.tif'))), 1)
+                self.camera.Close.assert_not_called()
+
             if operation == 'restore':
                 self.assertIn('feature failed', ' '.join(final.faults))
             with self.assertRaisesRegex(ProjectError, 'busy'):
@@ -278,6 +320,9 @@ class BaslerStreamTests(unittest.TestCase):
 
     def test_stalled_stop_grabbing_allows_peer_drain_and_cleanup_retry(self):
         self.check_stalled_camera_operation('stop')
+
+    def test_stalled_acquisition_stop_preserves_peer_and_reserves_host(self):
+        self.check_stalled_camera_operation('cutoff')
 
     def test_frame_start_counter_cannot_identify_ab_roles(self):
         self.camera.CounterEventSource = Feature('FrameStart', ['FrameStart'])

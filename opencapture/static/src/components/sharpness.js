@@ -72,11 +72,19 @@ export async function showSharpness(workspace, trigger) {
             run = snapshot;
             rejectedToken = undefined;
             draw();
+
             if (run.cameras.length) {
-                const latest = await request(path + '/' + token + '/focus');
-                if (!closing && !stopping && run?.run_id === token) {
-                    run.focus = latest.focus;
-                    draw();
+                try {
+                    const latest = await request(path + '/' + token + '/focus');
+                    if (!closing && !stopping && run?.run_id === token) {
+                        run.focus = latest.focus;
+                        draw();
+                    }
+                } catch (error) {
+                    // Another tab can retire the preview after confirmed stop.
+                    if (error.status !== 404 || snapshot.state !== 'Finalized') {
+                        throw error;
+                    }
                 }
             }
         } catch (error) {

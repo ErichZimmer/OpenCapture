@@ -715,6 +715,8 @@ class RunDataset:
                 stream = self._run.open_output(relative, 'rb')
             except FileNotFoundError:
                 unpublished.add(key)
+                if progress is not None:
+                    progress()
                 continue
 
             with stream, Image.open(stream) as image:

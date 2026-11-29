@@ -24,7 +24,7 @@ from PIL import Image
 
 from opencapture import acquisition
 from opencapture.acquisition import AcquisitionController, Frame, StreamEvent, _serve_writer
-from opencapture.acquisition_hardware import BaslerStream
+from opencapture.acquisition_hardware import BaslerStream, HardwareDevices
 from opencapture.calibration import CalibrationService
 from opencapture.dataset import RunDataset, open_dataset_input, read_frame
 from opencapture.experiment import load_experiment
@@ -154,6 +154,21 @@ class SlowIndexDataset(RunDataset):
             return super().publish_confirmed_index(samples, progress)
 
 
+class SlowAbsentFiles(RunDataset):
+    def reconcile_writes(self, outstanding, progress=None):
+        open_output = self._run.open_output
+
+        def open_file(relative, mode, **options):
+            if mode == 'rb' and Path(relative).suffix == '.tif':
+                if self.stall.is_set():
+                    self.release.acquire()
+                time.sleep(0.7)
+            return open_output(relative, mode, **options)
+
+        with patch.object(self._run, 'open_output', open_file):
+            return super().reconcile_writes(outstanding, progress)
+
+
 class StalledTiffDataset(RunDataset):
     def save_frame(self, pixels, **identity):
         def stalled_encode(stream, *args, **kwargs):
@@ -213,8 +228,22 @@ def gated_write(entered, release, identity):
     release.wait()
 
 
+def volume_full(identity):
+    raise OSError('volume full')
+
+
 def fail_third_frame(identity):
     if identity['camera_slot'] == 'cam7' and identity['acquisition_order'] == 3:
+        raise OSError('disk full')
+
+
+def fail_write_then_index(failed, readable, restored, identity):
+    if restored.is_set():
+        return
+    if identity['camera_slot'] == 'cam7' and identity['acquisition_order'] == 3:
+        if failed.is_set():
+            readable.clear()
+        failed.set()
         raise OSError('disk full')
 
 
@@ -398,6 +427,7 @@ class AcquisitionTests(unittest.TestCase):
         drift_ppm=0,
         slow_idle=False,
         missed_button_run=False,
+        delayed_clock_enable=False,
         missed_software_run=False,
         delayed_ack=False,
         offset_sample=0,
@@ -431,6 +461,20 @@ class AcquisitionTests(unittest.TestCase):
 
         if missed_software_run:
             self.devices.start.side_effect = start
+
+        if delayed_clock_enable:
+            port = Mock()
+            replies = io.BytesIO(b'0,"OK"\r\n1;0,"OK"\r\n')
+            port.read.side_effect = replies.read
+
+            def quiet_before_enable():
+                nonlocal host_now
+                host_now += 20_000_000
+                return 'IDLE'
+
+            hardware = Mock(port=port, transcript=[])
+            hardware.status.side_effect = quiet_before_enable
+            self.devices.arm_sequence = partial(HardwareDevices.arm_sequence, hardware)
 
         def status():
             nonlocal host_now, start_observation
@@ -515,7 +559,10 @@ class AcquisitionTests(unittest.TestCase):
             return camera
 
         self.devices.open_camera.side_effect = open_stream
-        with patch.object(acquisition, 'perf_counter_ns', side_effect=lambda: host_now):
+        with (
+            patch.object(acquisition, 'perf_counter_ns', side_effect=lambda: host_now),
+            patch.object(time, 'perf_counter_ns', side_effect=lambda: host_now),
+        ):
             return self.capture_streams()
 
     def test_frame_start_only_rejects_equal_counts_with_a_substituted_single(self):
@@ -644,6 +691,32 @@ class AcquisitionTests(unittest.TestCase):
         )
         self.assertEqual(report['outcome'], 'success', report['faults'])
         self.assertEqual([row['sample'] for row in rows], ['1', '1'])
+
+    def test_physical_run_requires_an_exposure_after_clock_enable(self):
+        self.document['cameras'].pop()
+        self.document['opensync']['outputs'][2] = 'unassigned'
+        self.document['capture']['start'] = 'physical'
+
+        for offset, expected in ((0, 'failure'), (30_000, 'success')):
+            with self.subTest(offset=offset):
+                self.run_id = str(uuid4())
+                self.streams.clear()
+                self.devices.reset_mock()
+                report, rows = self.timestamped_run(
+                    'single_exposure',
+                    offset,
+                    samples=1,
+                    missed_button_run=True,
+                    delayed_clock_enable=True,
+                )
+
+                self.assertEqual(report['outcome'], expected, report['faults'])
+                self.assertEqual(report['started'], expected == 'success')
+                self.assertEqual(len(rows), 1)
+                if expected == 'failure':
+                    self.assert_unpaired_originals(rows)
+                else:
+                    self.assertEqual(rows[0]['sample'], '1')
 
     def test_short_physical_run_transfers_after_idle_polls(self):
         self.document['capture']['start'] = 'physical'
@@ -2071,6 +2144,39 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(len(rows), 8)
         self.assertTrue(all(row['sample'] for row in rows))
 
+    def test_absent_tiff_scan_renews_deadline_only_on_progress(self):
+        self.controller.write_timeout = 1.5
+        stalled = self.processes.Event()
+        release = self.processes.Semaphore(0)
+        plan = self.plan()
+        run = acquisition._Run(self.run_id, plan, self.controller)
+        run.dataset = SlowAbsentFiles(plan, self.roots)
+        outstanding = [
+            {
+                'camera_slot': 'cam7',
+                'acquisition_order': order,
+                'sample': None,
+                'exposure_role': None,
+            }
+            for order in range(1, 9)
+        ]
+
+        with instrument_writer(SlowAbsentFiles, stall=stalled, release=release):
+            try:
+                started = time.monotonic()
+                _, _, absent, _ = run.run_metadata_io(acquisition._recover_index, outstanding)
+                self.assertGreater(time.monotonic() - started, 5)
+                self.assertEqual(absent, {('cam7', order) for order in range(1, 9)})
+
+                stalled.set()
+                with self.assertRaisesRegex(RuntimeError, 'deadline expired'):
+                    run.run_metadata_io(acquisition._recover_index, outstanding)
+                self.assertIsNone(run.writer)
+            finally:
+                release.release()
+                run.close_writer(terminate=True)
+                run.close_dataset()
+
     def test_stalled_index_replacement_times_out_and_reclaims_staging(self):
         self.controller.write_timeout = 1.5
         release = self.processes.Semaphore(0)
@@ -2250,6 +2356,71 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(report['cameras']['cam7']['received'], 4)
         self.assertEqual(len(rows), 7)
         self.assertIn('cam7 write failed at frame 3: disk full', report['faults'])
+        self.assertTrue(self.controller.snapshot(self.run_id).report_pending)
+
+        self.controller.retry_cleanup(self.run_id)
+        recovered, rows = self.results()
+        self.assertFalse(self.controller.snapshot(self.run_id).report_pending)
+        self.assertEqual(recovered['cameras']['cam7']['saved'], 4)
+        self.assertEqual(len({row['path'] for row in rows}), 8)
+
+    def test_full_recovery_queue_drains_each_camera_after_storage_returns(self):
+        def stop():
+            self.sync.stop()
+            self.sync.edges = self.sync.illuminated = self.sync.total
+
+        self.devices.stop.side_effect = stop
+        with (
+            patch.object(acquisition, 'MAX_QUEUED_WRITES', 1),
+            patch.object(acquisition, 'MAX_PENDING_FRAMES_PER_CAMERA', 1),
+        ):
+            with instrument_writer(before=volume_full):
+                self.controller.start(self.run_id, self.plan())
+                final = self.controller.wait(self.run_id)
+                self.assertTrue(final.cleanup_required or final.report_pending)
+                with self.assertRaises(ProjectError):
+                    self.controller.retry_cleanup(self.run_id)
+
+            self.controller.retry_cleanup(self.run_id)
+            report, rows = self.results()
+
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertEqual(len(rows), 8)
+        self.assertEqual(len({row['path'] for row in rows}), 8)
+        for counts in report['cameras'].values():
+            self.assertEqual(counts['received'], 4)
+            self.assertEqual(counts['saved'], 4)
+
+    def test_repeated_write_failure_and_unavailable_index_retain_original(self):
+        readable = self.processes.Event()
+        readable.set()
+        restored = self.processes.Event()
+        fail = partial(fail_write_then_index, self.processes.Event(), readable, restored)
+        with instrument_writer(UnavailableIndex, available=readable, before=fail):
+            report, initial_rows = self.capture()
+            self.assertEqual(len(initial_rows), 7)
+            self.assertIn('index offline', ' '.join(report['faults']))
+            with self.assertRaises(ProjectError):
+                self.controller.retry_cleanup(self.run_id)
+            self.assertTrue(self.controller.snapshot(self.run_id).report_pending)
+
+            restored.set()
+            readable.set()
+            self.controller.retry_cleanup(self.run_id)
+            report, rows = self.results()
+
+        self.assertFalse(self.controller.snapshot(self.run_id).report_pending)
+        self.assertEqual(report['outcome'], 'failure')
+        self.assertEqual(len(rows), 8)
+        self.assertEqual(len({row['path'] for row in rows}), 8)
+        recovered = [
+            row for row in rows
+            if row['camera_slot'] == 'cam7' and row['acquisition_order'] == '3'
+        ]
+        (frame,) = recovered
+        folder = Path(self.controller.snapshot(self.run_id).output_directory)
+        pixels = read_frame(folder / frame['path'])
+        self.assertEqual(pixels.tolist(), [[7, 2], [3, 255]])
 
     def test_replacement_writer_exit_recovers_published_tiff_identity(self):
         with instrument_writer(DisconnectedReplacementDataset, first_exit=self.processes.Event()):

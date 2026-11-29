@@ -112,6 +112,52 @@ async function recoverFocusStart(page, focus) {
     }
 }
 
+async function verifyRetiredFocus(page, focus, other) {
+    let resume;
+    const retired = new Promise(function waitForClose(resolve) {
+        resume = resolve;
+    });
+
+    function isFocusStatus(request) {
+        const parts = new URL(request.url()).pathname.split('/');
+        const statusPath = parts.at(-2) === 'capture' && parts.at(-1) !== 'current';
+        return request.method() === 'GET' && statusPath;
+    }
+
+    async function pauseObserver(route) {
+        if (isFocusStatus(route.request())) {
+            await retired;
+        }
+
+        await route.continue();
+    }
+
+    const observing = page.waitForRequest(isFocusStatus);
+    await page.route('**/capture/*', pauseObserver);
+    try {
+        await observing;
+        await other.getByRole('button', {name: 'Close', exact: true}).last().click();
+        await other.waitFor({state: 'detached'});
+
+        const preview = page.waitForResponse(
+            function retiredPreview(response) {
+                return response.url().endsWith('/focus') && response.status() === 404;
+            }
+        );
+        resume();
+        const response = await preview;
+        await response.finished();
+
+        const start = focus.getByRole('button', {name: 'Start', exact: true});
+        await start.focus();
+        assert.ok(await start.isEnabled());
+        assert.match(await focus.locator('output').innerText(), /^abort ·/);
+    } finally {
+        resume();
+        await page.unroute('**/capture/*', pauseObserver);
+    }
+}
+
 async function verifyCompetingSharpnessStart(page, focus) {
     const second = await page.context().newPage();
     try {
@@ -128,6 +174,7 @@ async function verifyCompetingSharpnessStart(page, focus) {
         await other.getByText('Mean squared image gradient', {exact: false}).waitFor();
         assert.ok(await secondStart.isDisabled());
         assert.ok(await other.getByRole('button', {name: 'Stop', exact: true}).isEnabled());
+        await verifyRetiredFocus(page, focus, other);
     } finally {
         await second.close();
     }

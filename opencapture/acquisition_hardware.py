@@ -14,7 +14,7 @@ from contextlib import ExitStack, contextmanager
 
 from serial import Serial
 
-from .acquisition import Frame, QUIESCENT, StreamEvent
+from .acquisition import DEFAULT_DRAIN_TIMEOUT, Frame, QUIESCENT, StreamEvent
 from .basler_adapter import BaslerAdapter
 from .discovery import opensync_identity, scan_opensync
 from .opensync_adapter import CommandRejected, apply_finite_sequence, exchange_scpi, finite_settings
@@ -282,9 +282,13 @@ class BaslerStream:
             if not result.GrabSucceeded():
                 return StreamEvent.OVERFLOW
             pixels = result.Array.copy()
-            frame_id = result.GetBlockID()
-            timestamp = result.GetTimeStamp()
+
+            frame_id = None
+            timestamp = None
             try:
+                frame_id = result.GetBlockID()
+                timestamp = result.GetTimeStamp()
+                skipped = result.GetNumberOfSkippedImages()
                 if not self.frame_start_counter:
                     if result.ChunkCounterSelector.Value != 'Counter1':
                         result.ChunkCounterSelector.SetValue('Counter1')
@@ -293,11 +297,21 @@ class BaslerStream:
                 if self.baseline is None and self.frame_start_counter:
                     self.baseline = count - 1
                 edge = count - self.baseline
-            except Exception:
+            except Exception as error:
+                self.timing_fault = True
+                message = f'Cannot identify grab from {self.serial}: {error}'
+                self.diagnostics['pairing_error'] = message
                 self.events.append(StreamEvent.OVERFLOW)
-                return Frame(None, None, pixels, frame_id, timestamp)
+                return Frame(
+                    None,
+                    None,
+                    pixels,
+                    frame_id,
+                    timestamp,
+                    timing_error=message,
+                )
 
-            if result.GetNumberOfSkippedImages() or edge <= self.last_edge:
+            if skipped or edge <= self.last_edge:
                 self.events.append(StreamEvent.OVERFLOW)
             elif edge > self.last_edge + 1:
                 event = StreamEvent.OVERFLOW if self.frame_start_counter else StreamEvent.INPUT_GAP
@@ -334,10 +348,12 @@ class BaslerStream:
 
         self.triggers_cut_off = True
 
+    def finish_by(self, deadline):
+        # An empty host queue cannot prove a FrameStart transfer is over.
+        self.finish_deadline = deadline
+
     def finish(self):
-        if self.camera is None or not self.camera.IsGrabbing():
-            self.finished = True
-        self.finish_deadline = time.monotonic() + 1 + self.assignment['exposure_us'] / 1_000_000
+        self.finish_by(time.monotonic() + DEFAULT_DRAIN_TIMEOUT)
 
     def close(self):
         session, self.session = self.session, None
@@ -440,8 +456,11 @@ class HardwareDevices:
             raise RuntimeError('OpenSync left idle before the cameras were ready.')
 
         exchange_scpi(self.port, ':PULS0:STAT 1', self.transcript)
+        enabled_ns = time.perf_counter_ns()
         if exchange_scpi(self.port, ':PULS0:STAT?', self.transcript) != '1':
             raise RuntimeError('OpenSync did not confirm the armed clock.')
+
+        return enabled_ns
 
     def apply_idle(self, plan):
         try:

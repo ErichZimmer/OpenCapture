@@ -83,9 +83,12 @@ It compares each missing row with the identity embedded in its published
 TIFF. A match restores the row without re-encoding the pixels. Repaired
 rows can appear at the end of the CSV. Use the acquisition order column
 to order each camera's frames. The report retains the I/O failure.
-The controller retains up to 64 failed frame arrays. When reconciliation
-confirms that both the TIFF and its row are absent, it retries the
-retained pixels once.
+If 64 failed frames are already waiting for storage, the next failed
+frame stays in the write queue. The controller limits further camera
+reads while the writer recovers. It retries retained pixels only after
+confirming that both the TIFF and its index row are absent. If the retry
+or its acknowledgement fails, cleanup keeps the pixels until it can
+verify publication. Restoring storage lets cleanup finish the dataset.
 
 ## Run metadata and partial samples
 
@@ -134,6 +137,11 @@ This excludes the time spent waiting for the firmware's reply and error
 acknowledgement. If a software-started burst finishes between polls, the
 first post-start IDLE bounds its trigger window. A later active status
 establishes execution. A later IDLE alone cannot extend the window.
+
+For physical start, wait for **Armed** before pressing Run. The adapter
+records when OpenSync acknowledges enabling its clock. An exposure with
+a trigger window before that boundary stays unpaired, even if its pixels
+arrive after the operator presses Run.
 
 On each camera, A-to-B spacing must agree with the interframe time within
 twice the qualified trigger jitter plus one camera clock tick. The gap
@@ -195,14 +203,19 @@ After a terminal observation, each stream can deliver in-flight frames
 until it confirms the frame stream has ended and its diagnostic queue is
 empty. A failed frame read, diagnostic read or finish signal is recorded.
 The controller continues draining the camera and retains recoverable
-frames with uncertain roles as unpaired.
+frames with uncertain roles as unpaired. A Basler grab whose metadata
+cannot be read still supplies its copied pixels and a diagnostic.
+FrameStart-only cameras use the drain window for outstanding transfers.
+
 If a camera read crosses the five-second drain deadline, its frames are
 saved as unpaired. The run fails and the controller allows another five
 seconds to recover buffered frames. If the device stop could not be
 confirmed, the Basler adapter issues AcquisitionStop on the camera.
 The host grab queue remains open for buffered results while the controller
-continues polling OpenSync. A rejected camera cutoff falls back to stopping
-the grab and records possible buffer loss.
+continues polling OpenSync. If AcquisitionStop stalls, other cameras
+can drain. The host stays reserved until cleanup observes the outstanding
+call and releases the camera. A rejected camera cutoff falls back to
+stopping the grab and records possible buffer loss.
 A late terminal status gives the cameras a fresh five seconds to release
 buffered frames. Those frames are saved as unpaired and the original
 stop deadline fault stays in the report.
@@ -229,7 +242,8 @@ released during drain. Writer shutdown allows five seconds each for
 graceful exit, termination and a hard kill, as needed.
 
 Index reconciliation, sample confirmation and the atomic index rewrite
-allow five seconds without a completed row. Final report publication
+allow five seconds without progress. Each completed row or confirmed
+absent TIFF advances reconciliation. Final report publication
 has a five-second I/O deadline. A replacement writer reclaims the
 previous writer's staging file in each dataset directory before retrying.
 
