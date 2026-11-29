@@ -6,7 +6,7 @@ Simulation covers the three image modes. Physical qualification requires the ope
 
 The Windows offline installation used Python 3.12.14 and
 `opencapture-0.3.0-py3-none-any.whl` with SHA-256
-`a9b0070c5868b7a4c4499ede7565cf0386c8e8b7176d3f90375650c5cb34762f`.
+`1c800005464a0c78e5c6d9c2e219b7bef1e25562e3b9f0adaaa0af30b2b694c2`.
 The offline verifier installed this wheel with the hardware extra and
 copied the same bytes to `.venv/verified-wheel/` in the implementation
 worktree.
@@ -17,7 +17,7 @@ Use a fresh PowerShell session to recreate the temporary environment.
 The simulation output under `.venv/verified-wheel/four-camera` is retained.
 
 ```powershell
-$check = Join-Path $PWD '.venv\v-CMUQG6'
+$check = Join-Path $PWD '.venv\q-0c9l849q'
 New-Item -ItemType Directory -Force $check | Out-Null
 $env:USERPROFILE = $check
 $envDir = Join-Path $check 'e'
@@ -41,8 +41,8 @@ The installed CLI produced 2 single-exposure, 16 A/B and 2
 autocorrelation TIFFs in the three mode checks. The supplied replay
 dataset is `.venv/verified-wheel/four-camera/run_f3a9ee1082de485580fdc0fc8961adbd`.
 The commands above used its effective YAML to produce run
-`32c07739-80da-4d47-803d-644730169a41` in
-`.venv/verified-wheel/four-camera/run_e0c055c2c08b48c8b86d9f22170c0c3a`.
+`1f66a91d-50f3-4c1b-848f-00814aad86f2` in
+`.venv/verified-wheel/four-camera/run_2f49bceccad44cd09ed2fb7c01401440`.
 All four cameras saved two complete pairs. Each TIFF matched the source
 TIFF byte for byte. Every ImageDescription field represented in the CSV
 matched its row. Pixel and bit-depth checks covered Mono8, Mono10,
@@ -58,28 +58,31 @@ failure. Stop sent one STOP command. Continue sent zero. A separate
 fixture supplied the invalid exposure role `single`, and the controller
 preserved those images as unpaired.
 
-The source fixture suite ran 347 tests in 526.208 seconds with 10 skips
-for platform-specific behavior and unavailable directory links.
-The clean installation ran 55 project, capture and calibration tests in
-63.222 seconds with one skip. Flask's test client opened an indexed TIFF
+An initial diagnostic run reached the ten-minute limit. The full suite
+for this wheel's source then ran 348 tests in 550.463 seconds, with 10
+skips for platform-specific behavior and unavailable directory links.
+The clean installation ran 56 project, capture and calibration tests in
+71.407 seconds with one skip. Flask's test client opened an indexed TIFF
 and replayed the browser's effective YAML through the installed CLI. Both
 entry points produced the same index and TIFF bytes.
 
-Nine additional installed recovery and timing tests passed. A stalled
-Basler cutoff kept the host reserved while a second camera saved its
-buffered TIFF. A FrameStart-only fixture delivered its original pixels
-1.25 seconds after IDLE and the installed controller confirmed the sample.
-With storage unavailable through a write retry and an index read, cleanup
-retained the pixels and recovered one row per TIFF when storage returned.
+In the recovery fixtures, a stalled Basler cutoff kept the host reserved
+while a second camera saved its buffered TIFF. The FrameStart-only stream
+returned the original pixels after its transfer queue was still empty
+1.2 seconds into the drain. A separate fixture restored storage after a
+failed write retry and index read, then recovered the retained pixels and
+one row per TIFF.
 
 The installed Flask server announced `http://127.0.0.1:5107`. Windows
 denied the loopback client connection with error 10013. The five
 Playwright project and calibration regression files could not load the
 Playwright module. The installed two-tab browser scenario also needs a
-host with Playwright and loopback access. Two Flask clients verified that
-the second client could still read the terminal outcome and counts after
-the first closed Sharpness. A Node component check ran the wheel's dialog
-code and preserved the confirmed abort when the preview returned HTTP 404.
+host with Playwright and loopback access. In the installed Flask test,
+one client closed Sharpness after the other selected a preview TIFF and
+before it opened the file. The preview returned HTTP 404. The run status
+still reported the confirmed abort and final camera counts. A Node
+component check exercised missing and failed previews and verified that
+live feedback resumed after a successful read.
 
 Ruff was unavailable for the repository format and lint commands. The
 operator's Edge record for commit

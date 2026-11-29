@@ -97,8 +97,13 @@ class ProjectRun:
     def focus_image(self, snapshot):
         count = sum(camera.saved for camera in snapshot.cameras)
         if count and self.preview_count != count:
-            image, _ = indexed_frame(Path(snapshot.output_directory), latest=True)
-            score, png = focus_preview(image)
+            try:
+                image, _ = indexed_frame(Path(snapshot.output_directory), latest=True)
+                score, png = focus_preview(image)
+            except FileNotFoundError as error:
+                message = 'The selected Sharpness preview is no longer available.'
+                raise ProjectError(message, 404) from error
+
             self.preview = {
                 'score': score,
                 'png': base64.b64encode(png).decode('ascii'),

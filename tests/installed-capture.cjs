@@ -112,6 +112,23 @@ async function recoverFocusStart(page, focus) {
     }
 }
 
+async function verifyFocusPreviewRecovery(page, focus) {
+    async function interruptPreview(route) {
+        await route.abort('failed');
+    }
+
+    const path = '**/capture/*/focus';
+    await page.route(path, interruptPreview);
+    try {
+        await focus.getByText('Preview unavailable', {exact: false}).waitFor();
+        assert.match(await focus.locator('output').innerText(), /TIFFs saved/);
+    } finally {
+        await page.unroute(path, interruptPreview);
+    }
+
+    await focus.getByText('Mean squared image gradient', {exact: false}).waitFor();
+}
+
 async function verifyRetiredFocus(page, focus, other) {
     let resume;
     const retired = new Promise(function waitForClose(resolve) {
@@ -169,6 +186,8 @@ async function verifyCompetingSharpnessStart(page, focus) {
         await secondStart.waitFor();
 
         await recoverFocusStart(page, focus);
+        await verifyFocusPreviewRecovery(page, focus);
+
         await secondStart.click();
         await second.locator('html-import.oc-error').getByRole('button', {name: 'OK'}).click();
         await other.getByText('Mean squared image gradient', {exact: false}).waitFor();

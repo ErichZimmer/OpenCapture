@@ -81,9 +81,14 @@ export async function showSharpness(workspace, trigger) {
                         draw();
                     }
                 } catch (error) {
-                    // Another tab can retire the preview after confirmed stop.
-                    if (error.status !== 404 || snapshot.state !== 'Finalized') {
-                        throw error;
+                    if (closing || stopping || run?.run_id !== token) {
+                        return;
+                    }
+
+                    const retired = snapshot.state === 'Finalized' && error.status === 404;
+                    if (!retired) {
+                        preview.hidden = true;
+                        focus.textContent = 'Preview unavailable · ' + error.message;
                     }
                 }
             }

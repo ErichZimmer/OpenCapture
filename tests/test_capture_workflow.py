@@ -21,6 +21,7 @@ from opencapture.app import create_app
 from opencapture.dataset import open_dataset_input
 from opencapture.experiment import load_experiment
 from opencapture.opensync_adapter import finite_settings
+from opencapture.sharpness import focus_preview
 from opencapture.simulated_acquisition import SimulatedDevices
 from opencapture.store import ProjectStore
 from opencapture.validation import ProjectError
@@ -332,6 +333,30 @@ class CaptureWorkflowTests(unittest.TestCase):
 
         other = self.start(start='physical')
         self.assertEqual(self.wait(other, lambda row: row['outcome'])['outcome'], 'success')
+
+    def test_sharpness_close_during_preview_read_preserves_outcome(self):
+        url = self.start(focus_camera='cam0')
+        try:
+            self.wait(url, lambda row: row['cameras'][0]['saved'] > 0)
+        finally:
+            self.client.post(url + '/stop', json={})
+
+        stopped = self.wait(url, lambda row: row['state'] == 'Finalized')
+        self.assertEqual(stopped['outcome'], 'abort')
+        other = self.app.test_client()
+
+        def close_before_image_open(path):
+            closed = other.post(url + '/close', json={})
+            self.assertEqual(closed.status_code, 204)
+            return focus_preview(path)
+
+        with patch('opencapture.acquisition_api.focus_preview', close_before_image_open):
+            response = self.client.get(url + '/focus')
+
+        self.assertEqual(response.status_code, 404, response.data)
+        status = self.client.get(url).get_json()
+        self.assertEqual(status['outcome'], stopped['outcome'])
+        self.assertEqual(status['cameras'], stopped['cameras'])
 
     def test_early_sharpness_stop_prevents_late_admission(self):
         self.check_delayed_admission('sharpness', {'focus_camera': 'cam0'})
