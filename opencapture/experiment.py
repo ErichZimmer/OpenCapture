@@ -436,7 +436,7 @@ def _cameras(rows, files):
     return sorted(cameras, key=lambda camera: camera['alias'])
 
 
-def _resolve(document, roots, directory=None):
+def resolve_experiment(document, roots, directory=None):
     fields = (
         'schema_version',
         'name',
@@ -445,11 +445,14 @@ def _resolve(document, roots, directory=None):
         'opensync',
         'cameras',
     )
-    object_fields(document, fields, fields)
+    object_fields(document, (*fields, 'image_layout'), fields)
     version = document['schema_version']
     if type(version) is not int or version != 1:
         raise ProjectError('Unsupported experiment schema version.')
-    name = settings_changes({'name': document['name']})['name']
+    settings = settings_changes({
+        'name': document['name'],
+        'imageLayout': document.get('image_layout', 'Per camera'),
+    })
 
     destination = document['destination']
     object_fields(destination, ('root', 'folder'), ('root', 'folder'))
@@ -469,7 +472,8 @@ def _resolve(document, roots, directory=None):
 
     snapshot = {
         'schema_version': version,
-        'name': name,
+        'name': settings['name'],
+        'image_layout': settings['imageLayout'],
         'destination': {**destination, 'path': str(folder)},
         'capture': capture,
         'opensync': opensync,
@@ -500,7 +504,18 @@ def load_experiment(path, roots):
     with _open_input(path) as (source, _):
         contents = _read_input_bytes(source, path, MAX_YAML_BYTES)
     document = _parse_yaml(path, contents)
-    return _resolve(document, roots, directory)
+    if isinstance(document, dict) and 'sequence' in document:
+        # Rebuild derived fields when replaying an effective YAML snapshot.
+        document.pop('sequence')
+        if isinstance(document.get('destination'), dict):
+            document['destination'].pop('path', None)
+        if isinstance(document.get('cameras'), list):
+            for camera in document['cameras']:
+                if isinstance(camera, dict):
+                    camera.pop('expected_frames', None)
+                    camera.pop('opensync_output', None)
+
+    return resolve_experiment(document, roots, directory)
 
 
 def _saved_camera_serial(device):
@@ -592,6 +607,7 @@ def _project_document(project, ids, destination, start, on_overtrigger):
     return {
         'schema_version': 1,
         'name': project['name'],
+        'image_layout': project['imageLayout'],
         'destination': destination,
         'capture': capture,
         'cameras': cameras,
@@ -662,6 +678,11 @@ def load_project_plan(
     Invalid settings raise ProjectError. File access may raise OSError.
     This reads saved records without opening devices or a profile library.
     """
+    document = project_experiment(folder, destination, start, on_overtrigger)
+    return resolve_experiment(document, roots)
+
+
+def project_experiment(folder, destination, start='software', on_overtrigger='stop'):
     folder = outside_state(folder, app_data_root())
     project = _saved_record(contained_path(folder, 'project.json'))
     try:
@@ -716,4 +737,4 @@ def load_project_plan(
     except (AttributeError, KeyError, TypeError, IndexError) as error:
         raise ProjectError(f'Invalid saved project setup: {error}') from error
 
-    return _resolve(document, roots)
+    return document

@@ -1,4 +1,5 @@
 import {request} from '../api.js';
+import {bindCapture, showApply} from './acquisition.js';
 import {showError} from './dialog.js';
 import { sampleCaptureSummary } from '../entities/capture.js';
 import {element as htmlElement, icon} from './controls.js';
@@ -100,8 +101,9 @@ function readFolderOnOpen(list, id, path) {
                     readFolderOnOpen(treeFolder(children, entry.name, false), id, relative);
                 } else {
                     const link = htmlElement('a', 'ws-tree-file', entry.name);
-                    link.href = base + '/file?path=' + encodeURIComponent(relative);
-                    link.download = entry.name;
+                    link.href = base + '/file?view=1&path=' + encodeURIComponent(relative);
+                    link.target = '_blank';
+                    link.rel = 'noopener';
                     link.prepend(icon('file'));
                     children.append(link);
                 }
@@ -124,15 +126,11 @@ function renderTree(container, project, demo) {
     container.replaceChildren();
     const contents = treeFolder(container, project.name, true);
     const frames = treeFolder(contents, 'images', true);
-    if (!demo) {
-        readFolderOnOpen(frames, project.id, 'images');
-    } else if (project.sampleFrames) {
+    readFolderOnOpen(frames, project.id, 'images');
+    if (demo && project.sampleFrames) {
         const run = treeFolder(frames, 'run_date_261123_time_093012', true);
         run.parentElement.title = 'Illustrative sample dataset';
         run.classList.add('ws-sample-images');
-    } else {
-        const empty = htmlElement('p', 'ws-tree-empty', 'No example dataset');
-        frames.append(empty);
     }
 
     const calibration = treeFolder(contents, 'calibration', false);
@@ -252,6 +250,9 @@ export function mountWorkspace(element, actions) {
     const sendLive = controls.namedItem('send-live');
     const sampleCountLabel = element.querySelector('#samples-label');
     const submit = element.querySelector('#sample-result-button');
+    const apply = element.querySelector('#capture-apply');
+    const startMode = element.querySelector('#capture-start-mode');
+    const capture = bindCapture(element);
     const resultItem = nav.querySelector('[data-command="sample-result"]');
     const status = element.querySelector('#workspace-status');
     const panelToggle = element.querySelector('.ws-project-toggle');
@@ -385,8 +386,16 @@ export function mountWorkspace(element, actions) {
             trigger?.focus({preventScroll: true});
         }
 
-        if (trigger === submit) {
-            await showSampleResult(trigger);
+        try {
+            if (trigger === apply) {
+                await showApply(acquisitionProject, startMode.value, trigger);
+            } else if (trigger === submit && draft.saveTiffs) {
+                await capture.start(acquisitionProject, startMode.value);
+            } else if (trigger === submit) {
+                await showSampleResult(trigger);
+            }
+        } catch (error) {
+            await showError('Capture setup failed', error, trigger);
         }
     }
 
@@ -464,6 +473,10 @@ export function mountWorkspace(element, actions) {
         event.preventDefault();
     });
 
+    apply.addEventListener('click', function applyOpenSync() {
+        return saveAcquisition(apply);
+    });
+
     submit.addEventListener('click', function startCapture(event) {
         // Keyboard activation synthesizes a click with no pointer click count.
         if (event.detail > 0) {
@@ -499,7 +512,7 @@ export function mountWorkspace(element, actions) {
 
         emptyAction.dataset.command = 'cameras';
         emptyAction.textContent = 'Assign cameras…';
-        emptyTitle.textContent = next.project.cameras.length ? 'Live acquisition is unavailable' : 'No camera assigned';
+        emptyTitle.textContent = next.project.cameras.length ? 'Camera assigned' : 'No camera assigned';
 
         const changed = snapshot?.project.id !== next.project.id || snapshot?.projectPath !== next.projectPath;
         const renamed = snapshot?.project.name !== next.project.name;
@@ -507,6 +520,7 @@ export function mountWorkspace(element, actions) {
         snapshot = next;
 
         if (changed) {
+            capture.select(next.project);
             activeFrame = 0;
             drawnFrame = '';
         }
@@ -558,7 +572,7 @@ export function mountWorkspace(element, actions) {
 
         const hasCamera = next.project.cameras.length > 0 && next.demo;
         camera.disabled = !hasCamera;
-        submit.title = hasCamera ? 'Save settings and view a sample result' : 'Save acquisition settings to this project';
+        submit.title = 'Save project settings and start a finite capture with Save TIFFs selected';
         resultItem.setAttribute('aria-disabled', String(!hasCamera));
         resultItem.title = hasCamera ? 'View an illustrative capture result' : 'Assign a sample camera to preview a capture.';
 

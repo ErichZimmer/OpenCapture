@@ -1,7 +1,8 @@
 # Acquisition TIFFs and frame index
 
 Each capture run gets a fresh `run_…` directory under the destination in
-its validated plan. The directory contains `frames.csv` and `images/`.
+its validated plan. A controller run contains `experiment.yaml`,
+`run.yaml`, `frames.csv` and `images/`.
 To open an indexed TIFF, join the run directory with the row's `path`.
 
 ## Saving and reading a frame
@@ -18,8 +19,9 @@ must be owned by the capture account and writable only by that account.
 A volume with fixed `0755` directory permissions meets this requirement
 when mounted with the capture account as owner.
 
-For a saved project, pass its `imageLayout` setting. YAML callers
-can omit the layout to use `Per camera`.
+The effective YAML records the project's `imageLayout` as `image_layout`.
+An input YAML may select `Single folder` or `Per camera`. Omitting the
+field selects `Per camera`. Replaying an effective YAML retains its layout.
 
 ```python
 from contextlib import closing
@@ -41,7 +43,7 @@ restored = read_frame(path)
 `pixels` is a two-dimensional NumPy array. Supply `uint8` for Mono8 and
 `uint16` for unpacked Mono10, Mono12, or Mono16. The TIFF stores one
 uncompressed grayscale image and preserves the original sample values,
-including higher-depth samples in their 16-bit container.
+including higher-depth samples in their 16-bit container. TIFF tag 270 (ImageDescription) contains JSON with the frame's index fields and the requested pixel format.
 
 ## Frame identity and filenames
 
@@ -55,20 +57,153 @@ from the single owner of the run. The writer records the supplied identity.
 | `single_exposure` or `autocorrelation` | `images/cam2/frame_000003.tif` | `images/cam2_frame_000003.tif` |
 | `A` | `images/cam2/pair_000003_a.tif` | `images/cam2_pair_000003_a.tif` |
 | `B` | `images/cam2/pair_000003_b.tif` | `images/cam2_pair_000003_b.tif` |
-| Unresolved A/B role at order 5 | `images/cam2/unpaired_000005.tif` | `images/cam2_unpaired_000005.tif` |
+| Unresolved frame at order 5 | `images/cam2/unpaired_000005.tif` | `images/cam2_unpaired_000005.tif` |
 
-For an unresolved A/B exposure, pass `exposure_role=None`. Pass the sample
+For an unresolved exposure, pass `exposure_role=None`. Pass the sample
 number if known, or `sample=None`. The filename uses acquisition order
 and the CSV leaves each unknown field empty.
 
 ## Publication and indexing
 
 Read `frames.csv` as UTF-8 CSV with the columns `path`, `camera_slot`,
-`acquisition_order`, `sample`, and `exposure_role`. Paths are relative
+`acquisition_order`, `sample`, `exposure_role`, `device_frame_id`, and
+`device_timestamp_ticks`. The last two fields are empty when unavailable.
+Camera timestamps are raw device ticks. Paths are relative
 to the run directory and use forward slashes in both layouts.
 
 The writer encodes a temporary sibling, publishes the complete TIFF at
 its final name, then appends the row. An encoding or publication failure
 leaves earlier images and index rows intact. A filename collision raises
 `FileExistsError`. An index I/O failure propagates to the controller and
-leaves the published TIFF available.
+leaves the published TIFF available. After a partial append, the writer
+truncates the index to the last committed row. If that repair fails,
+the next append restores the boundary. After any failed frame write,
+the controller also reconciles the final index before reporting counts.
+
+## Run metadata and partial samples
+
+`experiment.yaml` contains the resolved plan, including equipment profiles,
+the programmed sequence, camera serials and the expected frame counts.
+`run.yaml` initially records Preparing. The controller replaces it after
+draining and closing the devices. The final report records the run ID,
+state timestamps in UTC, device observations, faults and the outcome.
+For CLI simulations, `run.yaml` records `capture_source: simulated`.
+Other hosts can supply `capture_source` when constructing the controller.
+Its default is `unspecified`.
+
+The writer allocates the dataset and publishes both initial YAML files
+under separate five-second I/O deadlines before the controller opens a
+device. A setup timeout finalizes the run as failed and releases the host.
+The snapshot includes the directory once allocation has been acknowledged.
+For each slot, `received` counts delivered images and `saved` counts
+successful TIFF and index writes, including unpaired images.
+
+A completed sample has every required role from every assigned stream.
+In Double Exposure the controller waits for matching A and B frames
+on all cameras before publishing the sample. It keeps polling faster
+cameras for frames and faults while a peer catches up. Each camera can
+buffer up to 32 frames awaiting a match. Exceeding that limit or
+receiving an unexpected index or role stops the sequence. During drain,
+buffered frames can still match their peers after an alignment overflow.
+If a faster camera reports a conflicting or extra frame, earlier samples
+can still complete when the slower cameras supply matching evidence.
+Unresolved frames retain their per-camera acquisition order with empty
+sample and role fields. Completed TIFFs remain available after a stop or
+failure.
+
+Frames delivered before an ordered overtrigger or overflow can still
+complete a sample when their peers arrive. A separate fault notification
+has no position in the frame stream, so only samples already matched
+across all cameras retain their identities.
+
+An operator or observed physical stop records an abort. An overtrigger
+marks the run failed under both policies. The `stop` policy requests a
+device stop and `continue` keeps collecting. An explicit conflicting
+sample index or role still stops the sequence under either policy.
+A stop during preparation cancels the remaining setup. The controller
+also drains a camera whose arm acknowledgement was lost. It checks the
+device status after programming for both start modes and again before a
+software start. A fresh physical abort cancels the pending start. The
+controller reads the current device status before classifying interrupted
+frames or stream ends received in the same poll. An interrupted frame
+can supply just a sample index or exposure role. When the supplied field
+matches the expected exposure, the frame is saved as unpaired. A
+conflicting field is recorded as a fault. The operator can read
+progress and request a stop while a start acknowledgement is pending.
+
+After observing execution in free-run mode, the controller allows one
+programmed period per sample and warm-up trigger, plus five seconds for
+completion. Hardware-timed samples follow the external trigger source.
+After all frames arrive, the controller allows time for any programmed
+illumination remaining after the last camera edge, then five seconds
+for terminal status. Observing disarming or aborting starts the terminal
+wait immediately. The five-second stop confirmation window starts when
+the controller issues the command and includes acknowledgement time.
+
+After a terminal observation, each stream can deliver in-flight frames
+until it confirms the frame stream has ended and its diagnostic queue is
+empty. A failed finish signal is recorded and the controller continues
+reading recoverable frames as unpaired.
+If a camera read crosses the five-second drain deadline, its frames are
+saved as unpaired. The run fails and the controller allows another five
+seconds to recover buffered frames. If the device stop could not be
+confirmed, the controller disarms the cameras, reads their buffered frames
+as unpaired and keeps polling the synchronizer during recovery.
+A late terminal status gives the cameras a fresh five seconds to release
+buffered frames. Those frames are saved as unpaired and the original
+stop deadline fault stays in the report.
+
+One writer process publishes TIFFs and index rows in order. When at least
+64 writes are outstanding, the controller pauses frame reads. Each stream
+exposes pending overtrigger and overflow events through `read_event()` so
+the controller can still observe faults and stop the device. Time spent
+waiting for writer capacity is excluded from the camera drain window.
+After a terminal status, a camera delivering more than its planned count
+gets at most five more seconds to confirm its end. Writer backpressure
+does not extend that camera's extra-frame deadline. Other cameras can
+finish draining their planned frames.
+
+A lost writer connection or five seconds without a completed write
+records a failure and requests a device stop. After confirming writer
+exit, the controller recounts the complete rows in `frames.csv`,
+including any frame indexed before its acknowledgement was lost. It
+retains outstanding camera arrays. A replacement writer retries a frame
+only if both its row and its final TIFF are absent. It also saves frames
+released during drain. Writer shutdown allows five seconds each for
+graceful exit, termination and a hard kill, as needed.
+
+Index reconciliation and final report publication each have a five-second
+I/O deadline. If reconciliation fails, the saved
+counts reflect acknowledged writes and the report records the fault.
+If final report publication loses its acknowledgement, the controller
+reads back the intended report. A read error gets one more read on a
+fresh writer connection, with the same deadline per attempt. An exact
+match confirms publication. If the report differs or is absent, the
+controller attempts to publish a failure report and exposes the failure
+through the CLI and snapshot. Unavailable storage can leave the previous
+report on disk. A TIFF published before an interrupted index append
+stays in the dataset.
+
+Each new run checks for a fresh quiescent device before programming.
+Only observed execution, a confirmed idle finish and exact valid frame
+counts produce success.
+
+Host applications can keep one `AcquisitionController(roots, device_factory)`
+and submit a validated plan with `start(run_id, plan)`. The returned snapshot
+is immutable. Use `snapshot(run_id)` to read progress, `stop(run_id)` to
+request an operator stop and `wait(run_id)` to read the final outcome after
+cleanup. The controller accepts stops through device and frame draining.
+Once it freezes the outcome for final report publication, repeated intents
+return the current snapshot.
+
+A device, dataset, writer or host cleanup error finalizes the run with
+a failure. The controller keeps the reservation while cleanup is
+uncertain. Call `retry_cleanup(run_id)` on that controller after resolving
+the error. If the previous writer's exit was uncertain, cleanup confirms
+its exit and reconciles outstanding writes against `frames.csv` and the
+published TIFFs. While awaiting confirmation, the controller reads up to
+32 pending frames per disarmed camera. If that buffer fills, it keeps
+the camera sessions open. Cleanup resumes their drain after the writer
+can accept frames again. It saves retained frames whose files and rows
+are both absent, updates the counts in `run.yaml` and the snapshot, then
+releases the host. The final report retains the original failure.

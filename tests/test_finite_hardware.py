@@ -1,0 +1,192 @@
+import json
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+from uuid import uuid4
+
+import yaml
+
+from opencapture.acquisition_hardware import HardwareDevices
+from opencapture.app import create_app
+from opencapture.experiment import load_experiment
+from test_capture_adapters import SerialFixture
+from test_experiment import experiment_document
+
+
+class FirmwarePort(SerialFixture):
+    def __init__(self, overrides=None):
+        super().__init__()
+        self.values['*IDN'] = 'OpenPIV,OpenSync,XYZ,2'
+        self.is_open = True
+        self.overrides = overrides or {}
+
+    def write(self, data):
+        command = data.decode('ascii').split(';', 1)[0]
+        if command in self.overrides:
+            self.history.append(command)
+            self.response = self.overrides[command]
+            return
+
+        if command.endswith('?') and command.endswith(':BUF?'):
+            self.history.append(command)
+            parts = self.values[command[:-1]].split(',')
+            for index in range(1, len(parts), 2):
+                parts[index] = str(float(parts[index].removesuffix('US')) / 1_000_000)
+            parts.extend(['OFF', '0'] * ((12 - len(parts)) // 2))
+            self.response = (','.join(parts) + ';0,"No error"\r\n').encode('ascii')
+        elif command.endswith((':STAT 0', ':STAT 1')):
+            self.history.append(command)
+            name, setting = command.split()
+            self.values[name] = setting
+            self.response = b'0,"No error"\r\n'
+        else:
+            super().write(data)
+
+    def close(self):
+        self.is_open = False
+
+
+class FiniteHardwareTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.document = experiment_document()
+        self.document['destination'] = {'root': 'projects', 'folder': ''}
+        self.document['opensync']['device'] = 'opensync:XYZ'
+        self.document['capture'].update(samples=2, repetition_frequency_hz=5)
+        self.devices = [{
+            'id': 'opensync:XYZ',
+            'identity': 'OpenPIV,OpenSync,XYZ,2',
+            'port': 'COM17',
+        }]
+        self.scan = patch(
+            'opencapture.acquisition_hardware.scan_opensync',
+            return_value=(self.devices, []),
+        ).start()
+        self.addCleanup(patch.stopall)
+
+    def plan(self):
+        path = self.root / 'plan.yaml'
+        path.write_text(yaml.safe_dump(self.document), encoding='utf-8')
+        return load_experiment(path, {'projects': self.root}).as_dict()
+
+    def apply(self, port, log):
+        with patch('opencapture.acquisition_hardware.Serial', return_value=port) as connect:
+            devices = HardwareDevices('opensync:XYZ', log)
+            connect.assert_called_once_with('COM17', baudrate=19200, timeout=0.75, write_timeout=0.75)
+            devices.apply_idle(self.plan())
+
+    def test_finite_period_buffers_and_actual_queries_all_modes(self):
+        for mode, camera_edges, light_pulses in (
+            ('double_exposure_ab', 2, 2),
+            ('autocorrelation', 1, 2),
+            ('single_exposure', 1, 1),
+        ):
+            with self.subTest(mode=mode):
+                self.document['capture']['mode'] = mode
+                if mode == 'autocorrelation':
+                    self.document['capture']['interframe_us'] = 60
+                port = FirmwarePort()
+                log = []
+                self.apply(port, log)
+
+                period = next(row for row in log if row['command'] == ':PULS0:PER?')
+                self.assertEqual(period['comparison'], 'match')
+                self.assertEqual(period['requested'], '200000US')
+                self.assertEqual(period['raw'], ['0.2;0,"No error"'])
+                self.assertEqual(period['reply_unit'], 's')
+                self.assertEqual(log[0]['reply'], self.devices[0]['identity'])
+                self.assertEqual(port.values[':PULS0:BCO'], '2')
+                for channel, count in ((1, light_pulses), (2, camera_edges)):
+                    self.assertEqual(port.values[f':PULS{channel}:BUF'].split(',').count('ON'), count)
+                    self.assertEqual(port.values[f':PULS{channel}:BCO'], '2')
+
+                self.assertNotIn(':DEV:START', port.history)
+                self.assertNotIn(':DEV:STOP', port.history)
+                self.assertFalse(port.is_open)
+
+    def test_period_mismatch_unsupported_and_timeout_gate_start(self):
+        for reply, comparison in (
+            (b'200000;0,"No error"\r\n', 'mismatch'),
+            (b'-113,"Undefined header"\r\n', 'unsupported'),
+            (b'', None),
+        ):
+            with self.subTest(reply=reply):
+                port = FirmwarePort({':PULS0:PER?': reply})
+                log = []
+                with self.assertRaises(RuntimeError):
+                    self.apply(port, log)
+
+                period = next(row for row in log if row['command'] == ':PULS0:PER?')
+                self.assertEqual(period.get('comparison'), comparison)
+                self.assertEqual(period['raw'], [reply.decode().strip()])
+                self.assertNotIn(':DEV:START', port.history)
+                self.assertFalse(port.is_open)
+
+    def test_refuse_changed_identity_and_busy_sync(self):
+        for command, answer in (
+            ('*IDN?', b'OpenPIV,OpenSync,OTHER,2;0,"No error"\r\n'),
+            (':DEV:STAT?', b'RUNNING;0,"No error"\r\n'),
+        ):
+            with self.subTest(command=command):
+                port = FirmwarePort({command: answer})
+                with self.assertRaises(RuntimeError):
+                    self.apply(port, [])
+                self.assertFalse(any(cmd.startswith(':PULS') for cmd in port.history))
+                self.assertFalse(port.is_open)
+
+    def test_browser_apply_and_run_report_period_fault_without_start(self):
+        options = {
+            'profile_root': self.root / 'profiles',
+            'capture_lock': self.root / 'host.lock',
+        }
+        projects = self.root / 'projects'
+        demo = create_app(projects, demo=True, **options).test_client()
+        url = '/api/projects/jet-experiment'
+        workspace = demo.get(url).get_json()
+        folder = Path(workspace['projectPath'])
+        catalog = folder / 'opensync.json'
+        definitions = json.loads(catalog.read_bytes())
+        definitions['devices'][0]['serial'] = 'XYZ'
+        catalog.write_text(json.dumps(definitions), encoding='utf-8')
+
+        settings = workspace['project']['acquisition']
+        settings.update(mode='single_exposure', sampleCount=2)
+        saved = demo.put(
+            url + '/acquisition',
+            json={'revision': workspace['project']['revision'], 'acquisition': settings},
+        ).get_json()
+        client = create_app(projects, inventory=Mock(), **options).test_client()
+        body = {'revision': saved['project']['revision']}
+        override = {':PULS0:PER?': b'0.02;0,"No error"\r\n'}
+        ports = [FirmwarePort(override), FirmwarePort(override)]
+
+        with patch('opencapture.acquisition_hardware.Serial', side_effect=ports):
+            applied = client.post(url + '/capture/apply', json=body).get_json()
+            self.assertFalse(applied['ready'])
+            actual = next(row for row in applied['commands'] if row['command'] == ':PULS0:PER?')
+            self.assertEqual(actual['comparison'], 'mismatch')
+            self.assertEqual(actual['reply'], '0.02')
+            self.assertEqual(actual['requested'], '1000000US')
+            self.assertEqual(client.get(url + '/capture/current').get_json(), {})
+
+            run_url = url + '/capture/' + str(uuid4())
+            self.assertEqual(client.post(run_url, json=body).status_code, 201)
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                status = client.get(run_url).get_json()
+                if status['state'] == 'Finalized':
+                    break
+                time.sleep(0.03)
+
+        self.assertEqual(status['outcome'], 'failure', status)
+        self.assertTrue(any('PER?' in fault for fault in status['faults']))
+        for port in ports:
+            self.assertNotIn(':DEV:START', port.history)
+            self.assertFalse(port.is_open)
+
+        report = yaml.safe_load((Path(status['output_directory']) / 'run.yaml').read_bytes())
+        self.assertIn(actual, report['opensync_apply'])

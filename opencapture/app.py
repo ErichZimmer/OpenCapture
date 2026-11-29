@@ -1,18 +1,21 @@
 import os
-import tempfile
 import uuid
+from io import BytesIO
 from pathlib import Path
 
 from filelock import Timeout
 from flask import Flask, jsonify, render_template, request, send_file
+from PIL import Image
 from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 
+from .acquisition_api import acquisition_routes
 from .adapter_registry import AdapterRegistry
 from .calibration import CalibrationService
 from .calibration_api import calibration_routes
 from .capture_rig import FixtureRig
 from .discovery import DeviceInventory, basler_producers
 from .folder_picker import DesktopPicker
+from .host import capture_lock_path
 from .profile_library import ProfileLibrary
 from .project_folders import browse_directory, child_folders, default_project_root, outside_state
 from .store import MAX_RECORD_BYTES, ProjectStore
@@ -74,15 +77,7 @@ def create_app(
     requested_root = project_root or os.environ.get('OPENCAPTURE_PROJECT_ROOT') or default_root
     root = outside_state(requested_root, home_state)
 
-    capture_lock = (
-        capture_lock
-        or os.environ.get('OPENCAPTURE_HOST_LOCK')
-        or Path(tempfile.gettempdir()) / 'opencapture-acquisition.lock'
-    )
-    capture_lock = Path(capture_lock).expanduser().resolve()
-    if capture_lock.is_relative_to(home_state):
-        message = 'Choose a capture-host lock path outside the OpenCapture app-data folder.'
-        raise ProjectError(message, 403)
+    capture_lock = capture_lock_path(capture_lock, home_state)
 
     profile_root = profile_root or os.environ.get('OPENCAPTURE_PROFILE_ROOT')
     if demo and not profile_root:
@@ -109,6 +104,7 @@ def create_app(
     picker = DesktopPicker()
     calibration = CalibrationService(projects, capture_rig, capture_lock)
     app.register_blueprint(calibration_routes(calibration, project_payload))
+    app.register_blueprint(acquisition_routes(projects, capture_lock, demo, project_payload))
 
     @app.get('/')
     def workspace():
@@ -229,6 +225,16 @@ def create_app(
         path = projects.data_path(identifier, request.args.get('path', ''))
         if not path.is_file() or path.suffix.lower() not in ('.tif', '.tiff'):
             raise ProjectError('Unknown project image.', 404)
+
+        if request.args.get('view') == '1':
+            return render_template('image.html', filename=path.name, relative=request.args['path'])
+        if request.args.get('preview') == '1':
+            with Image.open(path) as image:
+                image.thumbnail((1280, 960))
+                encoded = BytesIO()
+                image.save(encoded, format='PNG')
+            encoded.seek(0)
+            return send_file(encoded, mimetype='image/png')
 
         return send_file(path, as_attachment=True)
 

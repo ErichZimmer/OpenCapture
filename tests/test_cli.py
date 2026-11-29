@@ -1,10 +1,18 @@
 import copy
+import csv
+import ctypes
 import io
 import json
+import multiprocessing
 import os
+import signal
+import subprocess
+import sys
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -12,9 +20,105 @@ from unittest.mock import patch
 import yaml
 
 from opencapture.__main__ import main
+from opencapture.acquisition import AcquisitionController, _serve_writer
 from opencapture.adapter_registry import AdapterRegistry
+from opencapture.dataset import RunDataset, read_frame
+from opencapture.simulated_acquisition import SimulatedDevices
 from opencapture.user_state import UserState
+from tests.test_acquisition import LostReportAcknowledgement, instrument_writer
 from tests.test_experiment import experiment_document, redirected_app_data
+
+
+def interrupt_console(cli_pid):
+    if os.name == 'nt':
+        members = (ctypes.c_ulong * 8)()
+        count = ctypes.windll.kernel32.GetConsoleProcessList(members, len(members))
+        if set(members[:count]) != {cli_pid, os.getpid()}:
+            raise RuntimeError('The CLI and writer need an isolated test console.')
+        os.kill(0, signal.CTRL_C_EVENT)
+    else:
+        if os.getpgrp() != cli_pid:
+            raise RuntimeError('The CLI needs its own test process group.')
+        os.killpg(cli_pid, signal.SIGINT)
+
+
+def interrupt_first_write(cli_pid, draining, repeated, identity):
+    if identity['acquisition_order'] != 1:
+        return
+
+    interrupt_console(cli_pid)
+    if not draining.wait(5):
+        raise RuntimeError('The CLI did not reach camera drain during the write.')
+
+    interrupt_console(cli_pid)
+    if not repeated.wait(5):
+        raise RuntimeError('The CLI did not handle the second console interrupt.')
+
+
+def interrupt_before_ready(cli_pid, interrupted, connection, dataset):
+    if not interrupted.is_set():
+        interrupted.set()
+        interrupt_console(cli_pid)
+        threading.Event().wait(3)
+        raise AssertionError('The writer survived the test console interrupt.')
+
+    _serve_writer(connection, dataset)
+
+
+def run_startup_interrupt_fixture():
+    interrupted = multiprocessing.get_context('spawn').Event()
+    writer = partial(interrupt_before_ready, os.getpid(), interrupted)
+    with patch('opencapture.acquisition._serve_writer', writer):
+        return main(sys.argv[1:])
+
+
+def run_interrupt_fixture():
+    processes = multiprocessing.get_context('spawn')
+    draining = processes.Event()
+    repeated = processes.Event()
+    interrupt = partial(interrupt_first_write, os.getpid(), draining, repeated)
+    stops = []
+    interrupts = []
+
+    def console_interrupt(signum, frame):
+        interrupts.append(signum)
+        if len(interrupts) == 2:
+            repeated.set()
+        signal.default_int_handler(signum, frame)
+
+    class ObservableDevices(SimulatedDevices):
+        def stop(self):
+            stops.append(self.state)
+            super().stop()
+
+        def status(self):
+            status = super().status()
+            if status == 'ABORTED':
+                draining.set()
+            return status
+
+    previous = signal.signal(signal.SIGINT, console_interrupt)
+    try:
+        with (
+            instrument_writer(before=interrupt),
+            patch('opencapture.__main__.SimulatedDevices', ObservableDevices),
+        ):
+            code = main(sys.argv[1:])
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+    if len(stops) != 1 or len(interrupts) != 2:
+        raise AssertionError('Two console interrupts must result in one device stop.')
+    return code
+
+
+class UnavailableFirstReadback(LostReportAcknowledgement):
+    def report_matches(self, report):
+        if not self.read_failed.is_set():
+            self.read_failed.set()
+            raise OSError('Transient report read failure.')
+
+        return super().report_matches(report)
 
 
 class CommandTests(unittest.TestCase):
@@ -26,6 +130,256 @@ class CommandTests(unittest.TestCase):
         self.destination.mkdir()
         self.path = self.root / 'experiment.yaml'
         self.argv = ['validate', str(self.path), '--projects', str(self.root)]
+
+    def test_run_all_modes_with_four_camera_streams(self):
+        document = experiment_document()
+        prototype = document['cameras'].pop()
+        for index in range(4):
+            slot = f'cam{index}'
+            camera = {**copy.deepcopy(prototype), 'alias': slot, 'serial': f'S{index}'}
+            document['cameras'].append(camera)
+            document['opensync']['outputs'][index + 1] = f'camera-{index}'
+        document['cameras'][2]['pixel_format'] = 'Mono12'
+
+        for mode, spacing, roles in (
+            ('double_exposure_ab', 400, ['A', 'B']),
+            ('single_exposure', None, ['single_exposure']),
+            ('autocorrelation', 60, ['autocorrelation']),
+        ):
+            with self.subTest(mode=mode):
+                document['capture'].update(mode=mode, samples=2, interframe_us=spacing)
+                self.path.write_text(yaml.safe_dump(document), encoding='utf-8')
+                args = ['run', str(self.path), '--simulate', '--projects', str(self.root)]
+                run = subprocess.run(
+                    [sys.executable, '-B', '-m', 'opencapture', *args],
+                    env={**os.environ, 'OPENCAPTURE_HOST_LOCK': str(self.root / 'host.lock')},
+                    capture_output=True,
+                    text=True,
+                    timeout=45,
+                )
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+                lines = run.stdout.splitlines()
+                run_id = lines[0].removeprefix('Run ')
+                self.assertIn('Finalized success 2/2', lines)
+                folder = Path(lines[-1].removeprefix('Output directory: '))
+                self.assertEqual(folder.parent, self.destination.resolve())
+
+                effective = yaml.safe_load((folder / 'experiment.yaml').read_bytes())
+                self.assertEqual(effective['sequence']['frame_roles'], roles)
+                report = yaml.safe_load((folder / 'run.yaml').read_bytes())
+                self.assertEqual(report['run_id'], run_id)
+                self.assertEqual(report['capture_source'], 'simulated')
+                self.assertEqual(report['outcome'], 'success')
+                phases = ['Preparing', 'Armed', 'Acquiring', 'Draining', 'Finalized']
+                self.assertEqual(list(report['timestamps']), phases)
+
+                with (folder / 'frames.csv').open(encoding='utf-8', newline='') as index_file:
+                    rows = list(csv.DictReader(index_file))
+                self.assertEqual(len(rows), 4 * 2 * len(roles))
+                for index in range(4):
+                    slot = f'cam{index}'
+                    camera = report['cameras'][slot]
+                    self.assertEqual(camera['serial'], f'S{index}')
+                    count = 2 * len(roles)
+                    counts = [camera[key] for key in ('expected', 'received', 'saved')]
+                    self.assertEqual(counts, [count] * 3)
+
+                    stream = [row for row in rows if row['camera_slot'] == slot]
+                    self.assertEqual(len(stream), count)
+                    for order, row in enumerate(stream, 1):
+                        offset, role_index = divmod(order - 1, len(roles))
+                        sample = offset + 1
+                        self.assertEqual(row['acquisition_order'], str(order))
+                        self.assertEqual(row['sample'], str(sample))
+                        self.assertEqual(row['exposure_role'], roles[role_index])
+
+                        pixels = read_frame(folder / row['path'])
+                        peak = 4095 if index == 2 else 255
+                        self.assertEqual(pixels.tolist(), [[index, sample], [order, peak]])
+
+    def test_cli_exit_agrees_with_report_after_lost_acknowledgement(self):
+        self.path.write_text(yaml.safe_dump(experiment_document()), encoding='utf-8')
+        args = ['run', str(self.path), '--simulate', '--projects', str(self.root)]
+        with (
+            instrument_writer(LostReportAcknowledgement),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(main(args), 0)
+
+        (folder,) = self.destination.iterdir()
+        report = yaml.safe_load((folder / 'run.yaml').read_bytes())
+        self.assertIn(f"Run {report['run_id']}", output.getvalue())
+        self.assertIn('Finalized success', output.getvalue())
+        self.assertEqual(report['outcome'], 'success')
+
+    def test_committed_report_survives_one_transient_readback_error(self):
+        self.path.write_text(yaml.safe_dump(experiment_document()), encoding='utf-8')
+        args = ['run', str(self.path), '--simulate', '--projects', str(self.root)]
+        controller = AcquisitionController(
+            {'projects': self.root},
+            SimulatedDevices,
+            self.root / 'host.lock',
+        )
+        read_failed = multiprocessing.get_context('spawn').Event()
+
+        with (
+            instrument_writer(UnavailableFirstReadback, read_failed=read_failed),
+            patch('opencapture.__main__.AcquisitionController', return_value=controller),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(main(args), 0)
+
+        self.assertTrue(read_failed.is_set())
+        (folder,) = self.destination.iterdir()
+        report = yaml.safe_load((folder / 'run.yaml').read_bytes())
+        final = controller.snapshot(report['run_id'])
+        self.assertEqual(final.outcome, 'success')
+        self.assertEqual(report['outcome'], final.outcome)
+        self.assertEqual(report['faults'], list(final.faults))
+        self.assertIn('Finalized success', output.getvalue())
+        self.assertFalse(controller.host.is_locked)
+
+    def test_dataset_close_failure_agrees_with_cli_snapshot_and_report(self):
+        self.path.write_text(yaml.safe_dump(experiment_document()), encoding='utf-8')
+        args = ['run', str(self.path), '--simulate', '--projects', str(self.root)]
+        controller = AcquisitionController(
+            {'projects': self.root},
+            SimulatedDevices,
+            self.root / 'host.lock',
+        )
+        close = RunDataset.close
+
+        def lost_close_acknowledgement(dataset):
+            close(dataset)
+            raise OSError('dataset close acknowledgement lost')
+
+        with (
+            patch('opencapture.__main__.AcquisitionController', return_value=controller),
+            patch.object(RunDataset, 'close', lost_close_acknowledgement),
+            redirect_stdout(io.StringIO()) as output,
+            redirect_stderr(io.StringIO()) as errors,
+        ):
+            self.assertEqual(main(args), 1)
+
+        (folder,) = self.destination.iterdir()
+        report = yaml.safe_load((folder / 'run.yaml').read_bytes())
+        snapshot = controller.snapshot(report['run_id'])
+        self.assertIn('Finalized failure', output.getvalue())
+        self.assertIn('dataset close acknowledgement lost', errors.getvalue())
+        self.assertEqual(snapshot.outcome, 'failure')
+        self.assertEqual(report['outcome'], snapshot.outcome)
+        self.assertEqual(report['faults'], list(snapshot.faults))
+        controller.retry_cleanup(snapshot.run_id)
+        self.assertFalse(controller.host.is_locked)
+
+    def test_finalized_failure_returns_nonzero_and_reports_the_cause(self):
+        self.path.write_text(yaml.safe_dump(experiment_document()), encoding='utf-8')
+        args = ['run', str(self.path), '--simulate', '--projects', str(self.root)]
+        with (
+            patch('opencapture.__main__.SimulatedDevices') as devices,
+            redirect_stdout(io.StringIO()) as output,
+            redirect_stderr(io.StringIO()) as errors,
+        ):
+            devices.return_value.status.return_value = 'PROGRAM FAILURE'
+            self.assertEqual(main(args), 1)
+
+        self.assertIn('Finalized failure', output.getvalue())
+        self.assertIn('PROGRAM FAILURE', errors.getvalue())
+        devices.return_value.start.assert_not_called()
+
+    def run_console_interrupt(self, fixture_name):
+        document = experiment_document()
+        document['capture']['repetition_frequency_hz'] = 0.25
+        self.path.write_text(yaml.safe_dump(document), encoding='utf-8')
+
+        if os.name == 'nt':
+            startup = subprocess.STARTUPINFO()
+            startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startup.wShowWindow = subprocess.SW_HIDE
+            console = {
+                'creationflags': subprocess.CREATE_NEW_CONSOLE,
+                'startupinfo': startup,
+            }
+        else:
+            console = {'start_new_session': True}
+
+        fixture = (
+            f'from tests.test_cli import {fixture_name}\n'
+            f'raise SystemExit({fixture_name}())'
+        )
+        return subprocess.run(
+            [
+                sys.executable,
+                '-B',
+                '-c',
+                fixture,
+                'run',
+                str(self.path),
+                '--simulate',
+                '--projects',
+                str(self.root),
+            ],
+            env={**os.environ, 'OPENCAPTURE_HOST_LOCK': str(self.root / 'host.lock')},
+            capture_output=True,
+            text=True,
+            timeout=30,
+            **console,
+        )
+
+    def test_interrupt_before_writer_ready_aborts_and_releases_host(self):
+        run = self.run_console_interrupt('run_startup_interrupt_fixture')
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertIn('Finalized abort', run.stdout, run.stderr)
+        self.assertNotIn('Acquiring', run.stdout)
+        self.assertEqual(list(self.destination.rglob('*.tif')), [])
+
+        controller = AcquisitionController(
+            {'projects': self.root},
+            SimulatedDevices,
+            self.root / 'host.lock',
+        )
+        with controller.host:
+            self.assertTrue(controller.host.is_locked)
+
+    def test_repeated_terminal_interrupts_drain_one_operator_abort(self):
+        run = self.run_console_interrupt('run_interrupt_fixture')
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertIn('Finalized abort', run.stdout, run.stderr)
+
+        (folder,) = self.destination.iterdir()
+        self.assertIn(f'Output directory: {folder}', run.stdout)
+        report = yaml.safe_load((folder / 'run.yaml').read_bytes())
+        self.assertEqual(report['abort_source'], 'operator')
+        self.assertEqual(report['faults'], [])
+        self.assertEqual(report['completed_samples'], 1)
+        with (folder / 'frames.csv').open(encoding='utf-8', newline='') as index:
+            rows = list(csv.DictReader(index))
+        self.assertEqual([row['exposure_role'] for row in rows], ['A', 'B'])
+        for row in rows:
+            self.assertEqual(read_frame(folder / row['path'])[0, 1], 1)
+
+    def test_interrupt_during_launch_reports_finalized_abort(self):
+        self.path.write_text(yaml.safe_dump(experiment_document()), encoding='utf-8')
+        args = ['run', str(self.path), '--simulate', '--projects', str(self.root)]
+        launch = threading.Thread.start
+
+        def interrupt(worker):
+            launch(worker)
+            if threading.current_thread() is threading.main_thread():
+                raise KeyboardInterrupt
+
+        with (
+            patch.object(threading.Thread, 'start', interrupt),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(main(args), 1)
+
+        (folder,) = self.destination.iterdir()
+        report = yaml.safe_load((folder / 'run.yaml').read_bytes())
+        self.assertEqual(report['abort_source'], 'operator')
+        self.assertIn('Finalized abort', output.getvalue())
+        self.assertIn(f'Output directory: {folder}', output.getvalue())
 
     def test_validate_modes_with_no_acquisition_or_dataset_writes(self):
         document = experiment_document()

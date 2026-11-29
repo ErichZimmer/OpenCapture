@@ -1,0 +1,180 @@
+import base64
+import csv
+import json
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from io import BytesIO
+from pathlib import Path
+from unittest.mock import patch
+from uuid import uuid4
+
+import yaml
+from PIL import Image
+
+from opencapture.app import create_app
+from opencapture.experiment import load_experiment
+from opencapture.simulated_acquisition import SimulatedDevices
+
+
+class CaptureWorkflowTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        self.app = create_app(
+            root / 'projects',
+            profile_root=root / 'profiles',
+            capture_lock=root / 'host.lock',
+            demo=True,
+        )
+        self.client = self.app.test_client()
+        self.project = '/api/projects/jet-experiment'
+        workspace = self.client.get(self.project).get_json()
+        self.folder = Path(workspace['projectPath'])
+        self.settings = workspace['project']['acquisition']
+        self.settings.update(interframeUs=500, sampleCount=2, repetitionFrequencyHz=5)
+        self.revision = workspace['project']['revision']
+        self.save()
+
+    def save(self):
+        response = self.client.put(
+            self.project + '/acquisition',
+            json={'revision': self.revision, 'acquisition': self.settings},
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.revision = response.get_json()['project']['revision']
+
+    def start(self, **options):
+        url = self.project + '/capture/' + str(uuid4())
+        response = self.client.post(url, json={'revision': self.revision, **options})
+        self.assertEqual(response.status_code, 201, response.data)
+        return url
+
+    def wait(self, url, predicate):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            response = self.client.get(url)
+            self.assertEqual(response.status_code, 200, response.data)
+            status = response.get_json()
+            if predicate(status):
+                return status
+            time.sleep(0.03)
+        self.fail(f'Capture wait timed out: {status}')
+
+    def test_open_indexed_image_and_replay_effective_yaml(self):
+        apply = self.client.post(
+            self.project + '/capture/apply', json={'revision': self.revision},
+        ).get_json()
+        self.assertTrue(apply['ready'])
+        self.assertEqual(apply['source'], 'simulated')
+        self.assertEqual(apply['commands'], [])
+        current = self.client.get(self.project + '/capture/current').get_json()
+        self.assertEqual(current, {})
+
+        url = self.start()
+        status = self.wait(url, lambda row: row['state'] == 'Finalized')
+        self.assertEqual(status['outcome'], 'success', status['faults'])
+        folder = Path(status['output_directory'])
+        snapshot = folder / 'experiment.yaml'
+        replay = load_experiment(snapshot, {'projects': self.folder})
+        self.assertEqual(replay.as_dict(), yaml.safe_load(snapshot.read_bytes()))
+        self.assertEqual(replay.as_dict()['image_layout'], 'Single folder')
+
+        with (folder / 'frames.csv').open(newline='') as stream:
+            rows = list(csv.DictReader(stream))
+        self.assertEqual(len(rows), 4)
+        image_url = self.project + '/file'
+        selection = {'path': status['image']}
+        for view, media_type in (('1', 'text/html'), ('', 'image/tiff')):
+            response = self.client.get(
+                image_url, query_string={**selection, 'view': view},
+            )
+            self.assertEqual(response.mimetype, media_type)
+            if view:
+                self.assertIn(b'Download original TIFF', response.data)
+            else:
+                with Image.open(BytesIO(response.data)) as image:
+                    self.assertEqual(image.getpixel((1, 1)), 255)
+                    metadata = json.loads(image.tag_v2[270])
+                    for key in rows[0]:
+                        value = metadata[key]
+                        self.assertEqual('' if value is None else str(value), rows[0][key])
+            response.close()
+
+        preview = self.client.get(image_url, query_string={**selection, 'preview': '1'})
+        self.assertEqual(preview.mimetype, 'image/png')
+        preview.close()
+
+        cli = subprocess.run(
+            [
+                sys.executable,
+                '-B',
+                '-m',
+                'opencapture',
+                'run',
+                str(snapshot),
+                '--simulate',
+                '--projects',
+                str(self.folder),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=45,
+        )
+        self.assertEqual(cli.returncode, 0, cli.stdout + cli.stderr)
+        replay_folder = Path(cli.stdout.split('Output directory: ')[-1].strip())
+        self.assertNotEqual(replay_folder, folder)
+        frame_index = (folder / 'frames.csv').read_bytes()
+        self.assertEqual((replay_folder / 'frames.csv').read_bytes(), frame_index)
+        for row in rows:
+            image = Path(row['path'])
+            self.assertEqual((replay_folder / image).read_bytes(), (folder / image).read_bytes())
+
+    def test_focus_feedback_reconnect_stop_and_release(self):
+        url = self.start(focus_camera='cam0')
+        try:
+            status = self.wait(url, lambda row: row.get('focus') or row['outcome'])
+            self.assertIn('focus', status, status['faults'])
+            focus = status['focus']
+            self.assertGreater(focus['score'], 0)
+            with Image.open(BytesIO(base64.b64decode(focus['png']))) as image:
+                self.assertEqual(image.format, 'PNG')
+
+            latest = self.app.test_client().get(self.project + '/capture/current').get_json()
+            self.assertEqual(latest['sharpness']['run_id'], status['run_id'])
+            denied = self.client.post(
+                self.project + '/capture/' + str(uuid4()),
+                json={'revision': self.revision},
+            )
+            self.assertEqual(denied.status_code, 409)
+            self.assertEqual(self.client.post(url + '/close', json={}).status_code, 409)
+        finally:
+            self.client.post(url + '/stop', json={})
+            final = self.wait(url, lambda row: row['state'] == 'Finalized')
+            self.assertEqual(self.client.post(url + '/close', json={}).status_code, 204)
+
+        self.assertEqual(final['outcome'], 'abort')
+        self.assertTrue(final['terminal_confirmed'])
+        self.assertFalse(Path(final['output_directory']).exists())
+        other = self.start(start='physical')
+        self.assertEqual(self.wait(other, lambda row: row['outcome'])['outcome'], 'success')
+
+    def test_run_identity_and_fault_reconnect(self):
+        class Disconnected(SimulatedDevices):
+            def open_camera(self, assignment):
+                raise RuntimeError('Camera cable disconnected')
+
+        token = str(uuid4())
+        url = self.project + '/capture/' + token
+        with patch.object(SimulatedDevices, 'open_camera', Disconnected.open_camera):
+            self.client.post(url, json={'revision': self.revision})
+            final = self.wait(url, lambda row: row['state'] == 'Finalized')
+
+        self.assertEqual(final['outcome'], 'failure')
+        self.assertIn('Camera cable disconnected', ' '.join(final['faults']))
+        repeated = self.client.post(url, json={'revision': self.revision}).get_json()
+        self.assertEqual(repeated['output_directory'], final['output_directory'])
+        self.assertEqual(self.client.get(url.replace(token, str(uuid4()))).status_code, 404)

@@ -103,6 +103,7 @@ async function verifyInterframeControl(page) {
     const afterKeyboard = await (await page.request.get(projectUrl.href)).json();
     assert.equal(afterKeyboard.project.revision, initial.project.revision);
 
+    await page.getByRole('checkbox', {name: 'Save TIFFs'}).uncheck();
     for (const [label, disabled] of [
         ['Single exposure', true],
         ['Autocorrelation', false],

@@ -22,6 +22,13 @@ class BaslerAdapter:
         self.deadline = None
 
     def open(self, cameras):
+        for record in cameras:
+            if record['serial'] not in self.wiring['cameras']:
+                raise RuntimeError(f"No calibration wiring for Basler serial {record['serial']}.")
+
+        self.open_devices(cameras)
+
+    def open_devices(self, cameras, *, camera_events=False):
         factory = self.pylon.TlFactory.GetInstance()
         detected = {info.GetSerialNumber(): info for info in factory.EnumerateDevices()}
         self.snapshots = tempfile.TemporaryDirectory(prefix='opencapture-camera-settings-')
@@ -29,8 +36,8 @@ class BaslerAdapter:
         for index, record in enumerate(cameras):
             device = record['deviceId']
             serial = record['serial']
-            if serial not in self.wiring['cameras'] or serial not in detected:
-                message = f'Basler serial {serial} is unavailable or has no calibration wiring.'
+            if serial not in detected:
+                message = f'Basler serial {serial} is unavailable through pypylon.'
                 raise RuntimeError(message)
 
             sdk_device = factory.CreateDevice(detected[serial])
@@ -45,17 +52,21 @@ class BaslerAdapter:
                 self.pylon.RegistrationMode_ReplaceAll,
                 self.pylon.Cleanup_Delete,
             )
+            if camera_events:
+                camera.GrabCameraEvents.SetValue(True)
             camera.Open()
 
             snapshot = Path(self.snapshots.name) / f'camera-{index}.pfs'
             self.pylon.FeaturePersistence.Save(str(snapshot), camera.GetNodeMap())
             self.settings[device] = snapshot
 
-            if camera.PixelFormat.Value not in ('Mono8', 'Mono10', 'Mono12', 'Mono16'):
+            monochrome = ('Mono8', 'Mono10', 'Mono12', 'Mono16')
+            if self.wiring is not None and camera.PixelFormat.Value not in monochrome:
                 message = f'{serial} requires an unpacked monochrome pixel format.'
                 raise RuntimeError(message)
 
-            camera.ExposureAuto.SetValue('Off')
+            if camera.GetNodeMap().GetNode('ExposureAuto') is not None:
+                camera.ExposureAuto.SetValue('Off')
             camera.ExposureMode.SetValue('Timed')
             camera.AcquisitionMode.SetValue('Continuous')
 

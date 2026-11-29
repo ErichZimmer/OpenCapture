@@ -2,19 +2,23 @@ import argparse
 import json
 import os
 import sys
-import tempfile
 from importlib import import_module
 from pathlib import Path
+from uuid import uuid4
 
 from filelock import Timeout
 
+from .acquisition import AcquisitionController
+from .acquisition_hardware import HardwareDevices
 from .adapter_registry import ADAPTER_EXPORTS, AdapterRegistry
 from .app import create_app
 from .capture_rig import BaslerOpenSyncRig, FixtureRig
 from .discovery import DeviceInventory
 from .experiment import load_experiment
 from .hardware import hardware_rig_factory
-from .project_folders import app_data_root, default_project_root, outside_state
+from .host import capture_lock_path
+from .project_folders import app_data_root, default_project_root
+from .simulated_acquisition import SimulatedDevices
 from .store import ROOT
 from .user_state import MANIFEST, UserState
 from .validation import ProjectError
@@ -25,12 +29,21 @@ def main(argv=None):
     commands = parser.add_subparsers(dest='command', required=True)
     serve = commands.add_parser('serve', help='open the local project workspace')
     validate = commands.add_parser('validate', help='print a resolved experiment plan')
-    validate.add_argument('experiment', metavar='experiment.yaml')
-    validate.add_argument(
-        '--projects',
-        metavar='DIRECTORY',
-        help='authorized capture root',
+    run = commands.add_parser('run', help='record a finite Basler and OpenSync capture')
+
+    run.add_argument(
+        '--simulate',
+        action='store_true',
+        help='use deterministic simulated devices',
     )
+    for command in (validate, run):
+        command.add_argument('experiment', metavar='experiment.yaml')
+        command.add_argument(
+            '--projects',
+            metavar='DIRECTORY',
+            help='authorized capture root',
+        )
+
     commands.add_parser('devices', help='list devices using identification queries')
     _serve_options(serve)
 
@@ -41,13 +54,17 @@ def main(argv=None):
     args = parser.parse_args(arguments)
 
     try:
-        if args.command == 'validate':
+        if args.command in ('validate', 'run'):
             root = (
                 args.projects
                 or os.environ.get('OPENCAPTURE_PROJECT_ROOT')
                 or default_project_root(app_data_root())
             )
-            plan = load_experiment(args.experiment, {ROOT['id']: root})
+            roots = {ROOT['id']: root}
+            plan = load_experiment(args.experiment, roots)
+            if args.command == 'run':
+                return _run_capture(plan, roots, args.simulate)
+
             print(json.dumps(plan.as_dict(), indent=2))
         elif args.command == 'devices':
             print(json.dumps(_discover_devices(), indent=2))
@@ -57,6 +74,54 @@ def main(argv=None):
         parser.error(str(error))
 
 
+def _run_capture(plan, roots, simulate):
+    controller = AcquisitionController(
+        roots,
+        SimulatedDevices if simulate else HardwareDevices,
+        capture_source='simulated' if simulate else 'hardware',
+    )
+    run_id = str(uuid4())
+    print(f'Run {run_id}', flush=True)
+
+    snapshot = None
+    previous = None
+    stop_pending = False
+    while True:
+        try:
+            if stop_pending:
+                snapshot = controller.stop(run_id)
+                stop_pending = False
+            elif snapshot is None:
+                snapshot = controller.start(run_id, plan)
+
+            if snapshot.state == 'Finalized':
+                break
+
+            progress = (snapshot.state, snapshot.completed_samples)
+            if progress != previous:
+                count = f'{snapshot.completed_samples}/{snapshot.samples}'
+                print(f'{snapshot.state} {count}', flush=True)
+                previous = progress
+
+            # Periodically return to Python to dispatch console interrupts.
+            snapshot = controller.wait_for_change(snapshot, timeout=0.1)
+        except KeyboardInterrupt:
+            stop_pending = True
+        except ProjectError as error:
+            if not stop_pending or error.status != 404:
+                raise
+            print('Interrupted before capture started.', file=sys.stderr)
+            return 1
+
+    print(f'Finalized {snapshot.outcome} {snapshot.completed_samples}/{snapshot.samples}')
+    if snapshot.output_directory:
+        print(f'Output directory: {snapshot.output_directory}')
+    for fault in snapshot.faults:
+        print(fault, file=sys.stderr)
+
+    return 0 if snapshot.outcome == 'success' else 1
+
+
 def _discover_devices():
     state_root = app_data_root()
     registry = None
@@ -64,11 +129,7 @@ def _discover_devices():
         state = UserState(state_root, initialize=False)
         registry = AdapterRegistry(state)
 
-    lock = os.environ.get('OPENCAPTURE_HOST_LOCK')
-    if not lock:
-        lock = Path(tempfile.gettempdir()) / 'opencapture-acquisition.lock'
-
-    inventory = DeviceInventory(outside_state(lock, state_root), registry)
+    inventory = DeviceInventory(capture_lock_path(state_root=state_root), registry)
     return inventory.snapshot(refresh=True)
 
 
@@ -81,7 +142,7 @@ def _serve_options(parser):
     parser.add_argument(
         '--demo',
         action='store_true',
-        help='use the prototype sample projects and device inventory',
+        help='use the sample workspace and simulated acquisition devices',
     )
     parser.add_argument('--port', type=int, default=5000, help='loopback HTTP port (default 5000)')
 
@@ -167,4 +228,4 @@ def _serve(parser, args):
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

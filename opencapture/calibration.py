@@ -1,17 +1,15 @@
 import logging
 import math
-import os
-import tempfile
 import threading
 import time
 from bisect import bisect_right
-from pathlib import Path
 from uuid import UUID
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
 from .calibration_dataset import CalibrationDataset
 from .capture_rig import FixtureRig, SynchronizationLost
+from .host import capture_host_lock
 from .validation import ProjectError, object_fields
 
 LOG = logging.getLogger(__name__)
@@ -38,17 +36,7 @@ class CalibrationService:
         self.projects = projects
         self.rig_factory = rig_factory
 
-        path = (
-            lock_path
-            or os.environ.get('OPENCAPTURE_HOST_LOCK')
-            or Path(tempfile.gettempdir()) / 'opencapture-acquisition.lock'
-        )
-        self.host = FileLock(
-            path,
-            thread_local=False,
-            timeout=0,
-            preserve_lock_file=os.name == 'nt',
-        )
+        self.host = capture_host_lock(lock_path)
 
         self.guard = threading.RLock()
         self.owner = None

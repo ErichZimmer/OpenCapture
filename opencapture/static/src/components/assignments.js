@@ -115,7 +115,7 @@ function addDeviceSelection(parent, draft, catalog, showProfile) {
                 'available-device',
                 availableId,
                 device.port,
-                device.name,
+                device.identity ?? device.name,
                 function selectAvailable() {
                     availableId = device.id;
                 }
@@ -139,7 +139,7 @@ function addDeviceSelection(parent, draft, catalog, showProfile) {
                 'selected-device',
                 draft.deviceId,
                 device.name,
-                device.connected ? device.port : device.port + ' · Offline',
+                device.connected ? [device.port, device.identity].filter(Boolean).join(' · ') : device.port + ' · Offline',
                 function selectRegistered() {
                     const registration = registeredProfile(draft, device.id);
                     chooseDevice(device.id, registration.profileId);

@@ -6,15 +6,19 @@ the capture controller in acquisition order. Use read_frame for readback.
 """
 
 import csv
+import json
 import os
 import stat
-from contextlib import closing
+from contextlib import closing, contextmanager
+from io import StringIO
+from multiprocessing import reduction
 from pathlib import Path
 from uuid import uuid4
 from weakref import finalize
 
 import imageio.v3 as iio
 import numpy as np
+import yaml
 
 from .project_folders import capture_destination, windows_extended_path
 from .validation import ProjectError, settings_changes
@@ -131,7 +135,7 @@ if os.name == 'nt':
 
         return _take_windows_handle(handle.value)
 
-    def _windows_finish_frame(stream, target):
+    def _windows_finish_frame(stream, target, replace=False):
         handle = wintypes.HANDLE(msvcrt.get_osfhandle(stream.fileno()))
         if target is None:
             # FileDispositionInformation deletes the staging file on close.
@@ -144,9 +148,10 @@ if os.name == 'nt':
             size = max(length, ctypes.sizeof(_RenameInfo))
             info = ctypes.create_string_buffer(size)
             rename = _RenameInfo.from_buffer(info)
+            rename.replace = replace
             rename.length = len(name)
             info[_RenameInfo.name.offset : length] = name
-            kind = 10  # FileRenameInformation, ReplaceIfExists is false.
+            kind = 10  # FileRenameInformation
 
         status = _ntdll.NtSetInformationFile(
             handle,
@@ -164,6 +169,8 @@ _INDEX_FIELDS = (
     'acquisition_order',
     'sample',
     'exposure_role',
+    'device_frame_id',
+    'device_timestamp_ticks',
 )
 
 
@@ -178,6 +185,17 @@ class _Directory:
     def __init__(self, descriptor):
         self._descriptor = descriptor
         self.close = finalize(self, os.close, descriptor)
+
+    def __reduce__(self):
+        # Give the spawned writer the same pinned directory as its owner.
+        descriptor = self.fileno()
+        if os.name == 'nt':
+            access = 0x1000A0  # SYNCHRONIZE | TRAVERSE | READ_ATTRIBUTES
+            duplicate = reduction.DupHandle(msvcrt.get_osfhandle(descriptor), access)
+        else:
+            duplicate = reduction.DupFd(descriptor)
+
+        return _restore_directory, (duplicate,)
 
     def fileno(self):
         if not self.close.alive:
@@ -232,10 +250,13 @@ class _Directory:
 
     def open_output(self, path, mode, **options):
         if os.name == 'nt':
-            access = _winapi.FILE_GENERIC_WRITE
+            access = _winapi.FILE_GENERIC_READ if mode == 'rb' else _winapi.FILE_GENERIC_WRITE
             if mode == 'xb':
                 access |= 0x10000  # DELETE permits renaming the staged TIFF.
-            disposition = 1 if mode == 'a' else 2  # FILE_OPEN or FILE_CREATE
+            if mode == 'r+b':
+                access |= _winapi.FILE_GENERIC_READ
+            existing = mode in ('a', 'rb', 'r+b')
+            disposition = 1 if existing else 2  # FILE_OPEN or FILE_CREATE
             descriptor = _windows_open_at(
                 self.fileno(),
                 path,
@@ -244,15 +265,31 @@ class _Directory:
                 0x40,  # FILE_NON_DIRECTORY_FILE
             )
         else:
-            flags = os.O_APPEND if mode == 'a' else os.O_CREAT | os.O_EXCL
+            if mode == 'rb':
+                flags = os.O_RDONLY
+            elif mode == 'r+b':
+                flags = os.O_RDWR
+            elif mode == 'a':
+                flags = os.O_WRONLY | os.O_APPEND
+            else:
+                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+
             descriptor = os.open(
                 path,
-                flags | os.O_WRONLY | os.O_NOFOLLOW,
+                flags | os.O_NOFOLLOW,
                 0o600,
                 dir_fd=self.fileno(),
             )
 
         return open(descriptor, mode, **options)
+
+
+def _restore_directory(duplicate):
+    descriptor = duplicate.detach()
+    if os.name == 'nt':
+        descriptor = _take_windows_handle(descriptor)
+
+    return _Directory(descriptor)
 
 
 def _open_destination(path):
@@ -361,21 +398,21 @@ def _rename_frame(parent, stream, staged, target):
     os.rename(staged, target, src_dir_fd=parent, dst_dir_fd=parent)
 
 
-def _publish_tiff(directory, relative, pixels):
+@contextmanager
+def _staged_output(directory, relative, replace=False):
     staged = relative.with_name(f'{uuid4().hex}.tmp')
     parent = directory.fileno()
     with directory.open_output(staged, 'xb') as stream:
         try:
-            iio.imwrite(
-                stream,
-                pixels,
-                plugin='pillow',
-                extension='.tif',
-                compression='raw',
-            )
+            yield stream
             stream.flush()
 
-            _rename_frame(parent, stream, staged, relative)
+            if not replace:
+                _rename_frame(parent, stream, staged, relative)
+            elif os.name == 'nt':
+                _windows_finish_frame(stream, relative, replace=True)
+            else:
+                os.replace(staged, relative, src_dir_fd=parent, dst_dir_fd=parent)
         except BaseException:
             if os.name == 'nt':
                 _windows_finish_frame(stream, None)
@@ -384,14 +421,58 @@ def _publish_tiff(directory, relative, pixels):
             raise
 
 
-def _write_index_row(directory, row, mode='a'):
-    with directory.open_output(
-        'frames.csv',
-        mode,
-        encoding='utf-8',
-        newline='',
-    ) as index:
-        csv.writer(index).writerow(row)
+def _yaml_bytes(document):
+    text = yaml.safe_dump(document, sort_keys=False, allow_unicode=True)
+    return text.encode('utf-8')
+
+
+def _publish_tiff(directory, relative, pixels, metadata):
+    with _staged_output(directory, relative) as stream:
+        iio.imwrite(
+            stream,
+            pixels,
+            plugin='pillow',
+            extension='.tif',
+            compression='raw',
+            tiffinfo={270: json.dumps(metadata)},
+        )
+
+
+def _index_append_offset(index):
+    end = index.seek(0, os.SEEK_END)
+    boundary = end
+    while boundary:
+        index.seek(boundary - 1)
+        if index.read(1) == b'\n':
+            if boundary < end:
+                index.truncate(boundary)
+            return boundary
+        boundary -= 1
+
+    raise OSError('The frame index has no complete header.')
+
+
+def _write_index_row(directory, row, *, header=False):
+    text = StringIO(newline='')
+    csv.writer(text).writerow(row)
+    record = text.getvalue().encode('utf-8')
+
+    mode = 'xb' if header else 'r+b'
+    with directory.open_output('frames.csv', mode, buffering=0) as index:
+        # A failed append may also have lost its rollback. Use the on-disk
+        # boundary so a replacement writer preserves committed rows.
+        start = 0 if header else _index_append_offset(index)
+
+        try:
+            if index.write(record) != len(record):
+                raise OSError('Incomplete frame index write.')
+        except OSError as error:
+            try:
+                index.truncate(start)
+            except OSError as rollback:
+                message = f'{error}. Could not roll back the index: {rollback}'
+                raise OSError(message) from error
+            raise
 
 
 def _frame_name(roles, acquisition_order, sample, exposure_role):
@@ -400,7 +481,7 @@ def _frame_name(roles, acquisition_order, sample, exposure_role):
     if sample is not None and (type(sample) is not int or sample < 1):
         raise ValueError('Sample must be a positive integer when known.')
 
-    if exposure_role is None and 'A' in roles:
+    if exposure_role is None:
         return f'unpaired_{acquisition_order:06d}.tif'
     if exposure_role not in roles or sample is None:
         message = 'Supply a known sample and an exposure role from the plan.'
@@ -424,11 +505,13 @@ class RunDataset:
     calls close() to release its handle when writing finishes.
     """
 
-    def __init__(self, plan, roots, image_layout='Per camera'):
+    def __init__(self, plan, roots, image_layout=None):
+        snapshot = plan.as_dict()
+        if image_layout is None:
+            image_layout = snapshot.get('image_layout', 'Per camera')
         settings = settings_changes({'imageLayout': image_layout})
         self._per_camera = settings['imageLayout'] == 'Per camera'
 
-        snapshot = plan.as_dict()
         self._roles = snapshot['sequence']['frame_roles']
         self._formats = {}
         for camera in snapshot['cameras']:
@@ -442,8 +525,10 @@ class RunDataset:
                     for slot in self._formats:
                         images.create_directory(slot).close()
 
-            _write_index_row(self._run, _INDEX_FIELDS, mode='x')
+            _write_index_row(self._run, _INDEX_FIELDS, header=True)
             self._run.verify_path(self.folder)
+            opened = os.fstat(self._run.fileno())
+            self._directory_id = (opened.st_dev, opened.st_ino)
         except BaseException:
             self.close()
             raise
@@ -454,7 +539,133 @@ class RunDataset:
 
         Saved files remain readable. Later save_frame calls raise ValueError.
         """
-        self._run.close()
+        if self._run is not None:
+            self._run.close()
+
+    def __getstate__(self):
+        state = vars(self).copy()
+        if self._run is None or not self._run.close.alive:
+            # A late cleanup fault may require a report-only writer.
+            state['_run'] = None
+        return state
+
+    @contextmanager
+    def _metadata_directory(self, name):
+        if self._run is not None and self._run.close.alive:
+            self._run.verify_path(self.folder)
+            yield self._run
+            return
+
+        if name != 'run.yaml':
+            raise ValueError('The dataset is closed.')
+
+        # After host or dataset teardown, only revise the original run.
+        with closing(_open_destination(self.folder)) as directory:
+            opened = os.fstat(directory.fileno())
+            if (opened.st_dev, opened.st_ino) != self._directory_id:
+                raise ProjectError('The capture directory changed after validation.')
+            yield directory
+
+    def write_yaml(self, name, document):
+        """
+        Publish experiment.yaml once or atomically update run.yaml.
+
+        Both names are relative to the open run directory. Serialization
+        and publication errors propagate to the capture controller.
+        """
+        if name not in ('experiment.yaml', 'run.yaml'):
+            raise ValueError('Unknown acquisition metadata file.')
+
+        contents = _yaml_bytes(document)
+        with self._metadata_directory(name) as directory:
+            with _staged_output(directory, Path(name), replace=name == 'run.yaml') as stream:
+                stream.write(contents)
+
+    def report_matches(self, report):
+        """
+        Check the pinned run.yaml against the intended publication.
+
+        An absent or different report returns False. Read errors propagate
+        so the controller can distinguish a mismatch from an unknown result.
+        """
+        expected = _yaml_bytes(report)
+        with self._metadata_directory('run.yaml') as directory:
+            try:
+                with directory.open_output('run.yaml', 'rb') as stream:
+                    return stream.read(len(expected) + 1) == expected
+            except FileNotFoundError:
+                return False
+
+    def counts_after_writer_stop(self):
+        """
+        Read committed rows once all frame writes have stopped.
+
+        A write can reach the index before the controller receives its
+        acknowledgement. Trim an interrupted last row and leave published
+        images in place. Return saved counts by slot and complete samples.
+        """
+        saved, completed, _ = self.reconcile_writes(())
+        return saved, completed
+
+    def reconcile_writes(self, outstanding):
+        """
+        Recount the index and identify safe retries after writer exit.
+
+        Each outstanding identity belongs to a retained camera array.
+        Retry only when both its row and its final TIFF are absent.
+        """
+        unindexed = {
+            (item['camera_slot'], item['acquisition_order']): item for item in outstanding
+        }
+        saved = dict.fromkeys(self._formats, 0)
+        expected = {(slot, role) for slot in saved for role in self._roles}
+        identities = set()
+        current_sample = None
+        completed = 0
+
+        with self._run.open_output('frames.csv', 'r+b') as index:
+            index.readline()
+            while True:
+                start = index.tell()
+                line = index.readline()
+                if not line:
+                    break
+                if not line.endswith(b'\n'):
+                    index.truncate(start)
+                    break
+
+                _, slot, order, sample, role, *_ = next(csv.reader([line.decode('utf-8')]))
+                unindexed.pop((slot, int(order)), None)
+                saved[slot] += 1
+                if sample != current_sample:
+                    current_sample = sample
+                    identities.clear()
+                if sample:
+                    identities.add((slot, role))
+                    if identities == expected:
+                        completed += 1
+
+        unpublished = set()
+        for key, identity in unindexed.items():
+            relative = self._frame_path(
+                identity['camera_slot'],
+                identity['acquisition_order'],
+                identity['sample'],
+                identity['exposure_role'],
+            )
+            try:
+                with self._run.open_output(relative, 'rb'):
+                    pass
+            except FileNotFoundError:
+                unpublished.add(key)
+
+        return saved, completed, unpublished
+
+    def _frame_path(self, camera_slot, acquisition_order, sample, exposure_role):
+        name = _frame_name(self._roles, acquisition_order, sample, exposure_role)
+        if self._per_camera:
+            return Path('images', camera_slot, name)
+        return Path('images', f'{camera_slot}_{name}')
 
     def save_frame(
         self,
@@ -464,6 +675,8 @@ class RunDataset:
         acquisition_order,
         sample,
         exposure_role,
+        device_frame_id=None,
+        device_timestamp_ticks=None,
     ):
         """
         Publish a grayscale frame and append its identity to frames.csv.
@@ -471,7 +684,7 @@ class RunDataset:
         Supply a two-dimensional NumPy array of unsigned samples matching
         the assigned camera_slot. acquisition_order and known sample
         numbers start at one for each camera. Use a plan exposure_role,
-        or None for an unresolved A/B exposure. Its sample may be None.
+        or None for an unresolved exposure. Its sample may be None.
 
         Returns the published TIFF path. Invalid pixels or identities
         raise ValueError. Filename collisions raise FileExistsError.
@@ -491,27 +704,20 @@ class RunDataset:
             message = f'{pixel_format} requires {sample_type.__name__} pixels.'
             raise ValueError(message)
 
-        name = _frame_name(
-            self._roles,
-            acquisition_order,
-            sample,
-            exposure_role,
-        )
-        if self._per_camera:
-            relative = Path('images', camera_slot, name)
-        else:
-            relative = Path('images', f'{camera_slot}_{name}')
-
+        relative = self._frame_path(camera_slot, acquisition_order, sample, exposure_role)
         self._run.verify_path(self.folder)
-        _publish_tiff(self._run, relative, pixels)
+        metadata = {
+            'path': relative.as_posix(),
+            'camera_slot': camera_slot,
+            'acquisition_order': acquisition_order,
+            'sample': sample,
+            'exposure_role': exposure_role,
+            'pixel_format': pixel_format,
+            'device_frame_id': device_frame_id,
+            'device_timestamp_ticks': device_timestamp_ticks,
+        }
+        _publish_tiff(self._run, relative, pixels, metadata)
 
-        row = (
-            relative.as_posix(),
-            camera_slot,
-            acquisition_order,
-            sample,
-            exposure_role,
-        )
-        _write_index_row(self._run, row)
+        _write_index_row(self._run, [metadata[key] for key in _INDEX_FIELDS])
 
         return self.folder / relative

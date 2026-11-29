@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ filename }} · OpenCapture</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='acquisition.css') }}">
+</head>
+<body class="oc-image-page">
+    <main>
+        <h1>{{ filename }}</h1>
+        <img src="{{ url_for('download_file', identifier=request.view_args.identifier, path=relative, preview=1) }}" alt="Preview of {{ filename }}">
+        <p><a href="{{ url_for('download_file', identifier=request.view_args.identifier, path=relative) }}">Download original TIFF</a></p>
+    </main>
+</body>
+</html>

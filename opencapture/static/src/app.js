@@ -8,6 +8,7 @@ import {showProjectEditor} from './components/projects.js';
 import {showProfiles} from './components/profiles.js';
 import {showAdapter} from './components/adapters.js';
 import {showPreviewResult} from './components/preview-result.js';
+import {showSharpness} from './components/sharpness.js';
 import {showCalibration} from './components/calibration.js';
 
 let library;
@@ -164,6 +165,8 @@ async function openDialog(name, trigger, summary) {
                 trigger,
                 name === 'notes'
             );
+        } else if (name === 'sharpness') {
+            await showSharpness(current, trigger);
         } else if (name === 'calibration') {
             await showCalibration(current.project.id, trigger, document.querySelector('#preview-camera').value);
         } else if (name === 'cameras') {

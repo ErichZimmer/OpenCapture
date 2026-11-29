@@ -113,6 +113,8 @@ class DatasetTests(unittest.TestCase):
                             'acquisition_order': str(order),
                             'sample': str(sample),
                             'exposure_role': role,
+                            'device_frame_id': '',
+                            'device_timestamp_ticks': '',
                         },
                     )
 

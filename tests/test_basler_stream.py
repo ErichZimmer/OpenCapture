@@ -1,0 +1,104 @@
+import unittest
+from contextlib import nullcontext
+from unittest.mock import Mock
+
+import numpy as np
+
+from opencapture.acquisition import StreamEvent
+from opencapture.acquisition_hardware import BaslerStream
+
+
+class Feature:
+    def __init__(self, value=None, choices=()):
+        self.Value = value
+        self.Symbolics = choices
+
+    def SetValue(self, value):
+        if self.Symbolics and value not in self.Symbolics:
+            raise ValueError(f'Unsupported value {value}')
+        self.Value = value
+
+
+class BaslerStreamTests(unittest.TestCase):
+    def setUp(self):
+        self.sdk = Mock()
+        self.camera = Mock()
+        self.sdk.InstantCamera.return_value = self.camera
+        factory = self.sdk.TlFactory.GetInstance.return_value
+        other = Mock()
+        other.GetSerialNumber.return_value = 'other'
+        self.info = Mock()
+        self.info.GetSerialNumber.return_value = '123'
+        factory.EnumerateDevices.return_value = [other, self.info]
+        self.factory = factory
+
+        for name in (
+            'ExposureAuto', 'ExposureMode', 'AcquisitionMode', 'ExposureTime',
+            'PixelFormat', 'TriggerSource', 'TriggerActivation', 'TriggerMode',
+            'CounterSelector', 'CounterEventSource', 'CounterEventActivation',
+            'CounterValue', 'ChunkModeActive', 'ChunkSelector', 'ChunkEnable',
+        ):
+            setattr(self.camera, name, Feature())
+        self.camera.TriggerSelector = Feature('FrameStart', ['FrameStart'])
+        self.camera.CounterValue.Value = 20
+        self.camera.CounterStatus = Feature('CounterActive')
+        self.camera.CanWaitForFrameTriggerReady.return_value = True
+        self.camera.WaitForFrameTriggerReady.return_value = True
+        self.camera.GetNodeMap.return_value.GetNode.return_value = None
+        self.camera.IsCameraDeviceRemoved.return_value = False
+        self.assignment = {
+            'alias': 'cam7',
+            'serial': '123',
+            'pixel_format': 'Mono12',
+            'trigger_input': 'Line2',
+            'exposure_us': 380,
+            'trigger_edge': 'rising',
+        }
+
+    def open(self):
+        stream = BaslerStream(self.assignment, ('A', 'B'), self.sdk)
+        self.addCleanup(stream.close)
+        return stream
+
+    def test_serial_configuration_counter_alignment_and_late_frame(self):
+        stream = self.open()
+        stream.arm()
+        self.factory.CreateDevice.assert_called_once_with(self.info)
+        self.assertEqual(self.camera.TriggerSource.Value, 'Line2')
+        self.assertEqual(self.camera.TriggerMode.Value, 'On')
+        self.assertFalse(stream.diagnostics['overtrigger_supported'])
+
+        result = Mock()
+        result.GrabSucceeded.return_value = True
+        result.Array = np.array([[0, 4095]], dtype=np.uint16)
+        result.GetNumberOfSkippedImages.return_value = 0
+        result.GetBlockID.return_value = 73
+        result.GetTimeStamp.return_value = 121000
+        result.ChunkCounterSelector = Feature('Counter1')
+        result.ChunkCounterValue = Feature(21)
+        self.camera.RetrieveResult.return_value = nullcontext(result)
+        self.camera.CounterValue.Value = 21
+        ready = self.camera.GetGrabResultWaitObject.return_value.Wait
+        ready.side_effect = [False, True, False]
+
+        stream.finish()
+        self.assertIsNone(stream.read())
+        frame = stream.read()
+        self.assertEqual((frame.sample, frame.role), (1, 'A'))
+        self.assertEqual((frame.device_frame_id, frame.device_timestamp_ticks), (73, 121000))
+        result.Array[0, 1] = 0
+        self.assertEqual(frame.pixels[0, 1], 4095)
+        self.assertIs(stream.read(), StreamEvent.DRAINED)
+
+    def test_unsupported_setting_and_readiness(self):
+        self.camera.TriggerSource = Feature('Line1', ['Line1'])
+        with self.assertRaisesRegex(RuntimeError, '123.*TriggerSource=Line2'):
+            stream = self.open()
+            stream.arm()
+        stream.close()
+        self.camera.Close.assert_called_once()
+
+        self.camera.TriggerSource = Feature('Line2')
+        self.camera.WaitForFrameTriggerReady.return_value = False
+        with self.assertRaisesRegex(RuntimeError, 'readiness'):
+            self.open().arm()

@@ -1,31 +1,57 @@
 import csv
 import math
+import re
 import time
 
 from .validation import ProjectError
 
 
-def exchange_scpi(port, command):
+class CommandRejected(RuntimeError):
+    def __init__(self, command, reply, code):
+        super().__init__(f'OpenSync rejected {command}: {reply}')
+        self.code = code
+
+
+def exchange_scpi(port, command, transcript=None):
     request = command + ';:SYST:ERR?\r\n'
-    port.write(request.encode('ascii'))
+    record = {'command': command, 'raw': []}
+    if transcript is not None:
+        transcript.append(record)
 
-    response = port.readline().decode('ascii').strip()
-    reply, separator, error = response.rpartition(';')
+    def read_line():
+        response = port.readline().decode('ascii')
+        record['raw'].append(response.rstrip('\r\n'))
+        if not response.endswith('\n'):
+            raise RuntimeError(f'Incomplete OpenSync reply to {command}.')
+        return response.strip()
 
-    if not separator:
-        if command.endswith('?'):
-            reply = response
-            error = port.readline().decode('ascii').strip()
-        else:
+    try:
+        port.write(request.encode('ascii'))
+        response = read_line()
+        reply, separator, error = response.rpartition(';')
+
+        if not separator:
             error = response
+            # Some transports send the query and error queue on separate lines.
+            if command.endswith('?') and not re.match(r'^[+-]?\d+\s*,\s*"', response):
+                reply = response
+                error = read_line()
 
-    fields = next(csv.reader([error]), [])
-    if not fields or fields[0].strip() not in ('0', '+0'):
-        detail = error or 'timeout'
-        message = f'OpenSync rejected {command} or did not acknowledge it: {detail}'
-        raise RuntimeError(message)
+        fields = next(csv.reader([error]), [])
+        if not fields or not fields[0].strip().lstrip('+-').isdigit():
+            raise RuntimeError(f'Invalid OpenSync acknowledgement: {error!r}')
 
-    return reply.strip()
+        code = int(fields[0])
+        if code:
+            raise CommandRejected(command, error, code)
+        if command.endswith('?') and not reply.strip():
+            raise RuntimeError(f'Missing query reply to {command}.')
+
+        record['reply'] = reply.strip()
+        return record['reply']
+    except Exception as error:
+        record['error'] = str(error)
+        raise
 
 
 class OpenSyncAdapter:
@@ -203,3 +229,193 @@ class OpenSyncAdapter:
         if self.port is not None:
             self.port.close()
             self.port = None
+
+
+def _waveforms(plan):
+    sync = plan['opensync']
+    laser = sync['laser_profile']
+    events = plan['sequence']['events_per_sample']
+    pulses = {}
+    falling = {
+        row['opensync_output'] for row in plan['cameras'] if row['trigger_edge'] == 'falling'
+    }
+    delay = plan['capture']['trigger_delay_us'] or 0
+
+    for event in events:
+        at = event['offset_us']
+        for channel in event['camera_outputs']:
+            start = at - 1 if channel in falling else at
+            pulses.setdefault(channel, []).append((start, 1))
+
+        light = event['illumination_output']
+        if light is None:
+            continue
+
+        width = event['illumination_duration_us']
+        pulses.setdefault(light, []).append((at, width))
+        if laser['kind'] == 'flashlamp':
+            number = int(sync['outputs'][light - 1][-1])
+            oscillator = laser['oscillators'][number - 1]
+            full = oscillator['fullPowerDelayUs']
+            low = oscillator['lowPowerDelayUs']
+            if full is None or low is None:
+                raise ProjectError('Set the flashlamp power delays in the laser profile.')
+
+            energy = plan['capture']['pulse_energy_percent'] / 100
+            lead = low + (full - low) * energy
+            lamp = sync['outputs'].index(f'flashlamp-{number}') + 1
+            lamp_width = oscillator['flashlampWidthUs']
+            pulses.setdefault(lamp, []).append((at - lead, 1 if lamp_width is None else lamp_width))
+
+    # Make room for the flashlamp lead without changing light-to-camera timing.
+    first = min(at for output in pulses.values() for at, _ in output)
+    shift = delay - min(0, first)
+    buffers = {}
+    last_end = 0
+    for channel, output in pulses.items():
+        cursor = 0
+        segments = []
+        for at, width in sorted(output):
+            gap = at + shift - cursor
+            if gap < 0 or (gap == 0 and segments):
+                raise ProjectError(f'OpenSync output {channel} has overlapping pulses.')
+            if gap:
+                segments.extend(('OFF', gap))
+            segments.extend(('ON', width))
+            cursor = at + shift + width
+
+        segments.extend(('OFF', 0.044))
+        if len(segments) > 12:
+            raise ProjectError(f'OpenSync output {channel} exceeds six waveform segments.')
+        buffers[channel] = segments
+        last_end = max(cursor + 0.044, last_end)
+
+    return buffers, last_end
+
+
+def finite_settings(plan):
+    capture = plan['capture']
+    sync = plan['opensync']
+    if len(sync['outputs']) > 8 or len(sync['gate']) > 1 or len(sync['trigger']) > 1:
+        raise ProjectError('OpenSync supports eight outputs, one trigger and one gate.')
+
+    buffers, last_end = _waveforms(plan)
+    frequency = capture['repetition_frequency_hz']
+    period = 1_000_000 / frequency if frequency else math.ceil(last_end + 1)
+    if period < last_end:
+        raise ProjectError('The complete OpenSync waveform must fit in the sample period.')
+
+    warm_up = capture['warm_up_triggers'] or 0
+    samples = capture['samples']
+    skips = capture['trigger_skips'] or 0
+    bursts = (samples + warm_up) * (1 + skips)
+    initial_wait = warm_up * (1 + skips) + skips
+    if bursts > 30_000_000:
+        raise ProjectError('OpenSync supports at most 30,000,000 clock bursts.')
+
+    divider = max(1, math.ceil(period / 10_000_000))
+    settings = [
+        (':PULS0:DIV', divider),
+        (':PULS0:PER', f'{period:.12g}US'),
+        (':PULS0:BCO', bursts),
+        (':PULS0:PCO', 1),
+        (':PULS0:OCO', 0),
+    ]
+    trigger = next(iter(sync['trigger']), 'disabled')
+    gate = next(iter(sync['gate']), 'disabled')
+    settings.append((':PULS0:TRIG:MOD', 'DIS' if trigger == 'disabled' else 'TRIG'))
+    settings.append((':PULS0:TRIG:EDG', 'FALL' if trigger == 'falling' else 'RIS'))
+    settings.append((':PULS0:GAT:MOD', 'DIS' if gate == 'disabled' else 'PULS'))
+    settings.append((':PULS0:GAT:LOG', 'LOW' if gate == 'active-low' else 'HIGH'))
+
+    for channel in range(1, 9):
+        prefix = f':PULS{channel}:'
+        if channel in buffers:
+            parts = [
+                f'{part:.12g}US' if i % 2 else part
+                for i, part in enumerate(buffers[channel])
+            ]
+            settings.extend([
+                (prefix + 'SYNC', 'T0'),
+                (prefix + 'DIV', 1),
+                (prefix + 'WCO', initial_wait),
+                (prefix + 'BCO', samples),
+                (prefix + 'PCO', 1),
+                (prefix + 'OCO', skips),
+                (prefix + 'CGAT:MOD', 'DIS'),
+                (prefix + 'OUTP:LEV', 'LVT'),
+                (prefix + 'BUF', ','.join(parts)),
+            ])
+        settings.append((prefix + 'STAT', int(channel in buffers)))
+
+    settings.append((':PULS0:STAT', 0))
+    return settings
+
+
+def _setting_matches(command, requested, reply):
+    if command.endswith(':PER'):
+        seconds = float(requested.removesuffix('US')) / 1_000_000
+        return math.isclose(float(reply), seconds, rel_tol=1e-10, abs_tol=1e-12)
+
+    if command.endswith(':BUF'):
+        expected = requested.split(',')
+        expected += ['OFF', '0US'] * ((12 - len(expected)) // 2)
+        actual = reply.upper().split(',')
+        if len(actual) != len(expected):
+            return False
+
+        for i in range(0, len(actual), 2):
+            if actual[i].strip() != expected[i]:
+                return False
+            seconds = float(expected[i + 1].removesuffix('US')) / 1_000_000
+            if not math.isclose(float(actual[i + 1]), seconds, rel_tol=1e-10, abs_tol=1e-12):
+                return False
+        return True
+
+    if isinstance(requested, int):
+        return int(reply) == requested
+
+    names = {
+        'DIS': 'DISABLED',
+        'TRIG': 'TRIGGERED',
+        'RIS': 'RISING',
+        'FALL': 'FALLING',
+        'LVT': 'LVTTL',
+        'PULS': 'PULSE',
+    }
+    return reply.upper() in (str(requested), names.get(requested))
+
+
+def _write_and_verify(port, command, requested, transcript):
+    exchange_scpi(port, f'{command} {requested}', transcript)
+    try:
+        reply = exchange_scpi(port, command + '?', transcript)
+    except CommandRejected as error:
+        transcript[-1]['comparison'] = 'unsupported' if error.code == -113 else 'error'
+        raise
+    finally:
+        transcript[-1]['requested'] = str(requested)
+        if command.endswith(':PER'):
+            transcript[-1]['reply_unit'] = 's'
+
+    try:
+        matches = _setting_matches(command, requested, reply)
+    except ValueError:
+        matches = False
+
+    transcript[-1]['comparison'] = 'match' if matches else 'mismatch'
+    if not matches:
+        message = f'{command}? returned {reply!r} for requested {requested}.'
+        raise RuntimeError(message)
+
+
+def apply_finite_sequence(port, settings, transcript):
+    for channel in range(9):
+        exchange_scpi(port, f':PULS{channel}:RES', transcript)
+
+    for command, requested in settings:
+        _write_and_verify(port, command, requested, transcript)
+
+    status = exchange_scpi(port, ':DEV:STAT?', transcript)
+    if status not in ('IDLE', 'ABORTED'):
+        raise RuntimeError(f'OpenSync changed state during apply: {status}.')

@@ -139,3 +139,7 @@ Track simulator and bench test results separately. Re-run the hardware checks wh
 ### Handoff to the local harness
 
 Pair this plan with the supplied screenshot assets. Deliver the Flask UI and the project assignment save/reopen cycle first. Use that prototype as the browser front end for Step 2. The decisions assumed in this draft are the initial `stop` default, the TIFF storage layout, and one active capture controller per host. The actual Basler models, OS targets, firmware build, timing profiles, and visual match remain to be verified.
+
+## V3 qualification boundary
+
+Controlled stop and in-process cleanup preserve completed TIFFs. Crash, power-loss and controller-restart recovery are deferred for this release. Browser reconnects read the active controller's run state. Simulation and adapter fixtures cover the application lifecycle. Physical qualification is recorded per camera, firmware and wiring combination. [Bench record](bench-qualification.md)

@@ -1,6 +1,30 @@
-# OpenCapture
+# OpenCapture V3
 
-OpenCapture is a local Flask workspace for OpenPIV projects, reusable equipment profiles and capture-host device assignments. The normal setup workspace runs with an empty inventory when no supported hardware is connected.
+OpenCapture records finite Basler and OpenSync experiments from the browser or a YAML file. Both entry points use the capture-host lock, resolve a frozen plan, and write original grayscale TIFFs, a frame index, and a run report. The local workspace also manages projects, reusable equipment profiles, calibration images, and live Sharpness feedback.
+
+## Install the wheel
+
+On the Windows capture host, install the Basler pylon runtime with the GenTL producer for the camera transport. Use a clean Python environment for the application. For the packaged offline handoff, put the OpenCapture wheel and dependency wheels in `wheelhouse`, then run
+
+```powershell
+py -3.12 -m venv capture-env
+.\capture-env\Scripts\python.exe -m pip install --no-index --find-links wheelhouse "opencapture[hardware]==0.3.0"
+.\capture-env\Scripts\python.exe -m opencapture.assets
+.\capture-env\Scripts\opencapture.exe serve --port 5107
+```
+
+Open http://127.0.0.1:5107 on the capture host. For a simulated browser session, use `serve --demo --projects DEMO_DIRECTORY --port 5107`. The sample project includes assigned equipment. Set **Interframe time (µs)** to 500, **Pair count** to 2, and **Rep. frequency (Hz)** to 5. Check **Save TIFFs** and click **Start Capture**. When the status reaches success, choose **Open saved TIFF** to inspect the image or download the original.
+
+To run the packaged YAML example, create a destination and extract the sample from the installed package.
+
+```powershell
+mkdir captures
+.\capture-env\Scripts\python.exe -c "from importlib.resources import files; from pathlib import Path; Path('experiment.yaml').write_bytes(files('opencapture').joinpath('samples/experiment.yaml').read_bytes())"
+.\capture-env\Scripts\opencapture.exe validate experiment.yaml --projects captures
+.\capture-env\Scripts\opencapture.exe run experiment.yaml --simulate --projects captures
+```
+
+For a physical CLI run, set the actual camera serial, OpenSync discovery ID and output mapping in the YAML, then omit `--simulate`. The hardware qualification procedure covers device identification, timing readback, stopping, and inspecting the original image. [Bench procedure](docs/bench-qualification.md)
 
 ## Run locally
 
@@ -22,7 +46,11 @@ In **Projects → Create Project**, **Browse...** opens the capture host’s sys
 
 **Project Settings** and the **project.json** tree entry edit the project's properties and notes. **Image layout** is chosen at creation. The sidebar lists real image directories and downloadable TIFFs under **images** and **calibration**. A new project's **devices** folder starts empty. Saving a synchronizer assignment adds a shortcut named for the assigned device. It stays visible while the device is offline and disappears when the assignment is removed. Device and notes shortcuts edit records in `project.json`. Saves check the project revision and replace that file atomically. Cancel discards the open draft. A failed save leaves it available for correction.
 
-**Send** and **Start Capture** save the main acquisition fields and output preferences to the open project. Reopening the project restores these settings. **Send live** remains visible, disabled and unchecked in v2, including when an older project saved it checked. Each acquisition save records `sendLive: false`. In the demo, clicking **Start Capture** also previews the sample result when a sample camera is assigned. Start Capture requires a click or tap.
+**Send** saves the acquisition settings to the open project. **Send live** stays disabled. **Apply to OpenSync** saves the draft, programs the selected idle device, and displays the SCPI exchanges and setting comparisons. The clock stays disabled until all cameras are armed. A run repeats the programming and readbacks under its own lock.
+
+With **Save TIFFs** selected, click **Start Capture**. For **Physical button** start, wait for **Armed** before pressing Run. The progress panel shows the device state, complete sample count, faults and output folder. **Stop Capture** requests an orderly stop. Reopening the project in the same server session restores the run status. The TIFFs also appear in the project's **images** tree.
+
+**Utilities → Sharpness** uses one assigned camera and the project's selected illumination profile for a finite 60-frame single-exposure sequence. The live image and mean squared gradient update as frames arrive. Close requests a stop, waits for cleanup, and removes the utility's temporary images.
 
 ## Shared profiles
 

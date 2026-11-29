@@ -179,8 +179,7 @@ writable directory. The planner checks each component for traversal,
 links and unsafe folder names. It checks directory identities to exclude
 `~/.opencapture` and its children even on filesystems with alternate
 spellings for the same directory. This includes Linux bind mounts and Windows
-network shares rooted inside app-data. A future writer must recheck access
-before creation.
+network shares rooted inside app-data. The writer rechecks access before creation.
 
 Python callers use `load_experiment(path, roots)` or
 `load_project_plan(folder, roots, destination)` from
@@ -215,6 +214,56 @@ select `start` and `on_overtrigger` when resolving a project.
 A saved A/B setup with 300 µs exposures and 60 µs interframe time fails
 validation because B would start during A. Set **Interframe time (µs)**
 to allow the exposure and the camera profile's recovery time.
+
+## Running a simulation
+
+`opencapture run experiment.yaml --simulate --projects DIRECTORY`
+records the experiment under its selected destination. Omit `--projects`
+to use the same root selection as `validate`. Set `save_tiffs: true` for
+a recorded run. Each assigned slot has a separate simulated camera stream.
+Free-run simulations use the programmed repetition frequency and A/B spacing
+on the same monotonic clock as the controller. Each stream records camera
+edges from the moment it arms. A camera that misses an earlier trigger
+keeps the original sample and role of subsequent exposures. Frames due
+between status polls remain available to the armed cameras.
+
+A simulated frame receives its exposure role after the programmed light
+pulse ends. The synchronizer stays active through the last pulse in the
+sequence. An autocorrelation frame requires both pulses to finish, even
+when they overlap on separate outputs. If capture stops between a camera
+edge and the end of its illumination, the dataset keeps the interrupted
+sample's images as unpaired. In Double Exposure this includes A when B's
+pulse was interrupted.
+
+For hardware timing, the fixture offers one external input on each
+running poll while it is waiting for a trigger. It skips the configured
+number of inputs before each accepted trigger and consumes any warm-up
+triggers. An accepted sample trigger schedules its first camera edge
+after `trigger_delay_us`. Double Exposure schedules B another
+`interframe_us` later. Stopping retains only edges already due.
+
+The command prints the run ID, progress in complete samples, the final
+outcome and the dataset directory. Exit status 0 means finalized success.
+An aborted or failed capture exits with status 1. A rejected command,
+invalid experiment or busy host exits with status 2.
+
+Software start follows writer and camera readiness. With `start: physical`,
+the fixture simulates the button press after an idle poll. The controller
+waits up to five seconds for an active status or a frame from an armed
+stream. Press Ctrl+C to request a stop. Repeated presses during drain
+refer to the same run, and the CLI prints its final outcome. The CLI,
+web calibration utility and discovery share `OPENCAPTURE_HOST_LOCK`.
+
+## Capturing on the bench
+
+Run `opencapture run experiment.yaml --projects DIRECTORY` for a physical
+capture. Use the `opensync:<serial>` ID from `opencapture devices`.
+A native assignment is resolved on the current port and checked against
+the complete identification reply when the serial connection is opened.
+The hardware and simulator both accept the effective `experiment.yaml`
+from an earlier run. Supply the authorized projects root for this replay.
+The planner reconstructs the sequence, counts, and destination path from
+the input settings.
 
 ## Device inventory and server
 

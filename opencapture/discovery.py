@@ -18,6 +18,7 @@ def scan_opensync():
     devices = {}
     issues = []
 
+    ambiguous = set()
     for info in comports():
         # This is the same Raspberry Pi CDC filter used by the upstream Web Serial PWA.
         if (info.vid, info.pid) != (0x2E8A, 0x000A):
@@ -31,17 +32,23 @@ def scan_opensync():
             if len(identity) != 4 or manufacturer_and_model != ['openpiv', 'opensync']:
                 continue
 
-            serial = identity[2].strip() or info.serial_number
+            serial = identity[2].strip()
             if not serial:
                 raise ValueError('No stable serial number was reported.')
 
             device_id = 'opensync:' + serial
+            if device_id in devices or device_id in ambiguous:
+                devices.pop(device_id, None)
+                ambiguous.add(device_id)
+                raise ValueError(f'Multiple OpenSync ports reported serial {serial}.')
+
             devices[device_id] = {
                 'id': device_id,
                 'name': 'OpenSync',
                 'serial': serial,
                 'port': info.device,
                 'firmware': identity[3].strip(),
+                'identity': response,
                 'connected': True,
             }
         except (OSError, ValueError, RuntimeError, csv.Error) as error:

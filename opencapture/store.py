@@ -459,6 +459,16 @@ class ProjectStore:
 
         return sorted(entries, key=lambda entry: (not entry['directory'], entry['name'].casefold()))
 
+    @contextmanager
+    def capture_project(self, identifier, revision):
+        with self.lock, self._locked_folder(identifier) as folder:
+            project, _ = self._project_data(identifier, folder)
+            if type(revision) is not int or revision != project['revision']:
+                raise ProjectError('Project changed. Reload before starting capture.', 409)
+
+            safe_child(folder, 'images').mkdir(exist_ok=True)
+            yield folder
+
     def calibration_folder(self, identifier):
         with self.lock:
             folder = contained_path(self._folder(identifier), 'calibration')

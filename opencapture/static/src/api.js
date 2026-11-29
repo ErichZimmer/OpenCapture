@@ -24,7 +24,9 @@ export async function request(path, method = 'GET', payload, signal) {
     );
 
     if (!response.ok) {
-        throw new Error(result.error ?? `The capture host returned HTTP ${response.status}.`);
+        const error = new Error(result.error ?? `The capture host returned HTTP ${response.status}.`);
+        error.status = response.status;
+        throw error;
     }
 
     return result;

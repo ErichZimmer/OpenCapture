@@ -44,6 +44,7 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='dialogs.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='calibration.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='profiles.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='acquisition.css') }}">
     {% include 'arcane-imports.html' %}
     <script type="module" src="{{ url_for('static', filename='src/app.js') }}"></script>
 </head>
@@ -76,7 +77,7 @@
                 {{ menu('Devices', [('cameras','Assign Cameras…',''), ('synchronizer','Assign Synchronizers…','')]) }}
                 {{ menu('Profiles', [('camera-profiles','Camera Profiles…',''), ('sync-profiles','Synchronizer Profiles…',''), ('laser-profiles','Laser Profiles…','')]) }}
                 {{ menu('Adapters', [('gentl-adapter','GenICam…',''), ('opensync-adapter','OpenSync…','')]) }}
-                {{ menu('Utilities', [('calibration','Capture Calibration Images',''), ('sharpness','Sharpness','Requires a connected camera'), ('sample-result','View sample result…','')]) }}
+                {{ menu('Utilities', [('calibration','Capture Calibration Images',''), ('sharpness','Sharpness',''), ('sample-result','View sample result…','')]) }}
                 {{ menu('Preferences', [('frame-label','Show frame filename',''), ('about','About OpenCapture…','')]) }}
             </nav>
             <span class="ws-status" role="status"><span class="ws-status-dot"></span><span id="workspace-status">Opening project</span></span>
@@ -111,6 +112,12 @@
                         <button class="ws-secondary" type="button" data-command="cameras">Assign cameras…</button>
                     </div>
                 {% endcall %}
+                <section class="oc-run-progress" id="capture-progress" aria-label="Capture progress" hidden>
+                    <output id="capture-state"></output>
+                    <span id="capture-folder"></span>
+                    <a id="capture-image" target="_blank" rel="noopener" hidden>Open saved TIFF</a>
+                    <button type="button" id="capture-stop" class="ws-secondary">Stop Capture</button>
+                </section>
             </section>
             <form class="ws-capture" id="sample-capture">
                 <section class="ws-card ws-camera-fields" aria-labelledby="camera-heading">
@@ -152,6 +159,11 @@
                         <label><input type="checkbox" name="send-live" disabled> Send live</label>
                     </div>
                     <div class="ws-capture-actions">
+                        <label>Start <select id="capture-start-mode" aria-label="Capture start">
+                            <option value="software">Software</option>
+                            <option value="physical">Physical button</option>
+                        </select></label>
+                        <button class="ws-secondary" type="button" id="capture-apply">Apply to OpenSync</button>
                         <button class="ws-secondary" type="button" data-command="send-settings" title="Save acquisition settings to this project">Send</button>
                         <button class="ws-primary" type="button" id="sample-result-button">Start Capture</button>
                     </div>

@@ -391,6 +391,7 @@ class ExperimentTests(unittest.TestCase):
         catalog = self.root / 'opensync.json'
         catalog.write_bytes((SAMPLES / catalog.name).read_bytes())
         project = read_record(SAMPLES / 'project.json')
+        self.document['image_layout'] = project['imageLayout']
         project.update(
             setupVersion=2,
             setupRecords={'cameraProfiles': [profile]},
@@ -589,6 +590,7 @@ class ExperimentTests(unittest.TestCase):
         )
         saved['profiles'][0].update(triggerChannels=2, gateChannels=0)
         self.document['name'] = ' Jet\u00a0A '
+        self.document['image_layout'] = project['imageLayout']
         project.update(
             name=self.document['name'],
             setupVersion=2,

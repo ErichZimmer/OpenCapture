@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "opencapture"
-version = "0.2.0"
-description = "Local OpenCapture project workspace"
+version = "0.3.0"
+description = "OpenCapture Basler and OpenSync capture workspace and CLI"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
