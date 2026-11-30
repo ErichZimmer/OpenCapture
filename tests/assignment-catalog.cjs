@@ -15,10 +15,16 @@ async function configureSmallCatalog(folder) {
     const catalog = await readRecord(catalogPath);
     catalog.cameraDevices = catalog.cameraDevices.slice(0, 2);
     catalog.devices = catalog.devices.slice(0, 2);
-    const smallProfile = catalog.profiles[1];
-    smallProfile.outputChannels = 4;
-    smallProfile.triggerChannels = 0;
-    smallProfile.gateChannels = 2;
+    const smallProfile = {
+        ...catalog.profiles[0],
+        id: 'test-four-outputs',
+        name: 'Four outputs',
+        outputChannels: 4,
+        triggerChannels: 0,
+        gateChannels: 2
+    };
+    catalog.profiles.push(smallProfile);
+    catalog.laserProfiles.push({id: 'test-diode', name: 'Test diode', kind: 'diode'});
 
     const archivedProfile = {
         ...smallProfile,
@@ -91,7 +97,7 @@ async function verifyUnregistration(page, projectFile, original) {
     await removeSpare.click();
     assert.ok(await main.isChecked());
     assert.ok(await dialog.getByRole('radio', {name: 'COM9 OpenSync spare', exact: true}).isChecked());
-    assert.equal(await dialog.getByLabel('Registration profile').inputValue(), 'sync-lab');
+    assert.equal(await dialog.getByLabel('Registration profile').inputValue(), 'test-four-outputs');
     await saveAndClose(dialog, 'Cancel');
     assert.deepEqual((await readRecord(projectFile)).synchronizer, original);
 
@@ -108,7 +114,7 @@ async function verifyUnregistration(page, projectFile, original) {
     const unassigned = (await readRecord(projectFile)).synchronizer;
     const spareRegistration = {
         deviceId: 'sync-spare',
-        profileId: 'sync-lab'
+        profileId: 'test-four-outputs'
     };
     assert.deepEqual(
         unassigned,
@@ -130,7 +136,7 @@ async function verifyUnregistration(page, projectFile, original) {
     assert.equal(await treeEntry.count(), 0);
     await syncCard.click();
     assert.equal(await main.isChecked(), false);
-    await dialog.getByLabel('Laser profile', {exact: true}).selectOption('laser-openlds');
+    await dialog.getByLabel('Laser profile', {exact: true}).selectOption('test-diode');
     await removeMain.click();
     await dialog.getByText('No registered devices.', {exact: true}).waitFor();
     await saveAndClose(dialog, 'Save Assignment');
@@ -138,7 +144,7 @@ async function verifyUnregistration(page, projectFile, original) {
         (await readRecord(projectFile)).synchronizer,
         {
             ...unassigned,
-            laserProfileId: 'laser-openlds',
+            laserProfileId: 'test-diode',
             registrations: []
         }
     );
@@ -147,14 +153,14 @@ async function verifyUnregistration(page, projectFile, original) {
     await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
     await dialog.getByText('No registered devices.', {exact: true}).waitFor();
     await dialog.getByRole('radio', {name: 'COM9 OpenSync spare', exact: true}).check();
-    await dialog.getByLabel('Registration profile').selectOption('sync-lab');
+    await dialog.getByLabel('Registration profile').selectOption('test-four-outputs');
     await dialog.getByRole('button', {name: 'Register', exact: true}).click();
     assert.ok(await spare.isChecked());
     assert.equal(await dialog.locator('.oc-outputs tbody tr').count(), 4);
     await saveAndClose(dialog, 'Save Assignment');
     const restored = (await readRecord(projectFile)).synchronizer;
     assert.equal(restored.deviceId, 'sync-spare');
-    assert.equal(restored.laserProfileId, 'laser-openlds');
+    assert.equal(restored.laserProfileId, 'test-diode');
     assert.deepEqual(restored.outputs, original.outputs.slice(0, 4));
     assert.deepEqual(restored.registrations, [spareRegistration]);
     await syncCard.getByText('Connected', {exact: true}).waitFor();
@@ -275,7 +281,7 @@ async function verifyAssignmentCatalog(t) {
     await eighth.selectOption('camera-6');
     await trigger.selectOption('rising');
 
-    await deviceProfile.selectOption('sync-lab');
+    await deviceProfile.selectOption('test-four-outputs');
     await register.click();
     assert.equal(await registered.count(), 2);
     assert.ok(await spare.isChecked());
@@ -295,7 +301,7 @@ async function verifyAssignmentCatalog(t) {
 
     const compact = (await readRecord(projectFile)).synchronizer;
     assert.equal(compact.deviceId, 'sync-spare');
-    assert.equal(compact.profileId, 'sync-lab');
+    assert.equal(compact.profileId, 'test-four-outputs');
     assert.equal(compact.outputs.length, 4);
     assert.equal(compact.outputs[1], 'diode-1');
     assert.equal(compact.outputs[2], 'camera-illuminator');

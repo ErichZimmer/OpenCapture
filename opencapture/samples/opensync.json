@@ -26,15 +26,7 @@
     {
       "id": "sync-standard",
       "name": "OpenSync",
-      "adapter": "OpenSync",
-      "outputChannels": 8,
-      "triggerChannels": 1,
-      "gateChannels": 1
-    },
-    {
-      "id": "sync-lab",
-      "name": "OpenSync lab",
-      "adapter": "OpenSync",
+      "adapter": "opensync",
       "outputChannels": 8,
       "triggerChannels": 1,
       "gateChannels": 1
@@ -42,8 +34,8 @@
   ],
   "laserProfiles": [
     {
-      "id": "laser-evergreen",
-      "name": "EverGreen 200",
+      "id": "demo-flashlamp",
+      "name": "Simulated flashlamp",
       "kind": "flashlamp",
       "minSeparationUs": 10,
       "maxSeparationUs": null,
@@ -63,153 +55,141 @@
       ],
       "minFrequencyHz": 1,
       "fundamentalFrequencyHz": 15
-    },
-    {
-      "id": "laser-openlds",
-      "name": "OpenLDS",
-      "kind": "diode",
-      "minSeparationUs": 1,
-      "maxSeparationUs": null,
-      "minDurationUs": null,
-      "maxDurationUs": null,
-      "minFrequencyHz": null,
-      "maxFrequencyHz": null
     }
   ],
   "cameraDevices": [
     {
       "id": "camera-device-01",
-      "name": "Basler a2a1920-160um",
+      "name": "Basler a2a1920-160umBAS",
       "serial": "40192001",
       "connection": "USB3",
       "port": "Port 7",
-      "defaultProfileId": "camera-ace2"
+      "defaultProfileId": "camera-a2a1920-160umbas",
+      "model": "a2a1920-160umBAS"
     },
     {
       "id": "camera-device-02",
-      "name": "Basler a2a1920-160um",
+      "name": "Basler a2a1920-160umBAS",
       "serial": "40192002",
       "connection": "USB3",
       "port": "Port 8",
-      "defaultProfileId": "camera-ace2"
+      "defaultProfileId": "camera-a2a1920-160umbas",
+      "model": "a2a1920-160umBAS"
     },
     {
       "id": "camera-device-03",
-      "name": "Basler a2a1920-160um",
+      "name": "Basler a2a1920-160umBAS",
       "serial": "40192003",
       "connection": "USB3",
       "port": "Port 9",
-      "defaultProfileId": "camera-ace2"
+      "defaultProfileId": "camera-a2a1920-160umbas",
+      "model": "a2a1920-160umBAS"
     },
     {
       "id": "camera-device-04",
-      "name": "Basler a2a1920-160um",
+      "name": "Basler a2a1920-160umBAS",
       "serial": "40192004",
       "connection": "USB3",
       "port": "Port 10",
-      "defaultProfileId": "camera-ace2"
+      "defaultProfileId": "camera-a2a1920-160umbas",
+      "model": "a2a1920-160umBAS"
     },
     {
       "id": "camera-device-05",
-      "name": "Basler a2a1920-160um",
+      "name": "Basler a2a1920-160umBAS",
       "serial": "40192005",
       "connection": "USB3",
       "port": "Port 11",
-      "defaultProfileId": "camera-ace2"
+      "defaultProfileId": "camera-a2a1920-160umbas",
+      "model": "a2a1920-160umBAS"
     },
     {
       "id": "camera-device-06",
-      "name": "Basler a2a1920-160um",
+      "name": "Basler a2a1920-160umBAS",
       "serial": "40192006",
       "connection": "USB3",
       "port": "Port 12",
-      "defaultProfileId": "camera-ace2"
+      "defaultProfileId": "camera-a2a1920-160umbas",
+      "model": "a2a1920-160umBAS"
     },
     {
       "id": "camera-device-07",
-      "name": "Basler a2a1920-160um",
+      "name": "Basler a2a1920-160umBAS",
       "serial": "40192007",
       "connection": "USB3",
       "port": "Port 13",
-      "defaultProfileId": "camera-ace2"
+      "defaultProfileId": "camera-a2a1920-160umbas",
+      "model": "a2a1920-160umBAS"
     },
     {
       "id": "camera-device-08",
-      "name": "Basler a2a1920-160um",
+      "name": "Basler a2a1920-160umBAS",
       "serial": "40192008",
       "connection": "USB3",
       "port": "Port 14",
-      "defaultProfileId": "camera-ace2"
+      "defaultProfileId": "camera-a2a1920-160umbas",
+      "model": "a2a1920-160umBAS"
     },
     {
       "id": "camera-device-09",
-      "name": "Basler a2a1920-160um",
+      "name": "Basler a2a1920-160umBAS",
       "serial": "40192009",
       "connection": "USB3",
       "port": "Port 15",
-      "defaultProfileId": "camera-ace2"
+      "defaultProfileId": "camera-a2a1920-160umbas",
+      "model": "a2a1920-160umBAS"
     },
     {
       "id": "camera-device-10",
-      "name": "Basler a2a1920-160um",
+      "name": "Basler a2a1920-160umBAS",
       "serial": "40192010",
       "connection": "USB3",
       "port": "Port 16",
-      "defaultProfileId": "camera-ace2"
+      "defaultProfileId": "camera-a2a1920-160umbas",
+      "model": "a2a1920-160umBAS"
     },
     {
       "id": "camera-device-11",
-      "name": "Basler a2a1920-160um",
+      "name": "Basler a2a1920-160umBAS",
       "serial": "40192011",
       "connection": "USB3",
       "port": "Port 17",
-      "defaultProfileId": "camera-ace2"
+      "defaultProfileId": "camera-a2a1920-160umbas",
+      "model": "a2a1920-160umBAS"
     },
     {
       "id": "camera-device-12",
-      "name": "Basler a2a1920-160um",
+      "name": "Basler a2a1920-160umBAS",
       "serial": "40192012",
       "connection": "USB3",
       "port": "Port 18",
-      "defaultProfileId": "camera-ace2"
+      "defaultProfileId": "camera-a2a1920-160umbas",
+      "model": "a2a1920-160umBAS"
     }
   ],
   "cameraProfiles": [
     {
-      "id": "camera-ace2",
-      "name": "a2a1920-160um",
-      "adapter": "GenICam",
-      "triggerDelayUs": null,
+      "id": "camera-a2a1920-160umbas",
+      "name": "a2a1920-160umBAS",
+      "adapter": "genicam",
+      "triggerDelayUs": 17,
       "triggerJitterUs": null,
       "exposureJitterUs": null,
       "blindTimeUs": null,
-      "minInterframeUs": null,
+      "minInterframeUs": 65,
       "minExposureUs": null,
       "maxExposureUs": null,
       "maxFrameRateHz": null
     },
     {
-      "id": "camera-ace",
-      "name": "acA1920-155um",
-      "adapter": "GenICam",
-      "triggerDelayUs": null,
+      "id": "camera-aca2500-60um",
+      "name": "acA2500-60um",
+      "adapter": "genicam",
+      "triggerDelayUs": 17,
       "triggerJitterUs": null,
       "exposureJitterUs": null,
       "blindTimeUs": null,
-      "minInterframeUs": null,
-      "minExposureUs": null,
-      "maxExposureUs": null,
-      "maxFrameRateHz": null
-    },
-    {
-      "id": "camera-ace2000",
-      "name": "acA2000-165um",
-      "adapter": "GenICam",
-      "triggerDelayUs": null,
-      "triggerJitterUs": null,
-      "exposureJitterUs": null,
-      "blindTimeUs": null,
-      "minInterframeUs": null,
+      "minInterframeUs": 95,
       "minExposureUs": null,
       "maxExposureUs": null,
       "maxFrameRateHz": null

@@ -23,7 +23,7 @@ async function confirmRemoval(number, trigger) {
     return confirmed;
 }
 
-export async function showCalibration(projectId, trigger, preferredCamera) {
+export async function showCalibration(projectId, trigger) {
     const dialog = await createDialog('Capture Calibration Images', 'calibration', trigger);
     dialog.host.configure({dismissible: false});
     dialog.body.append(document.querySelector('#calibration-window').content.cloneNode(true));
@@ -501,6 +501,9 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
 
     dialog.body.inert = true;
     dialog.footer.inert = true;
+    const dismissed = new Promise(function waitForExit(resolve) {
+        dialog.host.addEventListener('modal-closed', resolve, {once: true});
+    });
     await dialog.show(exit);
     window.addEventListener('pagehide', unload);
 
@@ -508,10 +511,7 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
         snapshot = await request(base, 'POST', {saveTiffs: false});
         Object.assign(exposures, snapshot.exposures);
 
-        const preferred = snapshot.cameras.find(function sameCamera(item) {
-            return item.deviceId === preferredCamera;
-        });
-        liveSlot = preferred?.slot ?? snapshot.cameras[0]?.slot;
+        liveSlot = snapshot.cameras[0]?.slot;
 
         [rate.min, rate.max] = snapshot.rateLimits;
         dialog.body.querySelector('[data-role="source"]').textContent = snapshot.source;
@@ -529,4 +529,5 @@ export async function showCalibration(projectId, trigger, preferredCamera) {
 
     timer = setInterval(poll, 40);
     await poll();
+    await dismissed;
 }

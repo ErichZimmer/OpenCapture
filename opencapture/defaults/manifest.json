@@ -4,32 +4,23 @@
   "profileRevision": 1,
   "profiles": {
     "camera": {
-      "camera-ace2": "profiles/camera-ace2.json",
-      "camera-ace": "profiles/camera-ace.json",
-      "camera-ace2000": "profiles/camera-ace2000.json"
+      "camera-aca2500-60um": "profiles/camera-aca2500-60um.json",
+      "camera-a2a1920-160umbas": "profiles/camera-a2a1920-160umbas.json"
     },
     "synchronizer": {
-      "sync-standard": "profiles/sync-standard.json",
-      "sync-lab": "profiles/sync-lab.json"
+      "sync-standard": "profiles/sync-standard.json"
     },
-    "laser": {
-      "laser-evergreen": "profiles/laser-evergreen.json",
-      "laser-openlds": "profiles/laser-openlds.json"
-    }
+    "laser": {}
   },
   "adapters": {
     "genicam": "adapters/genicam.py",
     "opensync": "adapters/opensync.py"
   },
   "files": {
-    "adapters/genicam.py": "ec41ec235c41d006b4534a658cb07fa5ad52965c3c68c1a7dfa7cca8a49888de",
+    "adapters/genicam.py": "313fe2ecb3ec215012ef0b2b3af6e732e4d11e550de2a5bbf7e406ac300bfcb3",
     "adapters/opensync.py": "c8ef85ccc7f6459ddd853ca8e89b2459e020250b3a9aec93a4c29275e56cb3a8",
-    "profiles/camera-ace.json": "00f76c05b0f6c17248d7a7bf7ef66645401c9b47bfd7c3e35f3f756f2689d031",
-    "profiles/camera-ace2.json": "eb1206d52ca4e824d4fdf12ff2f28edac8d6f2e694191fcfe559758117de7b62",
-    "profiles/camera-ace2000.json": "9f561cb41b5fe7df743bc0c8e2ef296526dcbe7f980c89167afd5e1a800b3578",
-    "profiles/laser-evergreen.json": "4d89b40d51e0a0957b8dc0a79535ddae85bcb376cd42ff46c000be9507d3f668",
-    "profiles/laser-openlds.json": "bc628e646b7c3df1bd01922c04c281368cb15198700f0b75c9dbc67372be87e9",
-    "profiles/sync-lab.json": "f5a48c850fbf89fda0a010fc12b78465950c6617d51b8af1a2130522268f9ab8",
-    "profiles/sync-standard.json": "87a14d4fc568cf7e5a51e2ecc23bf6491ed62fc0e1726247f74952e3819cebb2"
+    "profiles/camera-a2a1920-160umbas.json": "c6870a495a9a16b31021ed9426835ea96c22df9d1d5f4d5a1609b78c9c9905e1",
+    "profiles/camera-aca2500-60um.json": "52033363882794d23b03638be769503c623c7b2cb0ff8b364030887d9c66bd43",
+    "profiles/sync-standard.json": "2d271876cab8a6650e75b8490261cef27f0709bcf3c40125bd65f6afbf371ca3"
   }
 }

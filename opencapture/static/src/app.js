@@ -6,8 +6,9 @@ import {createDialog, showError} from './components/dialog.js';
 import {chooseDirectory} from './components/folders.js';
 import {showProjectEditor} from './components/projects.js';
 import {showProfiles} from './components/profiles.js';
-import {showAdapter} from './components/adapters.js';
+import {loadAdapterLibrary, showAdapterLibrary, showDeviceDiscovery} from './components/adapters.js';
 import {showPreviewResult} from './components/preview-result.js';
+import {resumeSharpnessStops, showSharpness} from './components/sharpness.js';
 import {showCalibration} from './components/calibration.js';
 
 let library;
@@ -17,6 +18,17 @@ let opening = false;
 const workspaceElement = document.querySelector('#workspace');
 workspaceElement.inert = true;
 const render = mountWorkspace(workspaceElement, {open: openDialog, saveAcquisition});
+
+const adapterMenu = document.querySelector('#menu-adapters');
+adapterMenu.addEventListener('workspace-menu-opened', refreshAdapterMenu);
+
+async function refreshAdapterMenu() {
+    try {
+        await loadAdapterLibrary();
+    } catch (error) {
+        console.error('The adapter menu could not be loaded.', error);
+    }
+}
 
 function displayProject(workspace, reloadAcquisition = false) {
     render(workspace, reloadAcquisition);
@@ -42,6 +54,7 @@ async function saveAcquisition(project, acquisition) {
     try {
         const saved = await saveProjectSection(project, 'acquisition', acquisition);
         displayProject(saved, true);
+        return saved.project;
     } finally {
         opening = false;
     }
@@ -67,6 +80,17 @@ async function openDialog(name, trigger, summary) {
     try {
         if (name === 'about') {
             await showAbout(trigger);
+            return;
+        }
+
+        if (name === 'manage-adapters' || name.startsWith('edit-adapter:')) {
+            const [, identifier] = name.split(':');
+            await showAdapterLibrary(trigger, identifier);
+            return;
+        }
+
+        if (name === 'device-discovery') {
+            await showDeviceDiscovery(trigger);
             return;
         }
 
@@ -124,11 +148,6 @@ async function openDialog(name, trigger, summary) {
             return;
         }
 
-        if (name.endsWith('-adapter')) {
-            await showAdapter(name, trigger);
-            return;
-        }
-
         if (!snapshot) {
             throw new Error('Open a project from the Projects menu first.');
         }
@@ -164,8 +183,10 @@ async function openDialog(name, trigger, summary) {
                 trigger,
                 name === 'notes'
             );
+        } else if (name === 'sharpness') {
+            await showSharpness(current, trigger);
         } else if (name === 'calibration') {
-            await showCalibration(current.project.id, trigger, document.querySelector('#preview-camera').value);
+            await showCalibration(current.project.id, trigger);
         } else if (name === 'cameras') {
             await showCameras(current, save, trigger, refreshDevices);
         } else if (name === 'synchronizer') {
@@ -180,6 +201,7 @@ async function openDialog(name, trigger, summary) {
 }
 
 async function start() {
+    resumeSharpnessStops();
     library = await listProjects();
 
     const requested = new URL(window.location.href).searchParams.get('project');

@@ -25,7 +25,7 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     });
     const projectUrl = host.url + '/api/projects/jet-experiment';
     const current = (await (await page.request.get(projectUrl)).json()).project;
-    const cameras = [...current.cameras, {deviceId: 'camera-device-02', profileId: 'camera-ace2', slot: 'cam1'}];
+    const cameras = [...current.cameras, {deviceId: 'camera-device-02', profileId: 'camera-a2a1920-160umbas', slot: 'cam1'}];
     const updated = await page.request.put(projectUrl + '/cameras', {data: {revision: current.revision, cameras}});
     assert.ok(updated.ok());
 
@@ -56,6 +56,8 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     const error = page.locator('html-import.oc-error');
     const groupRows = dialog.locator('.cal-groups button');
     const image = dialog.getByRole('img');
+    const tree = page.locator('#project-tree');
+    await tree.getByText('calibration', {exact: true}).click();
     await open();
     await image.waitFor();
     await assertControlsFit();
@@ -172,6 +174,12 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     await error.getByRole('button', {name: 'OK'}).click();
     await dialog.getByRole('button', {name: 'Exit'}).click();
     await dialog.waitFor({state: 'detached'});
+    await tree.getByText(/^capture_\d+$/).first().click();
+    const savedFrame = tree.getByRole('button', {name: /^cam0_cal_\d+\.tiff$/}).first();
+    await savedFrame.click();
+    const viewer = page.getByRole('region', {name: 'Image Viewer'});
+    await viewer.getByRole('img', {name: await savedFrame.innerText()}).waitFor();
+
     await open();
     assert.equal(await saveTiffs.isChecked(), false);
     assert.equal(await groupRows.count(), count);

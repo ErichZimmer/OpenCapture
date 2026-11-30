@@ -1,4 +1,9 @@
-from .validation import MAX_PROFILE_CHANNELS, ProjectError, object_fields
+from .validation import (
+    ADAPTER_ID,
+    MAX_PROFILE_CHANNELS,
+    ProjectError,
+    object_fields,
+)
 
 CAMERA_VALUES = (
     'triggerDelayUs',
@@ -26,7 +31,7 @@ def check_profile_record(category, record):
         raise ProjectError('Invalid profile ID.', 409)
 
     fields = {key: value for key, value in record.items() if key != 'id'}
-    validate_profile(category, fields, record['id'])
+    return validate_profile(category, fields, record['id'])
 
 
 def optional_numbers(source, keys):
@@ -54,12 +59,17 @@ def validate_profile(category, payload, identifier):
 
     base = {'id': identifier, 'name': name.strip()}
 
+    if category in ('cameraProfiles', 'profiles'):
+        adapter = payload.get('adapter')
+        adapter_id = adapter.lower() if isinstance(adapter, str) else ''
+        if not ADAPTER_ID.fullmatch(adapter_id):
+            raise ProjectError('Choose an installed adapter.')
+
+        base['adapter'] = adapter_id
+
     if category == 'profiles':
         required = ('adapter', *CHANNEL_COUNTS)
         object_fields(payload, ('name', *required), required)
-
-        if payload['adapter'] != 'OpenSync':
-            raise ProjectError('Choose the OpenSync adapter.')
 
         for key in CHANNEL_COUNTS:
             low = 1 if key == 'outputChannels' else 0
@@ -71,16 +81,17 @@ def validate_profile(category, payload, identifier):
         return {**payload, **base}
 
     if category == 'cameraProfiles':
-        object_fields(payload, ('name', 'adapter', *CAMERA_VALUES), ('adapter',))
-        if payload['adapter'] != 'GenICam':
-            raise ProjectError('Choose the GenICam adapter.')
+        fields = ('name', 'adapter', 'triggerInput', *CAMERA_VALUES)
+        object_fields(payload, fields, ('adapter',))
 
         timing = optional_numbers(payload, CAMERA_VALUES)
-        result = {
-            **base,
-            'adapter': 'GenICam',
-            **timing,
-        }
+        result = {**base, **timing}
+
+        if 'triggerInput' in payload:
+            number = payload['triggerInput']
+            if type(number) is not int or not 0 <= number <= 7:
+                raise ProjectError('Choose a camera trigger input from 0 to 7.')
+            result['triggerInput'] = number
     else:
         result = _laser_profile(payload, base)
 

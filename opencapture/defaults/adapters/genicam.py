@@ -1,3 +1,1 @@
-from opencapture.basler_adapter import BaslerAdapter as camera_adapter
-from opencapture.discovery import basler_producers as producer_paths
-from opencapture.discovery import scan_genicam as scan
+from opencapture.basler_adapter import GenICamAdapter as camera_adapter

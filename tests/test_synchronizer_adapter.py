@@ -1,0 +1,224 @@
+import json
+import os
+import time
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+from unittest.mock import patch
+from uuid import uuid4
+
+import yaml
+
+from opencapture.__main__ import main
+from opencapture.adapter_registry import AdapterRegistry
+from opencapture.app import create_app
+from opencapture.calibration_synchronizer import CalibrationSynchronizer
+from opencapture.discovery import DeviceInventory
+from opencapture.experiment import project_experiment
+from opencapture.opensync_adapter import OpenSyncAdapter
+from opencapture.synchronizer_adapter import SynchronizerAdapter
+from opencapture.user_state import UserState
+
+
+class SynchronizerContractTests(unittest.TestCase):
+    def setUp(self):
+        temporary = self.enterContext(tempfile.TemporaryDirectory())
+        self.root = Path(temporary)
+        state = UserState(self.root / '.opencapture')
+        self.registry = AdapterRegistry(state)
+        source = Path(__file__).parent / 'fixtures' / 'bench_sync.py'
+        self.registry.save('bench', 'Bench timer', 1, source)
+        self.vendor = self.registry.synchronizer('bench')
+
+        self.enterContext(patch.object(OpenSyncAdapter, 'scan', return_value=([], [])))
+        camera = {
+            'id': 'gentl:Basler:21',
+            'serial': '21',
+            'name': 'Basler acA2500-60um',
+            'model': 'acA2500-60um',
+            'vendor': 'Basler',
+            'port': 'USB',
+            'connection': 'USB3',
+        }
+        camera_module = self.registry.camera('genicam')
+        self.enterContext(patch.object(camera_module, 'scan', return_value=([camera], [])))
+        self.enterContext(patch.object(camera_module, 'producer_paths', return_value=[]))
+
+        lock = self.root / 'capture.lock'
+        self.inventory = DeviceInventory(lock, self.registry)
+        app = create_app(
+            self.root / 'projects',
+            inventory=self.inventory,
+            user_state=state,
+            capture_lock=lock,
+        )
+        self.client = app.test_client()
+
+    def response(self, reply):
+        self.assertLess(reply.status_code, 300, reply.get_data(as_text=True))
+        return reply.get_json()
+
+    def create_project(self):
+        profiles = self.response(self.client.get('/api/profiles'))
+        sync = {
+            'name': 'Bench timer', 'adapter': 'bench',
+            'outputChannels': 10, 'triggerChannels': 1, 'gateChannels': 0,
+        }
+        light = {'name': 'Bench diode', 'kind': 'diode', 'minDurationUs': 1}
+        camera_profile = {'name': 'Bench camera', 'adapter': 'genicam', 'triggerInput': 1}
+        for category, identifier, data in (
+            ('cameraProfiles', 'bench-camera', camera_profile),
+            ('profiles', 'bench-timer', sync),
+            ('laserProfiles', 'bench-diode', light),
+        ):
+            profiles = self.response(self.client.put(
+                f'/api/profiles/{category}/{identifier}',
+                json={'profile': data, 'revision': profiles['revision']},
+            ))
+
+        workspace = self.response(self.client.post('/api/projects', json={'name': 'Bench'}))
+        url = '/api/projects/' + workspace['project']['id']
+        camera = {
+            'slot': 'cam0', 'profileId': 'bench-camera',
+            'deviceId': 'gentl:Basler:21',
+        }
+        registration = {'deviceId': 'bench-unit-A', 'profileId': 'bench-timer'}
+        assignment = {
+            **registration,
+            'laserProfileId': 'bench-diode',
+            'outputs': ['diode-1'] + ['unassigned'] * 8 + ['camera-0'],
+            'trigger': 'disabled', 'gate': [],
+            'registrations': [registration],
+        }
+        acquisition = {
+            **workspace['project']['acquisition'],
+            'mode': 'single_exposure', 'sampleCount': 2,
+            'repetitionFrequencyHz': 5,
+        }
+
+        for section, data in (
+            ('cameras', [camera]), ('synchronizer', assignment),
+            ('acquisition', acquisition),
+        ):
+            workspace = self.response(self.client.put(
+                url + '/' + section,
+                json={section: data, 'revision': workspace['project']['revision']},
+            ))
+
+        return url, workspace
+
+    def test_import_discover_register_and_send(self):
+        inventory = self.inventory.snapshot(refresh=True)
+        self.assertEqual(inventory['issues'], [])
+        self.assertEqual(inventory['devices'][0]['adapter'], 'bench')
+        self.assertEqual(self.vendor.events, [])
+
+        url, workspace = self.create_project()
+        body = {'revision': workspace['project']['revision']}
+        apply = url + '/capture/apply'
+        result = self.response(self.client.post(apply, json=body))
+        self.assertTrue(result['ready'], result)
+        self.assertEqual(result['commands'], [
+            {'command': 'write timing', 'raw': ['accepted']},
+        ])
+
+        folder = Path(workspace['projectPath'])
+        timing = json.loads((folder / 'synchronizer-timing.json').read_bytes())
+        self.assertEqual(timing['device'], 'bench-unit-A')
+        self.assertEqual(timing['clock_params']['period'], 0.2)
+        self.assertFalse(timing['clock_params']['state'])
+        self.assertEqual(timing['clock_params']['bcounter'], 2)
+        self.assertEqual(len(timing['pulse_params']['channel_10']['data']), 2)
+        self.assertEqual(self.vendor.events, [
+            ('connect', 'bench-unit-A'),
+            ('load', timing['clock_params'], timing['pulse_params']),
+            ('close',),
+        ])
+
+        self.vendor.rejected = True
+        result = self.response(self.client.post(apply, json=body))
+        self.assertFalse(result['ready'])
+        self.assertIn('refused', result['error'])
+        self.assertEqual(result['commands'][0]['raw'], ['refused'])
+        self.assertEqual(self.vendor.events[-1], ('close',))
+        self.assertEqual(self.response(self.client.get(url + '/capture/current')), {})
+
+    def test_calibration_uses_the_registered_adapter(self):
+        _, workspace = self.create_project()
+        wiring = {
+            'pulseWidthUs': 2, 'outputLevel': 'LVTTL',
+            'cameras': {'21': {'output': 10}},
+        }
+        session = CalibrationSynchronizer(wiring, workspace['opensync'], self.registry)
+        self.addCleanup(session.close)
+        session.open(workspace['project']['synchronizer'])
+        self.assertTrue(session.supports_trigger)
+        session.prepare_camera_triggers([{'serial': '21', 'slot': 'cam0'}], 'triggered', 1)
+        session.start()
+        session.trigger()
+        session.stop_and_verify()
+        session.close()
+
+        self.assertEqual([e[0] for e in self.vendor.events], [
+            'connect', 'load', 'arm', 'start', 'trigger', 'stop', 'close',
+        ])
+        _, clock, pulses = self.vendor.events[1]
+        self.assertEqual(clock['trigger_mode'], 'TRIG')
+        self.assertEqual(pulses['channel_10']['data'], [0, 0.000002])
+
+    def test_capture_sharpness_and_cli_use_the_assigned_vendor(self):
+        url, workspace = self.create_project()
+        self.vendor.rejected = True
+        revision = workspace['project']['revision']
+
+        for options in ({}, {'focus_camera': 'cam0'}):
+            run = url + '/capture/' + str(uuid4())
+            reply = self.response(self.client.post(
+                run, json={'revision': revision, **options},
+            ))
+            deadline = time.monotonic() + 15
+            while reply['state'] != 'Finalized' and time.monotonic() < deadline:
+                time.sleep(0.05)
+                reply = self.response(self.client.get(run))
+
+            self.assertEqual(reply['outcome'], 'failure', reply)
+            self.assertIn('Bench timer refused timing', ' '.join(reply['faults']))
+            self.assertFalse(reply['cleanup_required'])
+            if options:
+                cleanup = self.client.post(run + '/close', json={})
+                self.assertLess(cleanup.status_code, 300, cleanup.data)
+
+        folder = Path(workspace['projectPath'])
+        document = project_experiment(folder, {'root': 'projects', 'folder': 'images'})
+        document['synchronizer'] = document.pop('opensync')
+        experiment = self.root / 'bench.yaml'
+        experiment.write_text(yaml.safe_dump(document), encoding='utf-8')
+
+        with (
+            patch('opencapture.adapter_registry.app_data_root', return_value=self.root / '.opencapture'),
+            patch.dict(os.environ, OPENCAPTURE_HOST_LOCK=str(self.root / 'capture.lock')),
+            redirect_stdout(StringIO()),
+        ):
+            outcome = main(['run', str(experiment), '--projects', str(folder)])
+
+        self.assertEqual(outcome, 1)
+        loads = [event for event in self.vendor.events if event[0] == 'load']
+        self.assertEqual(len(loads), 3)
+        self.assertEqual(loads[0], loads[2])
+        self.assertEqual(loads[1][1]['bcounter'], 60)
+
+    def test_abstract_interface_and_cleanup_after_an_exception(self):
+        with self.assertRaises(TypeError):
+            SynchronizerAdapter()
+
+        self.assertTrue(issubclass(OpenSyncAdapter, SynchronizerAdapter))
+        self.assertIs(self.registry.synchronizer('opensync'), OpenSyncAdapter)
+        self.assertRaisesRegex(ValueError, 'does not implement', self.registry.synchronizer, 'genicam')
+
+        with self.assertRaisesRegex(RuntimeError, 'capture cancelled'):
+            with self.vendor().open('bench-unit-A'):
+                raise RuntimeError('capture cancelled')
+
+        self.assertEqual(self.vendor.events, [('connect', 'bench-unit-A'), ('close',)])

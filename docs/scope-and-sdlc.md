@@ -76,7 +76,9 @@ Suggested CLI entry points are `opencapture validate experiment.yaml`, `opencapt
 
 Use a small same-origin API. Suggested operations are creating and validating a staged configuration, listing devices and folders, creating or arming a run, starting or stopping the current run, polling a run by ID, and starting or stopping the sharpness utility. Make start and stop actions idempotent per run ID. Serialize mutations with status polling at the hardware adapter. A browser closing or timing out leaves the server-owned run in control. A browser reconnect reads the current run and its saved status.
 
-Start with Flask/Jinja, shared suite CSS, native JavaScript, Canvas for camera preview, and the selected Arcane modal and the modules it imports. Serve them as checked-in browser assets with their licenses. Verify a SHA-256 file manifest in packaging and include the assets in the Python distribution. Browser assets should load from the local checkout with Python dependencies installed. Keep any optional JavaScript test runner outside runtime packaging. Existing screenshot styles should drive any further component selection.
+The main workspace displays the saved image selected under the project's `images` or `calibration` directory. Sharpness and calibration acquisition provide camera previews inside their own windows.
+
+Start with Flask/Jinja, shared suite CSS, native JavaScript, and the selected Arcane modal and the modules it imports. Serve them as checked-in browser assets with their licenses. Verify a SHA-256 file manifest in packaging and include the assets in the Python distribution. Browser assets should load from the local checkout with Python dependencies installed. Keep any optional JavaScript test runner outside runtime packaging. Existing screenshot styles should drive any further component selection.
 
 ### Capture-host folder chooser
 
@@ -139,3 +141,7 @@ Track simulator and bench test results separately. Re-run the hardware checks wh
 ### Handoff to the local harness
 
 Pair this plan with the supplied screenshot assets. Deliver the Flask UI and the project assignment save/reopen cycle first. Use that prototype as the browser front end for Step 2. The decisions assumed in this draft are the initial `stop` default, the TIFF storage layout, and one active capture controller per host. The actual Basler models, OS targets, firmware build, timing profiles, and visual match remain to be verified.
+
+## V3 qualification boundary
+
+Controlled stop and in-process cleanup preserve completed TIFFs. Crash, power-loss and controller-restart recovery are deferred for this release. Browser reconnects read the active controller's run state. Simulation and adapter fixtures cover the application lifecycle. Physical qualification is recorded per camera, firmware and wiring combination. [Bench record](bench-qualification.md)

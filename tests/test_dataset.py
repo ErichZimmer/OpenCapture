@@ -113,6 +113,8 @@ class DatasetTests(unittest.TestCase):
                             'acquisition_order': str(order),
                             'sample': str(sample),
                             'exposure_role': role,
+                            'device_frame_id': '',
+                            'device_timestamp_ticks': '',
                         },
                     )
 
@@ -155,6 +157,41 @@ class DatasetTests(unittest.TestCase):
                 self.assertEqual(path, dataset.folder / relative)
                 row = self.rows(dataset)[0]
                 self.assertEqual(row['exposure_role'], mode)
+
+    def test_index_repair_checks_tiff_identity_and_is_idempotent(self):
+        dataset = RunDataset(self.plan(), self.roots)
+        self.addCleanup(dataset.close)
+        identity = {
+            'camera_slot': 'cam7',
+            'acquisition_order': 1,
+            'sample': 1,
+            'exposure_role': 'A',
+            'device_frame_id': 77,
+            'device_timestamp_ticks': 2000,
+        }
+        pixels = np.array([[0, 1], [2, 3]], dtype=np.uint8)
+        with (
+            patch.object(storage, '_write_index_row', side_effect=OSError('index unavailable')),
+            self.assertRaisesRegex(OSError, 'index unavailable'),
+        ):
+            dataset.save_frame(pixels, **identity)
+
+        (path,) = dataset.folder.rglob('*.tif')
+        published = path.read_bytes()
+        wrong = {**identity, 'device_timestamp_ticks': 2001}
+        with self.assertRaisesRegex(ValueError, 'TIFF identity differs'):
+            dataset.reconcile_writes([wrong])
+        self.assertEqual(self.rows(dataset), [])
+
+        for _ in range(2):
+            saved, _, unpublished = dataset.reconcile_writes([identity])
+            self.assertEqual(saved['cam7'], 1)
+            self.assertEqual(unpublished, set())
+            (row,) = self.rows(dataset)
+            self.assertEqual(row['device_frame_id'], '77')
+            self.assertEqual(row['device_timestamp_ticks'], '2000')
+
+        self.assertEqual(path.read_bytes(), published)
 
     def test_collision_and_failed_encode_preserve_files_and_index(self):
         dataset = RunDataset(self.plan(), self.roots)

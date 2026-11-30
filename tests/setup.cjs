@@ -24,7 +24,7 @@ async function verifyAcquisition(page, projectFile) {
     const send = page.getByRole(
         'button',
         {
-            name: 'Send',
+            name: 'Save/Send',
             exact: true
         }
     );
@@ -44,6 +44,7 @@ async function verifyAcquisition(page, projectFile) {
 
     // Simulate an older project that enabled live sending before v2 disabled it.
     const legacy = JSON.parse(await readFile(projectFile, 'utf8'));
+    delete legacy.acquisition.onOvertrigger;
     legacy.acquisition.sendLive = true;
     legacy.acquisition.exposureUs = 305;
     await writeFile(projectFile, JSON.stringify(legacy), 'utf8');
@@ -88,7 +89,7 @@ async function verifyAcquisition(page, projectFile) {
     assert.equal(await readFile(projectFile, 'utf8'), original);
 
     await send.click();
-    await savedStatus.waitFor();
+    await page.getByText('Project saved. No synchronizer assigned.', {exact: true}).waitFor();
     const sent = JSON.parse(await readFile(projectFile, 'utf8'));
     assert.deepEqual(
         sent.acquisition,
@@ -103,6 +104,8 @@ async function verifyAcquisition(page, projectFile) {
             triggerDelayUs: 12.25,
             warmUpTriggers: 3,
             mode: 'double_exposure_ab',
+            onOvertrigger: 'stop',
+            keepIncompleteCapture: false,
             saveTiffs: false,
             sendLive: false
         }
@@ -188,6 +191,64 @@ async function verifyAcquisition(page, projectFile) {
     assert.equal(await sendLive.isChecked(), false);
 }
 
+test('camera and synchronizer profiles use the adapter registry', async function profileAdapters(t) {
+    const root = await mkdtemp(path.join(tmpdir(), 'opencapture-profile-adapters-'));
+    const inventory = path.join(root, 'inventory.json');
+    const empty = {
+        devices: [],
+        cameraDevices: [],
+        issues: []
+    };
+    await writeFile(inventory, JSON.stringify(empty));
+
+    const host = await startHost(root, false, inventory);
+    const browser = await chromium.launch({
+        executablePath: process.env.OPENCAPTURE_BROWSER_EXECUTABLE,
+        headless: true
+    });
+    t.after(async function cleanup() {
+        await browser.close();
+        await host.stop();
+        await rm(root, {recursive: true, force: true});
+    });
+
+    const page = await browser.newPage();
+    await page.goto(host.url);
+    const catalogPath = host.url + '/api/adapters/library';
+    const initial = await page.request.get(catalogPath);
+    const catalog = await initial.json();
+    const renamed = await page.request.put(catalogPath + '/opensync', {
+        data: {
+            name: 'Lab timing',
+            revision: catalog.revision
+        }
+    });
+    assert.equal(renamed.status(), 200);
+
+    const dialog = page.locator('html-import.oc-profiles');
+    const adapters = dialog.getByRole('combobox', {name: 'Adapters', exact: true});
+    for (const [menu, initialId, selectedId] of [
+        ['Camera Profiles…', 'genicam', 'opensync'],
+        ['Synchronizer Profiles…', 'opensync', 'genicam']
+    ]) {
+        await openMenuCommand(page, 'Profiles', menu);
+        await adapters.waitFor();
+        assert.deepEqual(
+            await adapters.locator('option').allTextContents(),
+            ['GenICam', 'Lab timing']
+        );
+        assert.equal(await adapters.inputValue(), initialId);
+        await adapters.selectOption(selectedId);
+        await dialog.getByRole('button', {name: 'Save Changes'}).click();
+        await dialog.waitFor({state: 'detached'});
+
+        await openMenuCommand(page, 'Profiles', menu);
+        assert.equal(await adapters.inputValue(), selectedId);
+        await dialog.getByRole('button', {name: 'Cancel', exact: true}).click();
+        await dialog.waitFor({state: 'detached'});
+    }
+});
+
 test('v2 shared profile editing, host folders, empty discovery and offline assignments', async function setup(t) {
     const temporary = await mkdtemp(path.join(tmpdir(), 'opencapture-setup-'));
     const root = path.join(temporary, 'Capture projects');
@@ -225,6 +286,12 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await editProfiles('Camera');
     await profiles.getByRole('button', {name: 'New Profile'}).click();
     await profiles.getByLabel('Profile Name', {exact: true}).fill('bench-camera');
+    const triggerInput = profiles.getByRole('combobox', {name: 'Trigger input'});
+    assert.deepEqual(
+        await triggerInput.locator('option').allTextContents(),
+        ['0', '1', '2', '3', '4', '5', '6', '7']
+    );
+    await triggerInput.selectOption('3');
     await profiles.getByLabel('Maximum frame rate (fps)').fill('50');
     await save(profiles);
     await editProfiles('Laser');

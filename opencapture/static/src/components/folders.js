@@ -15,7 +15,26 @@ export function hostPath(root, value) {
     return (root.endsWith(separator) ? root : root + separator) + path;
 }
 
+export function releasePicker(id) {
+    const options = {
+        method: 'DELETE',
+        keepalive: true
+    };
+    fetch('/api/folders/pick/' + id, options).catch(function hostDisconnected() {
+        // The capture host expires tickets abandoned by a disconnected browser.
+    });
+}
+
 export async function chooseDirectory(purpose, owner) {
+    const selection = await chooseHostPath(purpose, owner);
+    return selection?.path ?? null;
+}
+
+export function chooseAdapterFile(owner) {
+    return chooseHostPath('adapter', owner);
+}
+
+async function chooseHostPath(purpose, owner) {
     if (owner && !owner.opened) {
         return null;
     }
@@ -31,9 +50,7 @@ export async function chooseDirectory(purpose, owner) {
         }
 
         controller.abort();
-        fetch(url, {method: 'DELETE', keepalive: true}).catch(function hostDisconnected() {
-            // The capture host also expires tickets abandoned by a disconnected browser.
-        });
+        releasePicker(id);
     }
 
     owner?.addEventListener('modal-closed', cancelPicker);
@@ -46,7 +63,11 @@ export async function chooseDirectory(purpose, owner) {
             const selection = await request(url, 'GET', undefined, controller.signal);
             if (!selection.pending) {
                 completed = true;
-                return controller.signal.aborted ? null : selection.path;
+                if (controller.signal.aborted || !selection.path) {
+                    return null;
+                }
+
+                return {id, path: selection.path};
             }
 
             await new Promise(function waitForSelection(resolve) {

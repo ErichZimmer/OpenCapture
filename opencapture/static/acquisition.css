@@ -1,0 +1,63 @@
+.oc-run-progress {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .4rem 1rem;
+    padding: .45rem .7rem;
+    border: 1px solid var(--oc-line);
+    overflow-wrap: anywhere;
+}
+
+.oc-run-progress[hidden],
+.oc-run-progress [hidden] {
+    display: none;
+}
+
+#capture-state {
+    white-space: pre-line;
+    font-weight: 600;
+}
+
+#capture-folder {
+    font-size: .85rem;
+}
+
+.ws-capture-actions {
+    flex-wrap: wrap;
+}
+
+.oc-command-log {
+    overflow: auto;
+    max-height: 48vh;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.oc-focus-preview {
+    display: block;
+    max-width: 100%;
+    max-height: 48vh;
+    margin: .75rem auto;
+}
+
+.oc-capture-review-fields {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .5rem 1rem;
+}
+
+.oc-capture-review-fields input {
+    width: 6rem;
+}
+
+.oc-image-page {
+    font-family: system-ui, sans-serif;
+    margin: 2rem;
+    color: #192024;
+}
+
+.oc-image-page img {
+    max-width: 100%;
+    height: auto;
+    background: #192024;
+}

@@ -3,9 +3,10 @@ import math
 import re
 from pathlib import Path
 
-from .basler_adapter import BaslerAdapter
-from .capture_rig import BaslerOpenSyncRig
-from .opensync_adapter import OpenSyncAdapter
+from .calibration_cameras import CalibrationCameras
+from .calibration_synchronizer import CalibrationSynchronizer
+from .capture_rig import HardwareCaptureRig
+from .experiment import camera_assignment
 
 
 def load_wiring(path):
@@ -14,7 +15,7 @@ def load_wiring(path):
 
     identity = config.get('syncIdentity') if isinstance(config, dict) else None
     if not isinstance(identity, str) or not identity.strip():
-        raise ValueError('Set syncIdentity to the complete *IDN? response of the wired OpenSync.')
+        raise ValueError('Set syncIdentity to the identity reported by the wired synchronizer.')
 
     width = config.get('pulseWidthUs')
     if type(width) not in (int, float) or not 0.05 <= width <= 100000 or not math.isfinite(width):
@@ -25,14 +26,9 @@ def load_wiring(path):
     if config.get('outputLevel') not in ('LVTTL', 'TTL'):
         raise ValueError('Set outputLevel to the logic level supported by the wired camera inputs.')
 
-    for key in ('maxFrameSkewUs', 'clockDriftPpm'):
-        value = config.get(key)
-        if type(value) not in (float, int) or not 0 < value <= 100000:
-            raise ValueError(f'Set {key} to the qualified timing bound for this capture host.')
-
     cameras = config.get('cameras')
     if not isinstance(cameras, dict) or not cameras:
-        raise ValueError('Declare camera wiring by Basler serial number.')
+        raise ValueError('Declare camera wiring by camera device ID or serial number.')
 
     for serial, wires in cameras.items():
         _validate_camera_wiring(serial, wires)
@@ -52,48 +48,91 @@ def load_wiring(path):
 
 
 def _validate_camera_wiring(serial, wires):
-    message = f'Set an input line and OpenSync output 1 through 8 for camera {serial}.'
+    message = f'Set an input line and positive synchronizer output for camera {serial}.'
     if not serial or not isinstance(wires, dict):
         raise ValueError(message)
 
     output = wires.get('output')
     input_line = wires.get('input')
-    if type(output) is not int or not 1 <= output <= 8:
+    if type(output) is not int or output < 1:
         raise ValueError(message)
     if not isinstance(input_line, str) or not re.fullmatch(r'Line\d+', input_line):
         raise ValueError(message)
 
-    for key in ('timestampHz', 'triggerDelayUs', 'triggerJitterUs'):
-        value = wires.get(key)
-        if (
-            type(value) not in (int, float)
-            or not 0 <= value <= 1e12
-            or (key == 'timestampHz' and value == 0)
-        ):
-            raise ValueError(f'Set the measured {key} for camera {serial}.')
+
+def project_cameras(workspace):
+    catalog = workspace['opensync']
+    devices = {row['id']: row for row in catalog['cameraDevices']}
+    profiles = {row['id']: row for row in catalog['cameraProfiles']}
+    assignments = {}
+    for row in workspace['project']['cameras']:
+        device = devices[row['deviceId']]
+        assignments[device['id']] = camera_assignment(
+            row['slot'],
+            device,
+            profiles[row['profileId']],
+        )
+
+    return assignments
 
 
-def hardware_rig_factory(path, registry=None):
-    wiring = load_wiring(path)
-    if registry is None:
-        camera_adapter = BaslerAdapter
-        synchronizer_adapter = OpenSyncAdapter
-    else:
-        camera_adapter = registry.load('genicam').camera_adapter
-        synchronizer_adapter = registry.load('opensync').synchronizer_adapter
+def project_calibration_wiring(assignments, synchronizer):
+    channels = enumerate(synchronizer['outputs'], 1)
+    outputs = {function: channel for channel, function in channels}
+    cameras = {}
+    for device, camera in assignments.items():
+        trigger = camera['profile'].get('triggerInput')
+        function = 'camera-' + camera['alias'][3:]
+        cameras[device] = {
+            'input': f'Line{trigger}' if trigger is not None else None,
+            'output': outputs.get(function),
+        }
 
-    try:
-        from pypylon import pylon
-        from serial import Serial
-    except ImportError as error:
-        raise ValueError(
-            "Install OpenCapture's hardware extra with pypylon and pyserial for a physical rig."
-        ) from error
+    return {
+        'pulseWidthUs': 1,
+        'outputLevel': 'LVTTL',
+        'cameras': cameras,
+    }
+
+
+def assigned_wiring(config, assignments):
+    channels = {}
+    used = set()
+    for device, camera in assignments.items():
+        serial = camera['serial']
+        keys = (camera.get('device_id'), device, serial)
+        key = next((key for key in keys if key in config['cameras']), None)
+        if key is None:
+            continue
+        if key in used:
+            message = (
+                f'Serial {serial} identifies multiple cameras. '
+                'Use their device IDs in the wiring file.'
+            )
+            raise ValueError(message)
+
+        channels[device] = config['cameras'][key]
+        used.add(key)
+
+    return {**config, 'cameras': channels}
+
+
+def hardware_rig_factory(path=None, registry=None):
+    configured_wiring = load_wiring(path) if path is not None else None
 
     def create_rig(workspace):
-        cameras = camera_adapter(wiring, pylon)
-        synchronizer = synchronizer_adapter(wiring, workspace['opensync'], Serial)
+        assignments = project_cameras(workspace)
+        wiring = configured_wiring
+        if wiring is None:
+            wiring = project_calibration_wiring(
+                assignments,
+                workspace['project']['synchronizer'],
+            )
+        else:
+            wiring = assigned_wiring(configured_wiring, assignments)
 
-        return BaslerOpenSyncRig(workspace, cameras, synchronizer)
+        cameras = CalibrationCameras(wiring, assignments, registry)
+        synchronizer = CalibrationSynchronizer(wiring, workspace['opensync'], registry)
+        return HardwareCaptureRig(workspace, cameras, synchronizer)
 
     return create_rig

@@ -13,14 +13,14 @@
   "cameras": [
     {
       "deviceId": "camera-device-01",
-      "profileId": "camera-ace2",
+      "profileId": "camera-a2a1920-160umbas",
       "slot": "cam0"
     }
   ],
   "synchronizer": {
     "deviceId": "sync-main",
     "profileId": "sync-standard",
-    "laserProfileId": "laser-evergreen",
+    "laserProfileId": "demo-flashlamp",
     "outputs": [
       "flashlamp-1",
       "q-switch-1",
@@ -40,7 +40,7 @@
       },
       {
         "deviceId": "sync-spare",
-        "profileId": "sync-lab"
+        "profileId": "sync-standard"
       }
     ]
   }

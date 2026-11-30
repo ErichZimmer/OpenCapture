@@ -1,11 +1,9 @@
 import {request} from '../api.js';
+import {bindCapture, showApply} from './acquisition.js';
 import {showError} from './dialog.js';
 import { sampleCaptureSummary } from '../entities/capture.js';
 import {element as htmlElement, icon} from './controls.js';
 import { bindWorkspaceMenus } from './menus.js';
-import { drawSampleFrame } from './sample-preview.js';
-
-const sampleExposures = ['00000a', '00000b', '00001a', '00001b'];
 
 function treeFolder(list, title, expanded) {
     const folder = document.createElement('details');
@@ -62,26 +60,17 @@ function renderDeviceFiles(list, cameras, synchronizer) {
     list.replaceChildren(...files);
 }
 
-function renderSampleFiles(list, cameras) {
-    const files = document.createDocumentFragment();
-    for (const {deviceId, slot} of cameras) {
-        for (const [index, exposure] of sampleExposures.entries()) {
-            const button = treeFile(files, `${slot}_img_${exposure}.tiff`);
-            button.dataset.cameraId = deviceId;
-            button.dataset.frame = String(index);
-        }
-    }
-
-    list.replaceChildren(files);
-}
-
-function readFolderOnOpen(list, id, path) {
+function readFolderOnOpen(list, id, path, clearImage) {
     const folder = list.parentElement;
+    const contents = htmlElement('div', 'ws-disk-files');
+    list.append(contents);
+
+    let subfolders = new Map();
     let version = 0;
 
-    folder.addEventListener('toggle', async function readFolder() {
+    async function readFolder() {
         const current = ++version;
-        if (!folder.open) {
+        if (!folder.open || !folder.isConnected) {
             return;
         }
 
@@ -92,18 +81,41 @@ function readFolderOnOpen(list, id, path) {
                 return;
             }
 
-            list.querySelector('.ws-disk-files')?.remove();
-            const children = htmlElement('div', 'ws-disk-files');
+            const children = document.createDocumentFragment();
+            const selected = folder.closest('#project-tree').dataset.selectedImage;
+            const hadSelection = contents.querySelector('[aria-current="true"]');
+            const nextFolders = new Map();
+
             for (const entry of data.entries) {
                 const relative = path + '/' + entry.name;
                 if (entry.directory) {
-                    readFolderOnOpen(treeFolder(children, entry.name, false), id, relative);
-                } else {
-                    const link = htmlElement('a', 'ws-tree-file', entry.name);
-                    link.href = base + '/file?path=' + encodeURIComponent(relative);
-                    link.download = entry.name;
-                    link.prepend(icon('file'));
-                    children.append(link);
+                    let child = subfolders.get(entry.name);
+                    if (child) {
+                        if (child.folder.open) {
+                            void child.refresh();
+                        }
+
+                        children.append(child.folder);
+                    } else {
+                        const list = treeFolder(children, entry.name, false);
+                        child = {
+                            folder: list.parentElement,
+                            refresh: readFolderOnOpen(list, id, relative, clearImage)
+                        };
+                    }
+
+                    nextFolders.set(entry.name, child);
+                    continue;
+                }
+
+                const source = entry.view ?? base + '/file?path=' + encodeURIComponent(relative);
+                const original = new URL(source, document.baseURI);
+                original.searchParams.delete('view');
+
+                const button = treeFile(children, entry.name);
+                button.dataset.image = original.href;
+                if (original.href === selected) {
+                    button.setAttribute('aria-current', 'true');
                 }
             }
 
@@ -111,43 +123,45 @@ function readFolderOnOpen(list, id, path) {
                 children.append(htmlElement('small', 'ws-tree-empty', 'Empty folder'));
             }
 
-            list.append(children);
+            contents.replaceChildren(children);
+            subfolders = nextFolders;
+
+            if (hadSelection && !contents.querySelector('[aria-current="true"]')) {
+                clearImage();
+            }
         } catch (error) {
             if (folder.isConnected && current === version) {
                 await showError('Folder could not be opened', error);
             }
         }
-    });
+    }
+
+    folder.addEventListener('toggle', readFolder);
+    return readFolder;
 }
 
-function renderTree(container, project, demo) {
+function renderTree(container, project, clearImage) {
     container.replaceChildren();
     const contents = treeFolder(container, project.name, true);
     const frames = treeFolder(contents, 'images', true);
-    if (!demo) {
-        readFolderOnOpen(frames, project.id, 'images');
-    } else if (project.sampleFrames) {
-        const run = treeFolder(frames, 'run_date_261123_time_093012', true);
-        run.parentElement.title = 'Illustrative sample dataset';
-        run.classList.add('ws-sample-images');
-    } else {
-        const empty = htmlElement('p', 'ws-tree-empty', 'No example dataset');
-        frames.append(empty);
-    }
+    const refreshImages = readFolderOnOpen(frames, project.id, 'images', clearImage);
 
     const calibration = treeFolder(contents, 'calibration', false);
     const openCalibration = htmlElement('button', 'ws-tree-file', 'Capture Calibration Images');
     openCalibration.type = 'button';
     openCalibration.dataset.command = 'calibration';
     calibration.append(openCalibration);
-    if (!demo) {
-        readFolderOnOpen(calibration, project.id, 'calibration');
-    }
+    const refreshCalibration = readFolderOnOpen(calibration, project.id, 'calibration', clearImage);
 
     const devices = treeFolder(contents, 'devices', true);
     devices.classList.add('ws-device-files');
     treeFile(contents, 'project.json', 'settings');
     treeFile(contents, 'notes.md', 'notes').title = 'Edit the notes stored in project.json';
+
+    return {
+        images: refreshImages,
+        calibration: refreshCalibration
+    };
 }
 
 function findDevice(records, id) {
@@ -230,9 +244,11 @@ export function mountWorkspace(element, actions) {
     const nav = element.querySelector('.ws-menubar');
     const tree = element.querySelector('#project-tree');
     const devices = element.querySelector('#assigned-devices');
-    const camera = element.querySelector('#preview-camera');
-    const canvas = element.querySelector('#preview-frame');
+    const image = element.querySelector('#project-image');
+    const download = element.querySelector('#image-download');
     const empty = element.querySelector('#preview-empty');
+    const imageStatus = empty.querySelector('strong');
+    const createProject = empty.querySelector('button');
     const filename = element.querySelector('#frame-name');
     const form = element.querySelector('#sample-capture');
     const controls = form.elements;
@@ -252,6 +268,13 @@ export function mountWorkspace(element, actions) {
     const sendLive = controls.namedItem('send-live');
     const sampleCountLabel = element.querySelector('#samples-label');
     const submit = element.querySelector('#sample-result-button');
+    const apply = element.querySelector('#capture-apply');
+    const startMode = element.querySelector('#capture-start-mode');
+    const continueOnFault = nav.querySelector('[data-command="continue-on-frame-fault"]');
+    const keepIncomplete = nav.querySelector('[data-command="keep-incomplete-capture"]');
+    const capture = bindCapture(element, function refreshSavedImages() {
+        return folders?.images();
+    });
     const resultItem = nav.querySelector('[data-command="sample-result"]');
     const status = element.querySelector('#workspace-status');
     const panelToggle = element.querySelector('.ws-project-toggle');
@@ -260,40 +283,62 @@ export function mountWorkspace(element, actions) {
     let acquisitionProject;
     let acquisitionEdited = false;
     let savingAcquisition = false;
-    let activeFrame = 0;
-    let drawnFrame = '';
+    let folders;
+    let imageRequest = 0;
     let showFilename = false;
 
-    function updateFrame() {
-        const hasCamera = Boolean(camera.value) && Boolean(snapshot?.demo);
-        canvas.hidden = !hasCamera;
-        empty.hidden = hasCamera;
-        filename.hidden = !hasCamera || !showFilename;
-        filename.textContent = 'Synthetic preview';
+    function resetImage() {
+        imageRequest++;
+        delete tree.dataset.selectedImage;
+        image.removeAttribute('src');
+        image.hidden = true;
+        image.alt = '';
+        download.removeAttribute('href');
+        download.hidden = true;
+        filename.hidden = true;
+        filename.textContent = '';
 
-        for (const button of tree.querySelectorAll('[data-frame]')) {
-            const selected = button.dataset.cameraId === camera.value && Number(button.dataset.frame) === activeFrame;
-            button.setAttribute('aria-current', String(selected));
+        empty.hidden = false;
+        createProject.hidden = Boolean(snapshot);
+        imageStatus.textContent = snapshot
+            ? 'Select an image from images or calibration.'
+            : 'No project open';
+    }
 
-            if (selected) {
-                filename.textContent = button.textContent;
+    async function selectImage(button) {
+        const version = ++imageRequest;
+        const original = button.dataset.image;
+        const name = button.textContent;
+        tree.querySelector('[data-image][aria-current]')?.removeAttribute('aria-current');
+        tree.dataset.selectedImage = original;
+        button.setAttribute('aria-current', 'true');
+
+        download.href = original;
+        download.hidden = false;
+        filename.textContent = name;
+        filename.hidden = true;
+        image.hidden = true;
+        empty.hidden = false;
+        imageStatus.textContent = 'Loading ' + name + '…';
+
+        const preview = new URL(original);
+        preview.searchParams.set('preview', '1');
+        image.alt = name;
+        image.src = preview.href;
+
+        try {
+            await image.decode();
+        } catch {
+            if (version === imageRequest) {
+                imageStatus.textContent = 'Could not open ' + name + '.';
             }
-        }
-
-        if (!hasCamera) {
-            drawnFrame = '';
             return;
         }
 
-        const key = `${camera.value}:${activeFrame}`;
-        if (drawnFrame !== key) {
-            const index = snapshot.opensync.cameraDevices.findIndex(
-                function isSelectedDevice(device) {
-                    return device.id === camera.value;
-                }
-            );
-            drawSampleFrame(canvas, activeFrame, index);
-            drawnFrame = key;
+        if (version === imageRequest) {
+            image.hidden = false;
+            empty.hidden = true;
+            filename.hidden = !showFilename;
         }
     }
 
@@ -307,17 +352,13 @@ export function mountWorkspace(element, actions) {
         acquisitionNumbers.triggerDelayUs.disabled = !triggered;
     }
 
-    function applySampleSettings() {
-        const exposure = acquisitionNumbers.exposureUs.valueAsNumber;
-        const energy = acquisitionNumbers.pulseEnergyPercent.valueAsNumber;
-        if (Number.isFinite(exposure) && exposure > 0 && Number.isFinite(energy) && energy >= 0) {
-            const gain = Math.min(2.8, Math.sqrt(exposure / 300) * Math.sqrt(energy / 25));
-            canvas.style.filter = `brightness(${gain})`;
-        }
-    }
-
-    function restoreAcquisition(acquisition) {
+    function restoreAcquisition(acquisition, selectedStart) {
         form.reset();
+        startMode.value = selectedStart;
+        const continueChecked = acquisition?.onOvertrigger === 'continue';
+        continueOnFault.setAttribute('aria-checked', String(continueChecked));
+        const keepChecked = acquisition?.keepIncompleteCapture === true;
+        keepIncomplete.setAttribute('aria-checked', String(keepChecked));
 
         if (acquisition) {
             for (const [key, input] of Object.entries(acquisitionNumbers)) {
@@ -332,13 +373,15 @@ export function mountWorkspace(element, actions) {
         sendLive.checked = false;
         sendLive.disabled = true;
         syncCaptureControls();
-        applySampleSettings();
     }
 
     function readAcquisition() {
+        const continueChecked = continueOnFault.getAttribute('aria-checked') === 'true';
         const draft = {
             triggerMode: triggerMode.value,
             mode: mode.value,
+            onOvertrigger: continueChecked ? 'continue' : 'stop',
+            keepIncompleteCapture: keepIncomplete.getAttribute('aria-checked') === 'true',
             saveTiffs: saveTiffs.checked,
             sendLive: false
         };
@@ -361,32 +404,49 @@ export function mountWorkspace(element, actions) {
         }
 
         const draft = readAcquisition();
+        const selectedStart = startMode.value;
         const previousStatus = status.textContent;
 
         savingAcquisition = true;
         form.inert = true;
+        continueOnFault.disabled = true;
+        keepIncomplete.disabled = true;
         status.textContent = 'Saving acquisition settings…';
 
+        let saved;
         try {
-            await actions.saveAcquisition(acquisitionProject, draft);
+            saved = await actions.saveAcquisition(acquisitionProject, draft);
             status.textContent = 'Acquisition settings saved';
+
+            if (trigger === apply) {
+                if (!saved.synchronizer.deviceId) {
+                    status.textContent = 'Project saved. No synchronizer assigned.';
+                    return;
+                }
+
+                status.textContent = 'Project saved. Sending to synchronizer…';
+                const ready = await showApply(saved, selectedStart, trigger);
+                status.textContent = ready ? 'Project saved. Settings accepted.' : 'Project saved. Send failed.';
+            } else if (draft.saveTiffs) {
+                await capture.start(saved, selectedStart);
+            } else {
+                await showSampleResult(trigger);
+            }
         } catch (error) {
-            status.textContent = previousStatus;
-            await showError('Acquisition settings could not be saved', error);
-            return;
+            if (!saved) {
+                status.textContent = previousStatus;
+                await showError('Acquisition settings could not be saved', error, trigger);
+            } else if (trigger === apply) {
+                status.textContent = 'Project saved. Send failed.';
+                await showError(status.textContent, error, trigger);
+            } else {
+                await showError('Capture setup failed', error, trigger);
+            }
         } finally {
             savingAcquisition = false;
             form.inert = !snapshot;
-
-            if (status.textContent === 'Saving acquisition settings…') {
-                status.textContent = previousStatus;
-            }
-
-            trigger?.focus({preventScroll: true});
-        }
-
-        if (trigger === submit) {
-            await showSampleResult(trigger);
+            continueOnFault.disabled = !snapshot;
+            keepIncomplete.disabled = !snapshot;
         }
     }
 
@@ -395,8 +455,6 @@ export function mountWorkspace(element, actions) {
             return;
         }
 
-        applySampleSettings();
-
         const samples = acquisitionNumbers.sampleCount.valueAsNumber;
         const summary = sampleCaptureSummary(mode.value, samples, snapshot.project.cameras);
         summary.modeLabel = mode.selectedOptions[0].label;
@@ -404,18 +462,21 @@ export function mountWorkspace(element, actions) {
         return actions.open('sample-result', trigger, summary);
     }
 
-    function activate(command, trigger) {
-        if (command === 'send-settings') {
-            return saveAcquisition(trigger);
-        }
-
+    async function activate(command, trigger) {
         if (command === 'frame-label') {
             showFilename = !showFilename;
             nav.querySelector('[data-command="frame-label"]').setAttribute('aria-checked', String(showFilename));
-            if (snapshot) {
-                updateFrame();
-            }
+            filename.hidden = image.hidden || !showFilename;
+            return;
+        }
 
+        if (command === 'continue-on-frame-fault' || command === 'keep-incomplete-capture') {
+            const option = command === 'keep-incomplete-capture'
+                ? keepIncomplete
+                : continueOnFault;
+            const checked = option.getAttribute('aria-checked') === 'true';
+            option.setAttribute('aria-checked', String(!checked));
+            editAcquisition();
             return;
         }
 
@@ -424,7 +485,10 @@ export function mountWorkspace(element, actions) {
             return;
         }
 
-        actions.open(command, trigger);
+        await actions.open(command, trigger);
+        if (command === 'calibration') {
+            await folders?.calibration();
+        }
     }
 
     bindWorkspaceMenus(nav, activate);
@@ -438,10 +502,8 @@ export function mountWorkspace(element, actions) {
 
             if (button.dataset.command) {
                 activate(button.dataset.command, button);
-            } else if (button.dataset.frame !== undefined && snapshot) {
-                camera.value = button.dataset.cameraId;
-                activeFrame = Number(button.dataset.frame);
-                updateFrame();
+            } else if (button.dataset.image) {
+                void selectImage(button);
             } else if (button === panelToggle) {
                 const open = layout.classList.toggle('is-panel-open');
                 panelToggle.setAttribute('aria-expanded', String(open));
@@ -453,15 +515,20 @@ export function mountWorkspace(element, actions) {
         }
     );
 
-    camera.addEventListener('change', updateFrame);
-    form.addEventListener('input', function editAcquisition() {
+    function editAcquisition() {
         acquisitionEdited = true;
         status.textContent = 'Unsaved acquisition settings';
         syncCaptureControls();
-    });
+    }
+
+    form.addEventListener('input', editAcquisition);
 
     form.addEventListener('submit', function preventImplicitCapture(event) {
         event.preventDefault();
+    });
+
+    apply.addEventListener('click', function sendSettings() {
+        return saveAcquisition(apply);
     });
 
     submit.addEventListener('click', function startCapture(event) {
@@ -476,46 +543,43 @@ export function mountWorkspace(element, actions) {
     return function renderWorkspace(next, reloadAcquisition = false) {
         layout.inert = false;
         form.inert = !next || savingAcquisition;
+        continueOnFault.disabled = !next || savingAcquisition;
+        keepIncomplete.disabled = !next || savingAcquisition;
         element.querySelector('.ws-sample-label').hidden = !next?.demo;
-        element.querySelector('.ws-preview-source').hidden = !next?.demo;
-
-        const emptyTitle = empty.querySelector('strong');
-        const emptyAction = empty.querySelector('button');
 
         if (!next) {
             snapshot = null;
             acquisitionProject = undefined;
+            folders = undefined;
 
-            canvas.hidden = true;
-            empty.hidden = false;
-            camera.disabled = true;
-            emptyTitle.textContent = 'No project open';
-            emptyAction.dataset.command = 'create';
-            emptyAction.textContent = 'Create Project…';
+            tree.replaceChildren();
+            devices.replaceChildren();
+            resetImage();
             status.textContent = 'No project open';
             element.querySelector('.ws-status').classList.remove('is-loaded');
             return;
         }
 
-        emptyAction.dataset.command = 'cameras';
-        emptyAction.textContent = 'Assign cameras…';
-        emptyTitle.textContent = next.project.cameras.length ? 'Live acquisition is unavailable' : 'No camera assigned';
-
         const changed = snapshot?.project.id !== next.project.id || snapshot?.projectPath !== next.projectPath;
         const renamed = snapshot?.project.name !== next.project.name;
-        const sampleFramesChanged = snapshot?.project.sampleFrames !== next.project.sampleFrames;
         snapshot = next;
 
+        const fixedPulse = next.assignedLaser?.kind === 'diode';
+        acquisitionNumbers.pulseEnergyPercent.disabled = fixedPulse;
+        element.querySelector('#energy-label').textContent = fixedPulse
+            ? 'Pulse energy (unsupported for diode)'
+            : 'Pulse energy (%)';
+
         if (changed) {
-            activeFrame = 0;
-            drawnFrame = '';
+            capture.select(next.project);
+            resetImage();
         }
 
         const acquisitionChanged = JSON.stringify(acquisitionProject?.acquisition)
             !== JSON.stringify(next.project.acquisition);
         const restore = changed || reloadAcquisition || (!acquisitionEdited && acquisitionChanged);
         if (restore) {
-            restoreAcquisition(next.project.acquisition);
+            restoreAcquisition(next.project.acquisition, changed ? 'software' : startMode.value);
             acquisitionEdited = false;
         }
 
@@ -524,8 +588,8 @@ export function mountWorkspace(element, actions) {
             acquisitionProject = next.project;
         }
 
-        if (changed || sampleFramesChanged) {
-            renderTree(tree, next.project, next.demo);
+        if (changed) {
+            folders = renderTree(tree, next.project, resetImage);
         } else if (renamed) {
             tree.querySelector('summary span').textContent = next.project.name;
         }
@@ -533,37 +597,12 @@ export function mountWorkspace(element, actions) {
         const synchronizer = findDevice(next.opensync.devices, next.project.synchronizer.deviceId);
         renderDeviceFiles(tree.querySelector('.ws-device-files'), next.project.cameras, synchronizer);
 
-        if (next.demo && next.project.sampleFrames) {
-            renderSampleFiles(tree.querySelector('.ws-sample-images'), next.project.cameras);
-        }
-
-        const previousCamera = camera.value;
-        const options = [];
-        for (const assignment of next.project.cameras) {
-            options.push(new Option(assignment.slot, assignment.deviceId));
-        }
-
-        if (!options.length) {
-            options.push(new Option('None', ''));
-        }
-
-        camera.replaceChildren(...options);
-        if (!changed && options.some(
-            function isPreviousCamera(option) {
-                return option.value === previousCamera;
-            }
-        )) {
-            camera.value = previousCamera;
-        }
-
         const hasCamera = next.project.cameras.length > 0 && next.demo;
-        camera.disabled = !hasCamera;
-        submit.title = hasCamera ? 'Save settings and view a sample result' : 'Save acquisition settings to this project';
+        submit.title = 'Save project settings and start a finite capture with Save TIFFs selected';
         resultItem.setAttribute('aria-disabled', String(!hasCamera));
         resultItem.title = hasCamera ? 'View an illustrative capture result' : 'Assign a sample camera to preview a capture.';
 
         renderDevices(devices, next.project.cameras, next.opensync.cameraDevices, synchronizer);
-        updateFrame();
 
         status.textContent = acquisitionEdited ? 'Unsaved acquisition settings' : 'Ready';
         element.querySelector('.ws-status').classList.add('is-loaded');

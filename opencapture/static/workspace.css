@@ -184,6 +184,17 @@ input[type='checkbox'] {
     cursor: pointer;
 }
 
+#menu-adapters {
+    max-width: min(380px, 80vw);
+    max-height: min(440px, 60vh);
+    overflow-y: auto;
+}
+
+#menu-adapters [data-adapter-id] {
+    overflow-wrap: anywhere;
+    white-space: normal;
+}
+
 .ws-menu-list button:hover,
 .ws-menu-list button:focus-visible {
     background: #eaf3fd;
@@ -347,7 +358,7 @@ input[type='checkbox'] {
     white-space: nowrap;
 }
 
-.ws-tree-file[data-frame] {
+.ws-tree-file[data-image] {
     min-height: clamp(25px, 2.95vh, 31px);
     font-family: Consolas, 'Liberation Mono', monospace;
     font-size: clamp(12px, .9vw, 14px);
@@ -553,11 +564,17 @@ input[type='checkbox'] {
     border: 1px solid #29323a;
 }
 
-.ws-preview canvas {
+.ws-image-download {
+    margin-left: auto;
+    color: var(--oc-blue);
+    font-size: 14px;
+}
+
+#project-image {
     display: block;
     width: 100%;
     height: 100%;
-    object-fit: cover;
+    object-fit: contain;
 }
 
 .ws-preview-empty {
@@ -733,6 +750,16 @@ input[type='checkbox'] {
 .ws-capture-actions {
     gap: 10px;
     margin-left: auto;
+}
+
+.ws-start-selector {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.ws-start-selector select {
+    width: auto;
 }
 
 .ws-secondary,

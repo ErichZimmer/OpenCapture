@@ -15,6 +15,7 @@ import yaml
 
 from opencapture import experiment
 from opencapture import project_folders
+from opencapture.opensync_adapter import pulse_settings
 from opencapture.app import create_app
 from opencapture.experiment import MAX_YAML_BYTES, load_experiment, load_project_plan
 from opencapture.project_folders import capture_destination
@@ -59,8 +60,8 @@ def experiment_document():
                 'trigger_input': 'Line1',
                 'trigger_edge': 'rising',
                 'profile': {
-                    'id': 'camera-ace2',
-                    'name': 'a2a1920-160um',
+                    'id': 'camera-a2a1920-160umbas',
+                    'name': 'a2a1920-160umBAS',
                     'adapter': 'GenICam',
                 },
             }
@@ -76,8 +77,8 @@ def experiment_document():
                 'gateChannels': 1,
             },
             'laser_profile': {
-                'id': 'laser-openlds',
-                'name': 'OpenLDS',
+                'id': 'test-diode',
+                'name': 'Test diode',
                 'kind': 'diode',
                 'minSeparationUs': 1,
             },
@@ -155,6 +156,51 @@ class ExperimentTests(unittest.TestCase):
         self.document['capture']['interframe_us'] = 325
         plan = self.resolve().as_dict()
         self.assertEqual(plan['cameras'][0]['expected_frames'], 6)
+
+    def test_shortest_programmed_trigger_interval_meets_camera_limits(self):
+        capture = self.document['capture']
+        camera = self.document['cameras'][0]
+        capture.update(samples=2, repetition_frequency_hz=4)
+
+        # The tighter gap is A to B in one case and B to the next A
+        # in the other.
+        for spacing in (100_000, 150_000):
+            capture['interframe_us'] = spacing
+            for field, limit, diagnostic in (
+                ('blindTimeUs', 99_701, 'finish recovery'),
+                ('minInterframeUs', 100_001, 'trigger spacing'),
+                ('maxFrameRateHz', 9.99, 'frame rate'),
+            ):
+                with (
+                    self.subTest(spacing=spacing, limit=field),
+                    patch.dict(camera['profile'], {field: limit}),
+                    self.assertRaisesRegex(ProjectError, diagnostic),
+                ):
+                    self.resolve()
+
+            with patch.dict(camera['profile'], {'blindTimeUs': 99_700}):
+                plan = self.resolve().as_dict()
+                self.assertEqual(plan['cameras'][0]['expected_frames'], 4)
+
+    def test_external_period_bounds_recovery_between_samples(self):
+        self.document['capture'].update(
+            timing='hardware',
+            samples=2,
+            interframe_us=150_000,
+            trigger_delay_us=10_000,
+        )
+        sync = self.document['opensync']
+        sync['trigger'] = ['rising']
+        sync['laser_profile']['minFrequencyHz'] = 4
+
+        camera = self.document['cameras'][0]
+        camera['exposure_us'] = 100_001
+        with self.assertRaisesRegex(ProjectError, 'sample period'):
+            self.resolve()
+
+        camera['exposure_us'] = 100_000
+        plan = self.resolve().as_dict()
+        self.assertEqual(plan['cameras'][0]['expected_frames'], 4)
 
     def test_repeated_exposures_accept_the_camera_frame_rate_limit(self):
         capture = self.document['capture']
@@ -308,6 +354,37 @@ class ExperimentTests(unittest.TestCase):
         with self.assertRaises(ProjectError):
             self.resolve()
 
+    def test_programmed_illumination_fits_inside_the_shutter(self):
+        capture = self.document['capture']
+        camera = self.document['cameras'][0]
+        capture.update(samples=1, mode='single_exposure')
+        camera['profile']['triggerDelayUs'] = 20_000
+
+        events = self.resolve().as_dict()['sequence']['events_per_sample']
+        (pulse,) = [event for event in events if event['illumination_output']]
+        start = Fraction(str(pulse['offset_us']))
+        self.assertGreaterEqual(start, 20_000)
+        end = start + pulse['illumination_duration_us']
+        self.assertLessEqual(end, 20_300)
+
+        self.document['opensync']['laser_profile']['minDurationUs'] = 5
+        camera['exposure_us'] = 4
+        with self.assertRaisesRegex(ProjectError, 'fit in every camera exposure'):
+            self.resolve()
+
+        capture.update(mode='autocorrelation', interframe_us=100_000)
+        camera['profile']['triggerDelayUs'] = 0
+        camera['exposure_us'] = 100_000
+        with self.assertRaisesRegex(ProjectError, 'fit in every camera exposure'):
+            self.resolve()
+
+        camera['exposure_us'] = 100_012
+        events = self.resolve().as_dict()['sequence']['events_per_sample']
+        second = events[-1]
+        self.assertEqual(second['offset_us'], 100_000)
+        end = second['offset_us'] + second['illumination_duration_us']
+        self.assertLessEqual(end, camera['exposure_us'])
+
     def test_hardware_timing_preserves_both_programmed_pulse_offsets(self):
         self.document['capture'].update(
             mode='autocorrelation',
@@ -391,9 +468,13 @@ class ExperimentTests(unittest.TestCase):
         catalog = self.root / 'opensync.json'
         catalog.write_bytes((SAMPLES / catalog.name).read_bytes())
         project = read_record(SAMPLES / 'project.json')
+        self.document['image_layout'] = project['imageLayout']
         project.update(
             setupVersion=2,
-            setupRecords={'cameraProfiles': [profile]},
+            setupRecords={
+                'cameraProfiles': [profile],
+                'laserProfiles': [self.document['opensync']['laser_profile']],
+            },
             acquisition={
                 **ACQUISITION_DEFAULTS,
                 'mode': 'autocorrelation',
@@ -404,7 +485,7 @@ class ExperimentTests(unittest.TestCase):
         project['cameras'][0]['slot'] = 'cam7'
         project['synchronizer'].update(
             trigger='rising',
-            laserProfileId='laser-openlds',
+            laserProfileId='test-diode',
             outputs=self.document['opensync']['outputs'],
         )
 
@@ -511,12 +592,15 @@ class ExperimentTests(unittest.TestCase):
                     oscillator['flashlampWidthUs'] = width
                     self.resolve()
 
-            oscillator['flashlampWidthUs'] = 99_999
+            oscillator['flashlampWidthUs'] = 99_000
             plan = self.resolve().as_dict()
             self.assertEqual(plan['cameras'][0]['expected_frames'], 4)
 
         laser['oscillators'][1]['flashlampWidthUs'] = 100_001
         capture['samples'] = 1
+        with self.assertRaisesRegex(ProjectError, 'waveform'):
+            self.resolve()
+        capture['repetition_frequency_hz'] = 5
         plan = self.resolve().as_dict()
         self.assertEqual(plan['cameras'][0]['expected_frames'], 2)
 
@@ -560,11 +644,19 @@ class ExperimentTests(unittest.TestCase):
         self.document['cameras'] = cameras
         self.document['opensync']['profile']['outputChannels'] = 9
         self.document['opensync']['outputs'] = outputs
+        sequence = self.resolve().as_dict()['sequence']
+        with self.assertRaisesRegex(ProjectError, 'eight outputs'):
+            pulse_settings(sequence['clock_params'], sequence['pulse_params'])
+
+        # A single Pico needs one of its eight outputs for illumination.
+        cameras.pop(0)
+        outputs.pop(1)
+        self.document['opensync']['profile']['outputChannels'] = 8
         plan = self.resolve().as_dict()
-        for slot, camera in enumerate(plan['cameras']):
+        for slot, camera in enumerate(plan['cameras'], start=1):
             self.assertEqual(camera['alias'], f'cam{slot}')
             self.assertEqual(camera['expected_frames'], 6)
-            self.assertEqual(camera['opensync_output'], slot + 2)
+            self.assertEqual(camera['opensync_output'], slot + 1)
             self.assertEqual(camera['trigger_input'], 'Line3')
             self.assertEqual(camera['pixel_format'], formats[slot % 4])
 
@@ -581,14 +673,16 @@ class ExperimentTests(unittest.TestCase):
             'cameraProfiles': catalog['cameraProfiles'][:1],
             'devices': catalog['devices'][:1],
             'profiles': catalog['profiles'][:1],
-            'laserProfiles': catalog['laserProfiles'][1:],
+            'laserProfiles': [self.document['opensync']['laser_profile']],
         }
         saved['cameraProfiles'][0].update(
+            triggerInput=0,
             triggerJitterUs=1e-6,
             maxExposureUs=2**53 + 1,
         )
         saved['profiles'][0].update(triggerChannels=2, gateChannels=0)
         self.document['name'] = ' Jet\u00a0A '
+        self.document['image_layout'] = project['imageLayout']
         project.update(
             name=self.document['name'],
             setupVersion=2,
@@ -605,7 +699,7 @@ class ExperimentTests(unittest.TestCase):
         project['cameras'][0]['slot'] = 'cam7'
         project['synchronizer'].update(
             registrations=[{'deviceId': 'sync-main', 'profileId': 'sync-standard'}],
-            laserProfileId='laser-openlds',
+            laserProfileId='test-diode',
             outputs=self.document['opensync']['outputs'],
             trigger='falling',
         )
@@ -623,7 +717,8 @@ class ExperimentTests(unittest.TestCase):
         opensync['profile'].update(triggerChannels=2, gateChannels=0)
         profile = self.root / 'camera.json'
         camera = self.document['cameras'][0]
-        camera['profile'].update(triggerJitterUs=1e-6, maxExposureUs=2**53 + 1)
+        camera['trigger_input'] = 'Line0'
+        camera['profile'] = saved['cameraProfiles'][0].copy()
         contents = json.dumps({'type': 'camera', **camera['profile']})
         profile.write_text(contents, encoding='utf-8')
         camera['profile'] = profile.name
@@ -924,8 +1019,13 @@ class ExperimentTests(unittest.TestCase):
 
         self.assertEqual(plan['cameras'][0]['expected_frames'], 200)
         events = plan['sequence']['events_per_sample']
-        self.assertEqual([event['illumination_output'] for event in events], [2, 4])
-        self.assertEqual([event['camera_outputs'] for event in events], [[5], [5]])
+        pulses = [
+            (event['offset_us'], event['camera_outputs'], event['illumination_output'])
+            for event in events
+        ]
+        self.assertEqual(pulses, [
+            (0, [5], None), (17, [], 2), (400, [5], None), (417, [], 4),
+        ])
 
     def test_profile_file_is_read_once_for_multiple_cameras(self):
         first = self.document['cameras'][0]
@@ -976,7 +1076,7 @@ class ExperimentTests(unittest.TestCase):
         self.assertCountEqual(read_paths, [self.path.resolve(), profile.resolve()])
         for camera in cameras:
             self.assertEqual(camera['profile'], cameras[0]['profile'])
-            self.assertEqual(camera['profile']['name'], 'a2a1920-160um')
+            self.assertEqual(camera['profile']['name'], 'a2a1920-160umBAS')
 
     def test_profile_replacement_across_case_aliases(self):
         camera = self.document['cameras'][0]
@@ -1055,7 +1155,7 @@ class ExperimentTests(unittest.TestCase):
             self.skipTest('This account can list the traverse-only directory.')
 
         plan = self.resolve().as_dict()
-        self.assertEqual(plan['cameras'][0]['profile']['id'], 'camera-ace2')
+        self.assertEqual(plan['cameras'][0]['profile']['id'], 'camera-a2a1920-160umbas')
 
     def test_json_profile_preserves_supplementary_unicode(self):
         camera = self.document['cameras'][0]

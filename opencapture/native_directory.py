@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 
-def windows_directory(initial, title):
+def windows_picker(initial, title, select_file):
     import ctypes as ct
     from contextlib import ExitStack
     from ctypes import wintypes
@@ -78,7 +78,7 @@ def windows_directory(initial, title):
     def check(hresult):
         if hresult < 0:
             code = hresult & 0xFFFFFFFF
-            message = f'Windows folder picker returned HRESULT 0x{code:08x}.'
+            message = f'Windows picker returned HRESULT 0x{code:08x}.'
             raise OSError(message)
 
     def com_method(interface, index, *parameters):
@@ -116,9 +116,21 @@ def windows_directory(initial, title):
         set_options = com_method(dialog, 9, wintypes.DWORD)
 
         check(get_options(dialog, ct.byref(options)))
-        # FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR
-        folder_options = 0x20 | 0x40 | 0x800 | 0x8
-        check(set_options(dialog, options.value | folder_options))
+        # FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR
+        common_options = options.value | 0x40 | 0x800 | 0x8
+        selection_option = 0x1000 if select_file else 0x20  # File or folder must exist.
+        check(set_options(dialog, common_options | selection_option))
+
+        if select_file:
+            class FileType(ct.Structure):
+                _fields_ = [
+                    ('name', wintypes.LPCWSTR),
+                    ('pattern', wintypes.LPCWSTR),
+                ]
+
+            python_files = FileType('Python adapters (*.py)', '*.py')
+            set_types = com_method(dialog, 4, wintypes.UINT, ct.POINTER(FileType))
+            check(set_types(dialog, 1, ct.byref(python_files)))
 
         folder = pointer()
         parsed = shell.SHCreateItemFromParsingName(
@@ -179,7 +191,7 @@ def windows_directory(initial, title):
         return ct.wstring_at(name)
 
 
-def tk_directory(initial, title):
+def tk_picker(initial, title, select_file):
     from tkinter import Tk, filedialog
 
     owner = Tk()
@@ -188,12 +200,15 @@ def tk_directory(initial, title):
     try:
         owner.attributes('-topmost', True)
         owner.update_idletasks()
-        path = filedialog.askdirectory(
-            parent=owner,
-            title=title,
-            initialdir=initial,
-            mustexist=True,
-        )
+
+        options = {'parent': owner, 'title': title, 'initialdir': initial}
+        if select_file:
+            path = filedialog.askopenfilename(
+                **options,
+                filetypes=[('Python adapters', '*.py')],
+            )
+        else:
+            path = filedialog.askdirectory(**options, mustexist=True)
 
         return str(Path(path)) if path else None
     finally:
@@ -201,5 +216,5 @@ def tk_directory(initial, title):
 
 
 if __name__ == '__main__':
-    choose = windows_directory if os.name == 'nt' else tk_directory
-    print(json.dumps(choose(sys.argv[1], sys.argv[2])))
+    choose = windows_picker if os.name == 'nt' else tk_picker
+    print(json.dumps(choose(sys.argv[1], sys.argv[2], len(sys.argv) > 3)))

@@ -8,12 +8,13 @@
     </button>
     <div class="ws-menu-list" id="menu-{{ label | lower }}" role="menu" aria-label="{{ label }}" hidden>
         {% for key, title, hint in items %}
-        <button type="button" role="{{ 'menuitemcheckbox' if key == 'frame-label' else 'menuitem' }}"
-                {% if key == 'frame-label' %}aria-checked="false"{% endif %}
+        {% set checkbox = key in ('frame-label', 'continue-on-frame-fault', 'keep-incomplete-capture') %}
+        <button type="button" role="{{ 'menuitemcheckbox' if checkbox else 'menuitem' }}"
+                {% if checkbox %}aria-checked="false"{% endif %}
                 {% if hint %}aria-disabled="true"{% else %}data-command="{{ key }}"{% endif %}>
             <span>{{ title }}</span>
             {% if hint %}<small>{{ hint }}</small>{% endif %}
-            {% if key == 'frame-label' %}{{ icon('check') }}{% endif %}
+            {% if checkbox %}{{ icon('check') }}{% endif %}
         </button>
         {% endfor %}
     </div>
@@ -44,6 +45,7 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='dialogs.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='calibration.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='profiles.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='acquisition.css') }}">
     {% include 'arcane-imports.html' %}
     <script type="module" src="{{ url_for('static', filename='src/app.js') }}"></script>
 </head>
@@ -73,11 +75,16 @@
             </div>
             <nav class="ws-menubar" aria-label="Workspace menus">
                 {{ menu('Projects', [('create','Create Project…',''), ('load','Load Project…',''), ('settings','Project Settings…','')]) }}
-                {{ menu('Devices', [('cameras','Assign Cameras…',''), ('synchronizer','Assign Synchronizers…','')]) }}
+                {{ menu('Devices', [('cameras','Assign Cameras…',''), ('synchronizer','Assign Synchronizers…',''), ('device-discovery','Discovery Details…','')]) }}
                 {{ menu('Profiles', [('camera-profiles','Camera Profiles…',''), ('sync-profiles','Synchronizer Profiles…',''), ('laser-profiles','Laser Profiles…','')]) }}
-                {{ menu('Adapters', [('gentl-adapter','GenICam…',''), ('opensync-adapter','OpenSync…','')]) }}
-                {{ menu('Utilities', [('calibration','Capture Calibration Images',''), ('sharpness','Sharpness','Requires a connected camera'), ('sample-result','View sample result…','')]) }}
-                {{ menu('Preferences', [('frame-label','Show frame filename',''), ('about','About OpenCapture…','')]) }}
+                {{ menu('Adapters', [('manage-adapters','Manage Adapters…','')]) }}
+                {{ menu('Utilities', [('calibration','Capture Calibration Images',''), ('sharpness','Sharpness',''), ('sample-result','View sample result…','')]) }}
+                {{ menu('Preferences', [
+                    ('frame-label', 'Show frame filename', ''),
+                    ('continue-on-frame-fault', 'Continue after frame count faults', ''),
+                    ('keep-incomplete-capture', 'Keep images from incomplete captures', ''),
+                    ('about', 'About OpenCapture…', '')
+                ]) }}
             </nav>
             <span class="ws-status" role="status"><span class="ws-status-dot"></span><span id="workspace-status">Opening project</span></span>
         </header>
@@ -96,21 +103,25 @@
             <section class="ws-preview-panel" aria-labelledby="preview-heading">
                 <header class="ws-preview-toolbar">
                     <button class="ws-project-toggle" type="button" aria-label="Project panel" aria-expanded="false" aria-controls="project-tree assigned-devices">{{ icon('panel') }}</button>
-                    <h2 id="preview-heading">Live Preview</h2>
-                    <span class="ws-preview-source">{{ icon('frame') }} Sample frame</span>
-                    {{ preview_camera('preview-camera') }}
+                    <h2 id="preview-heading">Image Viewer</h2>
+                    <a class="ws-image-download" id="image-download" download hidden>Download original TIFF</a>
                 </header>
                 {% call preview_surface() %}
-                    <canvas id="preview-frame" width="1024" height="464" aria-label="Illustrative particle image from a simulated camera">
-                        Synthetic grayscale particle image.
-                    </canvas>
+                    <img id="project-image" alt="" hidden>
                     <figcaption class="ws-frame-name" id="frame-name" hidden></figcaption>
-                    <div class="ws-preview-empty" id="preview-empty" hidden>
-                        {{ icon('camera') }}
-                        <strong>No camera assigned</strong>
-                        <button class="ws-secondary" type="button" data-command="cameras">Assign cameras…</button>
+                    <div class="ws-preview-empty" id="preview-empty">
+                        {{ icon('frame') }}
+                        <strong role="status">No project open</strong>
+                        <button class="ws-secondary" type="button" data-command="create">Create Project…</button>
                     </div>
                 {% endcall %}
+                <section class="oc-run-progress" id="capture-progress" aria-label="Capture progress" hidden>
+                    <output id="capture-state"></output>
+                    <span id="capture-folder"></span>
+                    <a id="capture-image" target="_blank" rel="noopener" hidden>Open saved TIFF</a>
+                    <button type="button" id="capture-review" class="ws-secondary" hidden>Review buffered capture</button>
+                    <button type="button" id="capture-stop" class="ws-secondary">Stop Capture</button>
+                </section>
             </section>
             <form class="ws-capture" id="sample-capture">
                 <section class="ws-card ws-camera-fields" aria-labelledby="camera-heading">
@@ -152,7 +163,11 @@
                         <label><input type="checkbox" name="send-live" disabled> Send live</label>
                     </div>
                     <div class="ws-capture-actions">
-                        <button class="ws-secondary" type="button" data-command="send-settings" title="Save acquisition settings to this project">Send</button>
+                        <label class="ws-start-selector">Start <select id="capture-start-mode" aria-label="Capture start">
+                            <option value="software">Software</option>
+                            <option value="physical">Physical button</option>
+                        </select></label>
+                        <button class="ws-secondary" type="button" id="capture-apply">Save/Send</button>
                         <button class="ws-primary" type="button" id="sample-result-button">Start Capture</button>
                     </div>
                 </footer>

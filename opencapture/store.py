@@ -372,8 +372,14 @@ class ProjectStore:
         library = self.library.read()
         inventory = self.inventory.snapshot() if not self.demo else {'issues': []}
         catalog = workspace_catalog(stored, project, library, inventory, self.demo)
+        laser_id = project['synchronizer']['laserProfileId']
+        assigned_laser = next(
+            (row for row in stored['laserProfiles'] if row['id'] == laser_id),
+            None,
+        )
         workspace = {
             'project': project,
+            'assignedLaser': assigned_laser,
             'opensync': catalog,
             'profileRevision': library['revision'],
             'projectPath': str(folder),
@@ -458,6 +464,16 @@ class ProjectStore:
                 entries.append({'name': child.name, 'directory': path.is_dir()})
 
         return sorted(entries, key=lambda entry: (not entry['directory'], entry['name'].casefold()))
+
+    @contextmanager
+    def capture_project(self, identifier, revision):
+        with self.lock, self._locked_folder(identifier) as folder:
+            project, _ = self._project_data(identifier, folder)
+            if type(revision) is not int or revision != project['revision']:
+                raise ProjectError('Project changed. Reload before starting capture.', 409)
+
+            safe_child(folder, 'images').mkdir(exist_ok=True)
+            yield folder
 
     def calibration_folder(self, identifier):
         with self.lock:
@@ -609,7 +625,11 @@ class ProjectStore:
                 project.update(settings)
             elif section == 'acquisition':
                 acquisition = acquisition_settings(changes)
-                project['acquisition'] = {**acquisition, 'sendLive': False}
+                project['acquisition'] = {
+                    **project.get('acquisition', {}),
+                    **acquisition,
+                    'sendLive': False,
+                }
             else:
                 self._update_assignment(identifier, folder, section, workspace, ids, body)
 

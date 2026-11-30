@@ -28,9 +28,18 @@ class ProjectAPITests(unittest.TestCase):
 
     def test_assignment_survives_restart_and_catalog_is_unchanged(self):
         original_catalog = (self.folder / "opensync.json").read_bytes()
+        created = self.client.put(
+            '/api/profiles/laserProfiles/test-diode',
+            json={
+                'revision': 1,
+                'profile': {'name': 'Test diode', 'kind': 'diode'},
+            },
+        )
+        self.assertEqual(created.status_code, 200, created.get_json())
+
         project = self.client.get(self.url).get_json()["project"]
         assignment = project["synchronizer"]
-        assignment.update(deviceId="sync-spare", profileId="sync-lab", laserProfileId="laser-openlds")
+        assignment.update(deviceId="sync-spare", profileId="sync-standard", laserProfileId="test-diode")
         assignment["outputs"][7] = "diode-1"
         assignment["trigger"] = "rising"
 
@@ -213,7 +222,7 @@ class ProjectAPITests(unittest.TestCase):
         original = (self.folder / "project.json").read_bytes()
         invalid_changes = [
             {"deviceId": "COM7"}, {"profileId": "OpenSync"}, {"laserProfileId": "missing"},
-            {"deviceId": "sync-spare", "profileId": "sync-standard"}, {"registrations": []},
+            {"deviceId": "sync-port-3", "profileId": "sync-standard"}, {"registrations": []},
             {"registrations": [{"deviceId": "sync-main", "profileId": "absent"}]},
             {"outputs": ["unassigned"] * 7}, {"outputs": ["unknown"] * 8},
             {"trigger": 1}, {"gate": ["active-high"]},
@@ -231,8 +240,8 @@ class ProjectAPITests(unittest.TestCase):
     def test_registering_sample_device_and_assigning_it_is_one_save(self):
         project = self.client.get(self.url).get_json()["project"]
         assignment = project["synchronizer"]
-        assignment["registrations"].append({"deviceId": "sync-port-3", "profileId": "sync-lab"})
-        assignment.update(deviceId="sync-port-3", profileId="sync-lab")
+        assignment["registrations"].append({"deviceId": "sync-port-3", "profileId": "sync-standard"})
+        assignment.update(deviceId="sync-port-3", profileId="sync-standard")
 
         saved = self.client.put(self.url + "/synchronizer", json={
             "revision": project["revision"], "synchronizer": assignment,
@@ -464,20 +473,21 @@ class ProjectAPITests(unittest.TestCase):
     def test_catalog_channel_counts_are_bounded_before_the_dialog_renders(self):
         path = self.folder / "opensync.json"
         catalog = json.loads(path.read_text("utf-8"))
+        spare = {**catalog['profiles'][0], 'id': 'test-spare'}
+        catalog['profiles'].append(spare)
         for key in ("outputChannels", "triggerChannels", "gateChannels"):
             with self.subTest(key=key):
-                profile = catalog["profiles"][1]
-                original = profile[key]
-                profile[key] = 256
+                original = spare[key]
+                spare[key] = 256
                 path.write_text(json.dumps(catalog), encoding="utf-8")
                 self.assertEqual(self.client.get(self.url).status_code, 200)
 
-                profile[key] = 257
+                spare[key] = 257
                 path.write_text(json.dumps(catalog), encoding="utf-8")
                 response = self.client.get(self.url)
                 self.assertEqual(response.status_code, 409)
                 self.assertIn("256", response.get_json()["error"])
-                profile[key] = original
+                spare[key] = original
 
     def test_large_valid_assignment_round_trips_and_oversized_http_body_is_rejected(self):
         project_path = self.folder / "project.json"
@@ -651,8 +661,8 @@ class ProjectAPITests(unittest.TestCase):
         self.assertEqual(renamed["name"], "New title")
 
         cameras = [
-            {"deviceId": "camera-device-02", "profileId": "camera-ace2", "slot": "cam1"},
-            {"deviceId": "camera-device-07", "profileId": "camera-ace2", "slot": "cam7"},
+            {"deviceId": "camera-device-02", "profileId": "camera-a2a1920-160umbas", "slot": "cam1"},
+            {"deviceId": "camera-device-07", "profileId": "camera-a2a1920-160umbas", "slot": "cam7"},
         ]
         saved = self.client.put(url + "/cameras", json={"revision": renamed["revision"], "cameras": cameras})
         self.assertEqual(saved.status_code, 200)

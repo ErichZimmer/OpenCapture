@@ -17,7 +17,7 @@ from .store import (
     write_bytes,
     write_record,
 )
-from .validation import ProjectError
+from .validation import ADAPTER_ID, ProjectError
 
 
 STARTER = Path(__file__).resolve().parent / 'defaults'
@@ -71,6 +71,23 @@ def valid_digest(value):
     return isinstance(value, str) and SHA256_DIGEST.fullmatch(value) is not None
 
 
+def check_adapter_details(manifest, adapters):
+    message = 'Invalid OpenCapture adapter index.'
+    revision = manifest.get('adapterRevision', 1)
+    details = manifest.get('adapterDetails', {})
+    if type(revision) is not int or revision < 1:
+        raise ProjectError(message, 409)
+    if not isinstance(details, dict) or details.keys() - adapters.keys():
+        raise ProjectError(message, 409)
+    if any(not ADAPTER_ID.fullmatch(identifier) for identifier in adapters):
+        raise ProjectError(message, 409)
+
+    for record in details.values():
+        name = record.get('name') if isinstance(record, dict) else None
+        if not isinstance(name, str) or not name.strip() or len(name) > 120:
+            raise ProjectError(message, 409)
+
+
 def checked_manifest(path, profile_prefix):
     contents = read_regular_file(path, limit=MAX_MANIFEST_BYTES)
     manifest = decode_record(contents, path.name, limit=MAX_MANIFEST_BYTES)
@@ -101,6 +118,8 @@ def checked_manifest(path, profile_prefix):
         or (not profile_prefix and adapters)
     ):
         raise ProjectError(invalid_manifest, 409)
+
+    check_adapter_details(manifest, adapters)
 
     invalid_file = 'Invalid file entry in the OpenCapture state manifest.'
     if path.name in files:

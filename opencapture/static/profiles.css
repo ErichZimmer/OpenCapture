@@ -13,6 +13,16 @@
     --profile-control: clamp(32px, 3.6vh, 37px);
 }
 
+.oc-dialog.oc-profiles[data-profile-dialog='adapters'] {
+    --modal-width: min(934px, calc(100vw - 40px));
+    --profile-height: min(466px, calc(100dvh - 40px));
+}
+
+.oc-profiles[data-profile-dialog='adapters'] .oc-folder-field .oc-button {
+    min-height: var(--profile-control);
+    padding-block: 2px;
+}
+
 .oc-profiles::part(surface) {
     height: var(--profile-height);
 }
@@ -390,6 +400,7 @@
 
 @media (max-width: 800px) {
     .oc-dialog.oc-profiles,
+    .oc-dialog.oc-profiles[data-profile-dialog='adapters'],
     .oc-dialog.oc-profiles[data-profile-dialog='sync-profiles'] {
         --modal-width: calc(100vw - 18px);
         --profile-height: min(740px, calc(100dvh - 28px));

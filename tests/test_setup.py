@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 import unittest
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -55,7 +56,7 @@ class SetupTests(unittest.TestCase):
             library = self.ok(client.get("/api/projects"))
             self.assertEqual(Path(library["root"]["path"]), home / "OpenCapture Projects")
             self.assertTrue((state / "manifest.json").is_file())
-            self.assertTrue((state / "profiles" / "camera-ace2.json").is_file())
+            self.assertTrue((state / "profiles" / "camera-a2a1920-160umbas.json").is_file())
             self.assertTrue((state / "adapters" / "genicam.py").is_file())
             self.assertFalse((launch / ".opencapture").exists())
 
@@ -69,6 +70,62 @@ class SetupTests(unittest.TestCase):
             os.environ["OPENCAPTURE_PROJECT_ROOT"] = str(override)
             client = create_app(inventory=self.inventory).test_client()
             self.assertEqual(Path(self.ok(client.get("/api/projects"))["root"]["path"]), override)
+
+    def test_shipped_profiles_match_the_two_basler_models(self):
+        models = ['acA2500-60um', 'a2A1920-160umBAS', 'Unconfigured camera']
+        self.detected['cameraDevices'] = [
+            {
+                'id': f'gentl:Basler:{serial}',
+                'name': f'Basler {model}',
+                'model': model,
+                'serial': str(serial),
+                'connection': 'USB3',
+                'port': 'USB',
+            }
+            for serial, model in enumerate(models, 1)
+        ]
+
+        library = self.ok(self.client.get('/api/profiles'))
+        cameras = library['cameraProfiles']
+        timing = {
+            row['name']: (
+                row['adapter'], row['minInterframeUs'], row['triggerDelayUs']
+            )
+            for row in cameras
+        }
+        self.assertEqual(timing, {
+            'acA2500-60um': ('genicam', 95, 17),
+            'a2a1920-160umBAS': ('genicam', 65, 17),
+        })
+        sync, = library['profiles']
+        self.assertEqual(sync['name'], 'OpenSync')
+        self.assertEqual(sync['adapter'], 'opensync')
+        self.assertEqual(
+            [sync[key] for key in ('outputChannels', 'triggerChannels', 'gateChannels')],
+            [8, 1, 1],
+        )
+        self.assertEqual(library['laserProfiles'], [])
+
+        workspace = self.create()
+        detected = workspace['opensync']['cameraDevices']
+        profiles = {row['name']: row['id'] for row in cameras}
+        self.assertEqual(
+            [row['defaultProfileId'] for row in detected],
+            [profiles['acA2500-60um'], profiles['a2a1920-160umBAS'], None],
+        )
+        self.assertEqual(workspace['project']['cameras'], [])
+        self.assertEqual(workspace['opensync']['laserProfiles'], [])
+
+    def test_demo_illumination_belongs_to_the_sample_project(self):
+        app = create_app(self.base / 'demo', demo=True)
+        client = app.test_client()
+        sample = self.ok(client.get('/api/projects/jet-experiment'))
+        self.assertEqual(sample['assignedLaser']['name'], 'Simulated flashlamp')
+        self.assertEqual(self.ok(client.get('/api/profiles'))['laserProfiles'], [])
+
+        fresh = self.ok(client.post('/api/projects', json={'name': 'New demo'}))
+        self.assertIsNone(fresh['assignedLaser'])
+        self.assertEqual(fresh['opensync']['laserProfiles'], [])
 
     def test_empty_host_named_folders_real_tree_notes_and_retry(self):
         self.assertEqual(self.ok(self.client.get("/api/projects"))["projects"], [])
@@ -175,7 +232,7 @@ class SetupTests(unittest.TestCase):
         cameras = [
             {
                 'deviceId': device['id'],
-                'profileId': 'camera-ace2',
+                'profileId': 'camera-a2a1920-160umbas',
                 'slot': f'cam{index}',
             }
             for index, device in enumerate(discovered[:8])
@@ -195,7 +252,7 @@ class SetupTests(unittest.TestCase):
 
         ninth = {
             'deviceId': discovered[8]['id'],
-            'profileId': 'camera-ace2',
+            'profileId': 'camera-a2a1920-160umbas',
             'slot': 'cam0',
         }
         invalid = [
@@ -244,14 +301,14 @@ class SetupTests(unittest.TestCase):
     def test_legacy_camera_matches_a_single_physical_serial(self):
         create_app(self.base / "legacy", profile_root=self.base / "profiles", demo=True)
         live = create_app(self.base / "legacy", profile_root=self.base / "profiles", inventory=self.inventory).test_client()
-        camera = {"id": "gentl:Basler:40192001", "serial": "40192001", "model": "a2a1920-160um",
-                  "name": "Basler a2a1920-160um", "connection": "USB3", "port": "USB", "connected": True}
+        camera = {"id": "gentl:Basler:40192001", "serial": "40192001", "model": "a2a1920-160umBAS",
+                  "name": "Basler a2a1920-160umBAS", "connection": "USB3", "port": "USB", "connected": True}
         self.detected["cameraDevices"] = [camera]
         url = "/api/projects/jet-experiment"
         first = self.ok(live.get(url))
         rows = first["opensync"]["cameraDevices"]
         self.assertEqual([(r["id"], r["connected"]) for r in rows], [("camera-device-01", True)])
-        assignments = first["project"]["cameras"] + [{"deviceId": camera["id"], "slot": "cam1", "profileId": "camera-ace2"}]
+        assignments = first["project"]["cameras"] + [{"deviceId": camera["id"], "slot": "cam1", "profileId": "camera-a2a1920-160umbas"}]
         self.assertEqual(live.put(url + "/cameras", json={"revision": 1, "cameras": assignments}).status_code, 422)
         self.detected["cameraDevices"].append({**camera, "id": "gentl:Other:40192001"})
         self.assertEqual(live.put(url + "/cameras", json={"revision": 1, "cameras": assignments}).status_code, 422)
@@ -267,7 +324,7 @@ class SetupTests(unittest.TestCase):
         basler = {**other, "id": "gentl:Basler:40192001", "vendor": "Basler", "name": "Basler Camera"}
         self.detected["cameraDevices"].append(basler)
         url = "/api/projects/" + self.create()["project"]["id"]
-        cameras = [{"deviceId": row["id"], "slot": f"cam{i}", "profileId": "camera-ace2"}
+        cameras = [{"deviceId": row["id"], "slot": f"cam{i}", "profileId": "camera-a2a1920-160umbas"}
                    for i, row in enumerate([other, basler])]
         self.assertEqual(self.ok(self.client.put(url + "/cameras", json={"revision": 1, "cameras": cameras}))["project"]["cameras"], cameras)
 
@@ -293,14 +350,14 @@ class SetupTests(unittest.TestCase):
         device = {"id": "gentl:Basler:A1", "name": "Basler", "model": "ace", "serial": "A1",
                   "port": "USB", "connection": "USB3", "connected": True}
         host = DeviceInventory(self.base / "capture.lock")
-        with patch("opencapture.discovery.scan_opensync", return_value=([], [])), patch("opencapture.discovery.scan_genicam") as scan:
+        with patch("opencapture.opensync_adapter.scan_opensync", return_value=([], [])), patch("opencapture.discovery.scan_genicam") as scan:
             scan.return_value = ([device], [])
             client = create_app(self.base / "hotplug", profile_root=self.base / "profiles", inventory=host).test_client()
             workspace = self.ok(client.post("/api/projects", json={"name": "Hotplug"}))
             url = "/api/projects/" + workspace["project"]["id"]
             self.assertEqual(len(self.ok(client.get(url + "/devices"))["opensync"]["cameraDevices"]), 1)
             scan.return_value = ([], [])
-            cameras = [{"deviceId": device["id"], "profileId": "camera-ace2", "slot": "cam0"}]
+            cameras = [{"deviceId": device["id"], "profileId": "camera-a2a1920-160umbas", "slot": "cam0"}]
             self.assertEqual(client.put(url + "/cameras", json={"revision": 1, "cameras": cameras}).status_code, 409)
             self.assertEqual(self.ok(client.get(url))["project"]["cameras"], [])
 
@@ -328,8 +385,8 @@ class SetupTests(unittest.TestCase):
         handles = [MagicMock(), MagicMock()]
         for handle, reply in zip(handles, [b'Other,Board,001,F1;0,"No error"\r\n', b'OpenPIV,OpenSync,XYZ,F2;+0,"No error"\r\n']):
             handle.__enter__.return_value = handle
-            handle.readline.return_value = reply
-        with patch("serial.tools.list_ports.comports", return_value=ports), patch("serial.Serial", side_effect=handles) as open_port:
+            handle.read.side_effect = BytesIO(reply).read
+        with patch("serial.tools.list_ports.comports", return_value=ports), patch("opencapture.opensync_adapter.Serial", side_effect=handles) as open_port:
             rows, issues = scan_opensync()
         self.assertEqual(issues, [])
         self.assertEqual([(x["id"], x["port"], x["firmware"]) for x in rows], [("opensync:XYZ", "COM5", "F2")])
@@ -353,7 +410,14 @@ class SetupTests(unittest.TestCase):
             def serial_number(self):
                 raise RuntimeError("Camera unplugged")
         interface.device_info_list = [Unplugged(), SimpleNamespace(serial_number="A1", vendor="Basler", model="ace", tl_type="U3V")]
-        with patch("opencapture.discovery.basler_producers", return_value=[cti]), patch("genicam.gentl.GenTLProducer.create_producer", return_value=producer):
+        with (
+            patch('opencapture.discovery.basler_producers', return_value=[cti]),
+            patch(
+                'genicam.gentl.GenTLProducer.create_producer',
+                return_value=producer,
+            ),
+            patch.dict('sys.modules', {'pypylon.pylon': Mock()}),
+        ):
             found, issues = scan_genicam()
         self.assertEqual(len(issues), 2)
         self.assertIn("Interface unplugged", issues[0])
@@ -362,3 +426,67 @@ class SetupTests(unittest.TestCase):
         interface.close.assert_called_once()
         system.close.assert_called_once()
         producer.close.assert_called_once()
+
+    def test_basler_discovery_reports_capture_runtime_errors(self):
+        def camera(vendor, serial):
+            return SimpleNamespace(
+                vendor=vendor,
+                serial_number=serial,
+                model='test camera',
+                tl_type='U3V',
+            )
+
+        cti = self.base / 'ProducerU3V.cti'
+        cti.touch()
+        info = Mock(display_name='USB')
+        interface = info.create_interface.return_value
+        producer = Mock()
+        producer.create_system.return_value.interface_info_list = [info]
+
+        basler = camera('Basler', 'A1')
+        second = camera('BASLER AG', 'A2')
+        other = camera('XIMEA', 'X1')
+        missing = ModuleNotFoundError(name='pypylon')
+        extension = ModuleNotFoundError(
+            "No module named 'pypylon._pylon'",
+            name='pypylon._pylon',
+        )
+        dll = ImportError('DLL load failed while importing _pylon')
+        loader = OSError('The specified module could not be found')
+        runtime = RuntimeError('pylon runtime initialization failed')
+
+        cases = (
+            ([basler, second, other], missing, 'Install pypylon', 1),
+            ([second], dll, str(dll), 1),
+            ([basler], loader, str(loader), 1),
+            ([basler], runtime, str(runtime), 1),
+            ([basler], extension, str(extension), 1),
+            ([basler], None, None, 1),
+            ([other], missing, None, 0),
+            ([], missing, None, 0),
+        )
+        for cameras, error, warning, imports in cases:
+            interface.device_info_list = cameras
+            with (
+                self.subTest(cameras=cameras, error=error),
+                patch(
+                    'genicam.gentl.GenTLProducer.create_producer',
+                    return_value=producer,
+                ),
+                patch(
+                    'opencapture.discovery.import_module',
+                    side_effect=error,
+                ) as load_runtime,
+            ):
+                found, issues = scan_genicam([cti])
+                self.assertEqual(
+                    [row['serial'] for row in found],
+                    [camera.serial_number for camera in cameras],
+                )
+                self.assertEqual(load_runtime.call_count, imports)
+
+                if warning:
+                    self.assertEqual(len(issues), 1)
+                    self.assertIn(warning, issues[0])
+                else:
+                    self.assertEqual(issues, [])

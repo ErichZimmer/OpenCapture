@@ -28,6 +28,7 @@ export function bindWorkspaceMenus(menubar, activate) {
         const buttons = menu.querySelectorAll('button');
         const target = focusLast ? buttons[buttons.length - 1] : buttons[0];
         target.focus();
+        menu.dispatchEvent(new Event('workspace-menu-opened'));
     }
 
     menubar.addEventListener(

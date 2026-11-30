@@ -1,4 +1,5 @@
 import math
+from dataclasses import dataclass
 from fractions import Fraction
 
 from .validation import CAMERA_OUTPUT_FUNCTIONS, CAMERA_SLOTS, ProjectError
@@ -44,36 +45,47 @@ def _validation_period(capture, cameras, laser):
     return Fraction(1_000_000) / _exact_number(frequency)
 
 
-def _exposure_window(camera, capture, period):
+def _shutter_window(camera):
     profile = camera['profile']
     exposure = camera['exposure_us']
+    delay = _exact_number(profile.get('triggerDelayUs'))
+    trigger_jitter = _exact_number(profile.get('triggerJitterUs'))
+    exposure_jitter = _exact_number(profile.get('exposureJitterUs'))
+    latest_open = delay + trigger_jitter
+    earliest_close = max(0, delay - trigger_jitter) + exposure - exposure_jitter
+    latest_close = latest_open + exposure + exposure_jitter
+    return latest_open, earliest_close, latest_close
+
+
+def camera_recovery_us(camera):
+    _, _, latest_close = _shutter_window(camera)
+    return latest_close + _exact_number(camera['profile'].get('blindTimeUs'))
+
+
+def _exposure_window(camera, capture, period):
+    profile = camera['profile']
     _check_range(
         'Exposure',
-        exposure,
+        camera['exposure_us'],
         profile['minExposureUs'],
         profile['maxExposureUs'],
     )
 
-    delay = _exact_number(profile['triggerDelayUs'])
-    trigger_jitter = _exact_number(profile['triggerJitterUs'])
-    exposure_jitter = _exact_number(profile['exposureJitterUs'])
-    latest_open = delay + trigger_jitter
-    earliest_close = max(0, delay - trigger_jitter) + exposure - exposure_jitter
-    latest_close = latest_open + exposure + exposure_jitter
-
+    latest_open, earliest_close, latest_close = _shutter_window(camera)
     paired = capture['mode'] == 'double_exposure_ab'
     last_trigger = capture['interframe_us'] if paired else 0
     intervals = [last_trigger] if paired else []
+
     if period is not None:
-        if last_trigger + latest_close > period:
+        gap = period - last_trigger
+        if latest_close > gap:
             raise ProjectError('The exposures exceed the sample period.')
         if capture['samples'] > 1:
-            intervals.append(period - last_trigger)
+            intervals.append(gap)
 
     if intervals:
         shortest = min(intervals)
-        ready = latest_close + _exact_number(profile['blindTimeUs'])
-        if shortest < ready:
+        if shortest < camera_recovery_us(camera):
             message = 'The camera must finish recovery before its next trigger.'
             raise ProjectError(message)
 
@@ -93,7 +105,7 @@ def _output_routes(cameras, opensync, pulses):
     outputs = opensync['outputs']
     count = opensync['profile']['outputChannels']
     if not isinstance(outputs, list) or len(outputs) != count:
-        raise ProjectError('Assign every output of the OpenSync profile.')
+        raise ProjectError('Assign every output of the synchronizer profile.')
 
     routes = {}
     for channel, function in enumerate(outputs, 1):
@@ -108,7 +120,7 @@ def _output_routes(cameras, opensync, pulses):
         slot = CAMERA_SLOTS.index(camera['alias'])
         function = CAMERA_OUTPUT_FUNCTIONS[slot]
         if function not in routes:
-            raise ProjectError(f'Missing OpenSync output for {function}.')
+            raise ProjectError(f'Missing synchronizer output for {function}.')
         expected.add(function)
         camera['opensync_output'] = routes[function]
 
@@ -224,9 +236,11 @@ def _sample_events(capture, cameras, light_outputs, durations, window):
     paired = capture['mode'] == 'double_exposure_ab'
     spacing = capture['interframe_us']
     triggers = {0: 'A', spacing: 'B'} if paired else {0: capture['mode']}
-    camera_outputs = [camera['opensync_output'] for camera in cameras]
+    camera_outputs = list(dict.fromkeys(
+        camera['opensync_output'] for camera in cameras
+    ))
 
-    offsets = _light_offsets(capture, durations, window)
+    offsets = _light_offsets(capture, durations, window) if light_outputs else []
     lights = {
         offset: (output, width)
         for offset, output, width in zip(offsets, light_outputs, durations)
@@ -253,7 +267,7 @@ def plan_sequence(capture, cameras, opensync):
     """
     Derive the nominal events and image ordering for one sample.
 
-    Supply validated capture settings, camera records and an OpenSync setup
+    Supply validated capture settings, camera records and a synchronizer setup
     with resolved profiles. Annotates each camera with its output number and
     frame count. Returns sequence metadata. Raises ProjectError if the
     routing or timing cannot produce the requested sample.
@@ -268,7 +282,9 @@ def plan_sequence(capture, cameras, opensync):
     durations = _pulse_durations(laser, pulses)
     _validate_light_timing(capture, laser, light_outputs, durations, period)
 
-    windows = [_exposure_window(camera, capture, period) for camera in cameras]
+    windows = [
+        _exposure_window(camera, capture, period) for camera in cameras
+    ]
     common_window = (
         max(start for start, _ in windows),
         min(end for _, end in windows),
@@ -303,3 +319,170 @@ def plan_sequence(capture, cameras, opensync):
         'programmed_ab_spacing_us': spacing if paired else None,
         'programmed_illumination_separation_us': spacing if pulses == 2 else None,
     }
+
+
+def camera_only_plan(cameras, outputs, mode, rate, width, level):
+    timed = mode == 'timed'
+    capture = {
+        'mode': 'single_exposure',
+        'timing': 'free_run' if timed else 'hardware',
+        'interframe_us': None,
+        'samples': None,
+        'repetition_frequency_hz': rate if timed else None,
+        'minimum_period_us': max(100, width + 10),
+        'trigger_delay_us': 0,
+        'trigger_skips': 0,
+        'warm_up_triggers': 0,
+    }
+    return {
+        'capture': capture,
+        'cameras': cameras,
+        'opensync': {
+            'laser_profile': None,
+            'outputs': outputs,
+            'trigger': ['disabled' if timed else 'rising'],
+            'gate': ['disabled'],
+            'output_level': level,
+        },
+        'sequence': {
+            'events_per_sample': _sample_events(capture, cameras, [], [], None),
+            'frame_roles': ['single_exposure'],
+            'camera_pulse_width_us': width,
+        },
+    }
+
+
+@dataclass(frozen=True)
+class FiniteWaveform:
+    edges: dict
+    event_shift_us: float
+    end_us: float
+
+
+def finite_waveform(plan):
+    sync = plan['opensync']
+    laser = sync['laser_profile']
+    sequence = plan['sequence']
+    events = sequence['events_per_sample']
+    camera_width = sequence.get('camera_pulse_width_us', 1)
+    pulses = {}
+    falling = {
+        row['opensync_output']
+        for row in plan['cameras'] if row['trigger_edge'] == 'falling'
+    }
+    delay = plan['capture']['trigger_delay_us'] or 0
+
+    for event in events:
+        at = event['offset_us']
+        for channel in event['camera_outputs']:
+            start = at - camera_width if channel in falling else at
+            pulses.setdefault(channel, []).append((start, camera_width))
+
+        light = event['illumination_output']
+        if light is None:
+            continue
+
+        width = event['illumination_duration_us']
+        pulses.setdefault(light, []).append((at, width))
+        if laser['kind'] == 'flashlamp':
+            number = int(sync['outputs'][light - 1][-1])
+            oscillator = laser['oscillators'][number - 1]
+            full = oscillator['fullPowerDelayUs']
+            low = oscillator['lowPowerDelayUs']
+            if full is None or low is None:
+                message = 'Set the flashlamp power delays in the laser profile.'
+                raise ProjectError(message)
+
+            energy = plan['capture']['pulse_energy_percent'] / 100
+            lead = low + (full - low) * energy
+            lamp = sync['outputs'].index(f'flashlamp-{number}') + 1
+            lamp_width = oscillator['flashlampWidthUs']
+            width = 1 if lamp_width is None else lamp_width
+            pulses.setdefault(lamp, []).append((at - lead, width))
+
+    first = min(at for output in pulses.values() for at, _ in output)
+    if plan['capture']['timing'] == 'hardware':
+        if first + delay < 0:
+            lead = -first
+            message = f'External trigger delay must allow {lead:g} µs of pulse lead.'
+            raise ProjectError(message)
+        shift = delay
+    else:
+        shift = -min(0, first)
+
+    edges = {}
+    last_end = 0
+    for channel, output in pulses.items():
+        times = []
+        for at, width in sorted(output):
+            rising = at + shift
+            falling = rising + width
+            if rising < 0 or (times and rising <= times[-1]):
+                message = f'Synchronizer output {channel} has overlapping pulses.'
+                raise ProjectError(message)
+
+            times.extend((rising, falling))
+
+        edges[channel] = [t / 1_000_000 for t in times]
+        last_end = max(times[-1], last_end)
+
+    return FiniteWaveform(edges, shift, last_end)
+
+
+def synchronizer_config(plan):
+    capture = plan['capture']
+    sync = plan['opensync']
+    waveform = finite_waveform(plan)
+    frequency = capture['repetition_frequency_hz']
+
+    if frequency:
+        period_us = 1_000_000 / frequency
+    else:
+        period_us = max(
+            math.ceil(waveform.end_us + 1),
+            capture.get('minimum_period_us', 0),
+        )
+
+    if period_us <= waveform.end_us:
+        raise ProjectError('The waveform must fit in the sample period.')
+
+    warm_up = capture['warm_up_triggers'] or 0
+    samples = capture['samples'] or 0
+    skips = capture['trigger_skips'] or 0
+    trigger = next((v for v in sync['trigger'] if v != 'disabled'), None)
+    gate = next((v for v in sync['gate'] if v != 'disabled'), None)
+
+    clock = {
+        'state': False,
+        'divider': max(1, math.ceil(period_us / 10_000_000)),
+        'period': period_us / 1_000_000,
+        'bcounter': (samples + warm_up) * (1 + skips),
+        'pcounter': 1,
+        'ocounter': 0,
+        'trigger_mode': 'TRIG' if trigger else 'DIS',
+        'trigger_edge': 'FALL' if trigger == 'falling' else 'RIS',
+        'gate_mode': 'PULS' if gate else 'DIS',
+        'gate_level': 'LOW' if gate == 'active-low' else 'HIGH',
+    }
+    for kind in ('trigger', 'gate'):
+        inputs = sync[kind]
+        active = [i for i, value in enumerate(inputs, 1) if value != 'disabled']
+        if active and active != [1]:
+            clock[f'{kind}_inputs'] = list(inputs)
+
+    pulses = {}
+    for channel in range(1, len(sync['outputs']) + 1):
+        edges = waveform.edges.get(channel, [])
+        pulses[f'channel_{channel}'] = {
+            'state': bool(edges),
+            'divider': 1,
+            'data': edges,
+            'wcounter': warm_up * (1 + skips) + skips,
+            'bcounter': samples,
+            'pcounter': 1,
+            'ocounter': skips,
+            'sync': 'T0',
+            'output_level': sync.get('output_level', 'LVT'),
+        }
+
+    return clock, pulses

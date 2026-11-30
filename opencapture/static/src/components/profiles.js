@@ -1,4 +1,5 @@
-import {button, element, field, input, region} from './controls.js';
+import {loadAdapterLibrary} from './adapters.js';
+import {button, element, field, input, region, select} from './controls.js';
 import {addSaveActions, createDialog, holdDialog, showError} from './dialog.js';
 
 function profileName(label, value) {
@@ -23,10 +24,17 @@ function numericControl(value, key, placeholder = '—') {
     return control;
 }
 
-function adapterField(adapter) {
-    const control = document.createElement('select');
-    control.add(new Option(adapter, adapter));
+function adapterField(adapters, selectedId) {
+    const control = select(adapters, selectedId, 'Adapters');
     control.dataset.key = 'adapter';
+    control.required = true;
+
+    if (!control.value) {
+        const message = adapters.length ? 'Choose an adapter…' : 'No adapters installed';
+        const prompt = new Option(message, '', true, true);
+        prompt.disabled = true;
+        control.prepend(prompt);
+    }
 
     const group = field('Adapters', control);
     group.classList.add('oc-profile-adapter');
@@ -49,9 +57,18 @@ function section(title, fields, profile, className = 'oc-two-columns') {
     return block;
 }
 
-function cameraDetails(profile) {
+function cameraDetails(profile, adapters) {
+    const triggerInput = document.createElement('select');
+    triggerInput.dataset.key = 'triggerInput';
+    for (let line = 0; line <= 7; line++) {
+        triggerInput.add(new Option(String(line), String(line)));
+    }
+
+    triggerInput.value = String(profile.triggerInput ?? '');
+
     return [
-        adapterField(profile.adapter),
+        adapterField(adapters, profile.adapter),
+        field('Trigger input', triggerInput),
         section(
             'Measured timing',
             [
@@ -226,9 +243,9 @@ function laserDetails(profile = {}) {
     return [laserType(profile.kind, showKind), fields];
 }
 
-function syncDetails(profile) {
+function syncDetails(profile, adapters) {
     return [
-        adapterField(profile.adapter),
+        adapterField(adapters, profile.adapter),
         field('Output channels', numericControl(profile.outputChannels, 'outputChannels')),
         numericFields(
             [
@@ -251,7 +268,11 @@ function readFields(form) {
             target = result.oscillators[Number(control.dataset.oscillator)];
         }
 
-        if (control.type === 'number') {
+        if (control.dataset.key === 'triggerInput') {
+            if (control.value !== '') {
+                target.triggerInput = Number(control.value);
+            }
+        } else if (control.type === 'number') {
             target[control.dataset.key] = control.value === '' ? null : control.valueAsNumber;
         } else {
             target[control.dataset.key] = control.value.trim();
@@ -263,14 +284,20 @@ function readFields(form) {
 
 export async function showProfiles(kind, library, project, commit, trigger) {
     const configs = {
-        'camera-profiles': ['Camera Profiles', 'cameraProfiles', cameraDetails, {adapter: 'GenICam'}],
+        'camera-profiles': ['Camera Profiles', 'cameraProfiles', cameraDetails, {adapter: 'genicam'}],
         'sync-profiles': ['Synchronizer Profiles', 'profiles', syncDetails, {
-            adapter: 'OpenSync', outputChannels: 8, triggerChannels: 1, gateChannels: 1
+            adapter: 'opensync', outputChannels: 8, triggerChannels: 1, gateChannels: 1
         }],
         'laser-profiles': ['Laser Profiles', 'laserProfiles', laserDetails, {}]
     };
     const [title, category, details, defaults] = configs[kind];
     const records = library[category];
+    let adapters = [];
+
+    if (category !== 'laserProfiles') {
+        const catalog = await loadAdapterLibrary();
+        adapters = catalog.adapters;
+    }
 
     const dialog = await createDialog(title, 'profiles', trigger);
     dialog.host.dataset.profileDialog = kind;
@@ -310,7 +337,10 @@ export async function showProfiles(kind, library, project, commit, trigger) {
         }
 
         const label = category === 'cameraProfiles' ? 'Profile Name' : 'Profile name';
-        form.replaceChildren(profileName(label, record?.name ?? ''), ...details(record ?? defaults));
+        form.replaceChildren(
+            profileName(label, record?.name ?? ''),
+            ...details(record ?? defaults, adapters)
+        );
 
         baseline = JSON.stringify(draft());
         remove.disabled = !record;
@@ -411,7 +441,7 @@ export async function showProfiles(kind, library, project, commit, trigger) {
     const remove = button('Delete Profile...', deleteProfile, 'oc-button oc-profile-delete');
     dialog.footer.append(remove);
     addSaveActions(dialog, 'Save Changes', async function saveProfile() {
-        for (const control of form.querySelectorAll('input')) {
+        for (const control of form.querySelectorAll('input, select')) {
             if (!control.reportValidity()) {
                 throw new Error(control.validationMessage);
             }

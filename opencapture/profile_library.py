@@ -1,15 +1,18 @@
 import re
 
+from .adapter_registry import AdapterRegistry
 from .profiles import PROFILE_CATEGORIES, check_profile_record, validate_profile
+from .project_folders import app_data_root
 from .store import decode_record
 from .user_state import UserState
 from .validation import ProjectError, object_fields
 
 
 class ProfileLibrary:
-    def __init__(self, folder=None, *, state=None):
+    def __init__(self, folder=None, *, state=None, adapters=None):
         self.state = state if state is not None else UserState(folder, profiles_only=True)
         self.lock = self.state.lock
+        self.adapters = adapters
 
     def _records(self, manifest):
         library = {'revision': manifest['profileRevision']}
@@ -31,8 +34,7 @@ class ProfileLibrary:
                     raise ProjectError(message, 409)
 
                 record.pop('type')
-                check_profile_record(category, record)
-                records.append(record)
+                records.append(check_profile_record(category, record))
 
             library[category] = records
 
@@ -42,6 +44,15 @@ class ProfileLibrary:
         with self.lock:
             manifest = self.state.manifest()
             return self._records(manifest)
+
+    def _adapter_ids(self, manifest):
+        if self.state.profile_prefix and (
+            self.adapters is None or self.adapters.state.root == self.state.root
+        ):
+            return manifest['adapters']
+
+        registry = self.adapters or AdapterRegistry(UserState(app_data_root()))
+        return {row['id'] for row in registry.catalog()['adapters']}
 
     def change(self, category, identifier, body, delete=False):
         kind = next((kind for kind, name in PROFILE_CATEGORIES.items() if name == category), None)
@@ -61,6 +72,10 @@ class ProfileLibrary:
             records = library[category]
             previous = next((item for item in records if item['id'] == identifier), None)
             updated = None if delete else validate_profile(category, body['profile'], identifier)
+
+            adapter = updated.get('adapter') if updated else None
+            if adapter and adapter not in self._adapter_ids(manifest):
+                raise ProjectError('Choose an installed adapter.')
 
             if updated == previous:
                 return library

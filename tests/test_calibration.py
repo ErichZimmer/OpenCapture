@@ -1,20 +1,29 @@
 import io
 import json
+import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+import yaml
+from filelock import Timeout
 from PIL import Image
 
 from functools import partial
 from opencapture.app import create_app as application_factory
 from opencapture.calibration_dataset import CalibrationDataset
-from opencapture.capture_rig import BaslerOpenSyncRig, FixtureRig, SynchronizationLost
+from opencapture.calibration_synchronizer import CalibrationSynchronizer
+from opencapture.capture_rig import HardwareCaptureRig, FixtureRig, SynchronizationLost
+from opencapture.host import capture_host_lock
+from tests.test_capture_adapters import SerialFixture
+from tests.test_experiment import experiment_document
 
 
 create_app = partial(application_factory, demo=True)
@@ -36,7 +45,7 @@ class CalibrationTests(unittest.TestCase):
         self.url = self.prefix + str(uuid4())
         self.addCleanup(lambda: self.client.post(self.url + "/close", json={}))
         record = json.loads((self.folder / "project.json").read_text())
-        self.cameras = record["cameras"] + [{"slot": "cam1", "deviceId": "camera-device-02", "profileId": "camera-ace2"}]
+        self.cameras = record["cameras"] + [{"slot": "cam1", "deviceId": "camera-device-02", "profileId": "camera-a2a1920-160umbas"}]
         res = self.client.put("/api/projects/jet-experiment/cameras", json={"revision": record["revision"], "cameras": self.cameras})
         self.assertEqual(res.status_code, 200, res.json)
 
@@ -47,6 +56,45 @@ class CalibrationTests(unittest.TestCase):
         response = self.post(action, data)
         self.assertEqual(response.status_code, 200, response.json)
         return response.json
+
+    def test_calibration_excludes_cli_run_until_close(self):
+        destination = self.root / 'runs'
+        destination.mkdir()
+        path = self.root / 'experiment.yaml'
+        path.write_text(yaml.safe_dump(experiment_document()), encoding='utf-8')
+
+        args = [
+            sys.executable,
+            '-B',
+            '-m',
+            'opencapture',
+            'run',
+            str(path),
+            '--simulate',
+            '--projects',
+            str(self.root),
+        ]
+        environment = {**os.environ, 'OPENCAPTURE_HOST_LOCK': str(self.host_lock)}
+
+        def cli():
+            return subprocess.run(
+                args,
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=45,
+            )
+
+        self.good('')
+        busy = cli()
+        self.assertNotEqual(busy.returncode, 0)
+        self.assertIn('capture host is busy', busy.stderr)
+        self.assertEqual(list(destination.iterdir()), [])
+
+        self.good('close')
+        finished = cli()
+        self.assertEqual(finished.returncode, 0, finished.stdout + finished.stderr)
+        self.assertIn('Finalized success', finished.stdout)
 
     def wait_for(self, predicate):
         deadline = time.monotonic() + 3
@@ -186,24 +234,22 @@ class CalibrationTests(unittest.TestCase):
             self.assertEqual(self.post("save-tiffs", data).status_code, 422)
         self.assertFalse(self.good("", {"saveTiffs": True})["saveTiffs"])
 
-    def test_trigger_uncertainty_spanning_a_save_toggle_does_not_publish(self):
+    def test_delivered_physical_group_uses_current_save_and_z_settings(self):
         exposures = self.good("", {"saveTiffs": True})["exposures"]
         self.good("start", {"mode": "triggered", "rate": 1})
-        first = time.perf_counter_ns()
-        self.good("save-tiffs", {"saveTiffs": False})
-        self.good("save-tiffs", {"saveTiffs": True})
-        last = time.perf_counter_ns()
-        packets = []
-        for identity, window in [(1, (first, last)), (2, (last + 1, last + 1))]:
-            frames = {key: {"triggerId": identity, "triggerWindowNs": window, "exposureUs": value,
-                            "image": Image.new("L", (8, 8), identity)} for key, value in exposures.items()}
-            packets.append((identity, frames))
-        with patch.object(self.rig, "finish_groups", return_value=iter(packets)):
-            response = self.post("stop")
-        self.assertEqual(response.status_code, 409)
-        self.assertIn("Save TIFFs changed", response.json["error"])
-        groups = self.client.get(self.url).json["groups"]
-        self.assertEqual([(g["number"], g["triggerId"]) for g in groups], [(1, 2)])
+        self.good("settings", {"exposures": exposures, "z": 2, "units": "mm"})
+        frames = {
+            key: {
+                "triggerId": 1,
+                "exposureUs": value,
+                "image": Image.new("L", (8, 8), 1),
+            }
+            for key, value in exposures.items()
+        }
+        with patch.object(self.rig, "finish_groups", return_value=iter([(1, frames)])):
+            state = self.good("stop")
+
+        self.assertEqual([(group["triggerId"], group["z"]) for group in state["groups"]], [(1, 2)])
 
     def test_high_bit_depth_display_preserves_exposure_differences(self):
         self.good("")
@@ -218,26 +264,8 @@ class CalibrationTests(unittest.TestCase):
                     pixels.append(view.getpixel((0, 0)))
         self.assertEqual(pixels, [62, 124])
 
-    def test_stop_keeps_complete_groups_after_an_ambiguous_pose(self):
-        exposures = self.good("")["exposures"]
-        self.good("start", {"mode": "triggered", "rate": 1})
-        with patch.object(self.rig, "next_group", return_value=None):
-            first = time.perf_counter_ns()
-            self.good("settings", {"exposures": exposures, "z": 2, "units": "mm"})
-            last = time.perf_counter_ns()
-            packets = []
-            for trigger, window in [(1, (first, last)), (2, (last + 1, last + 1))]:
-                frames = {key: {"triggerId": trigger, "triggerWindowNs": window, "exposureUs": value,
-                                "image": Image.new("L", (8, 8), trigger)} for key, value in exposures.items()}
-                packets.append((trigger, frames))
-            with patch.object(self.rig, "finish_groups", return_value=iter(packets)):
-                response = self.post("stop")
-        self.assertEqual(response.status_code, 409)
-        self.assertIn("Z changed", response.json["error"])
-        state = self.client.get(self.url).json
-        self.assertEqual(state["state"], "idle")
-        self.assertEqual([(g["triggerId"], g["z"]) for g in state["groups"]], [(2, 2)])
-        self.good("stop")
+    def test_stop_reports_a_missing_trigger_group(self):
+        self.good("")
         self.good("start", {"mode": "triggered", "rate": 1})
         with patch.object(self.rig, "finish_groups", side_effect=SynchronizationLost("Missing common edge")):
             response = self.post("stop")
@@ -262,16 +290,130 @@ class CalibrationTests(unittest.TestCase):
             metadata = db.execute("SELECT metadata FROM captures WHERE state='saved'").fetchone()[0]
         self.assertEqual(json.loads(metadata), group)
 
+    @patch('opencapture.opensync_adapter.scan_opensync')
+    def test_stop_and_exit_recover_a_stale_pico_handle(self, scan):
+        project_url = '/api/projects/jet-experiment'
+        workspace = self.client.get(project_url).get_json()
+        project = workspace['project']
+        camera = self.cameras[0]
+        camera_id = camera['deviceId']
+        response = self.client.put(
+            project_url + '/cameras',
+            json={'revision': project['revision'], 'cameras': [camera]},
+        )
+        self.assertEqual(response.status_code, 200, response.get_json())
+
+        devices = workspace['opensync']['cameraDevices']
+        serial = next(item['serial'] for item in devices if item['id'] == camera_id)
+        assignment = project['synchronizer']
+        channel = assignment['outputs'].index('camera-0') + 1
+        wiring = {
+            'outputLevel': 'LVTTL',
+            'pulseWidthUs': 8,
+            'cameras': {serial: {'output': channel}},
+        }
+        catalog = {
+            'devices': [{'id': assignment['deviceId'], 'serial': 'S123'}],
+            'profiles': [{'id': assignment['profileId'], 'adapter': 'opensync'}],
+        }
+
+        for returns_on_stop in (True, False):
+            with self.subTest(returns_on_stop=returns_on_stop):
+                first, returned = SerialFixture(), SerialFixture()
+                returned.values.update({':DEV:STAT': 'RUNNING', ':PULS0:STAT': '1'})
+                initial = {
+                    'id': 'opensync:S123',
+                    'serial': 'S123',
+                    'identity': first.values['*IDN'],
+                    'port': 'COM5',
+                }
+                recovered = {**initial, 'port': 'COM23'}
+                foreign = {
+                    'id': 'opensync:OTHER',
+                    'serial': 'OTHER',
+                    'identity': 'OpenPIV,OpenSync,OTHER,F1',
+                    'port': 'COM5',
+                }
+                scan.return_value = ([initial], [])
+                connect = Mock(side_effect=[first, returned])
+                self.enterContext(patch('opencapture.opensync_adapter.Serial', connect))
+                sync = CalibrationSynchronizer(wiring, catalog)
+                basler = Mock()
+                basler.exposures.return_value = {camera_id: 300.0}
+                basler.exposure_limits.return_value = {camera_id: (10, 1000)}
+                basler.poll_trigger_group.return_value = None
+                basler.drain_trigger_groups.return_value = ()
+
+                def rig_factory(records):
+                    return HardwareCaptureRig(records, basler, sync)
+
+                app = create_app(
+                    self.root / 'projects',
+                    capture_rig=rig_factory,
+                    capture_lock=self.host_lock,
+                )
+                client = app.test_client()
+                url = self.prefix + str(uuid4())
+                try:
+                    self.assertEqual(client.post(url, json={}).status_code, 200)
+                    start = {'mode': 'triggered', 'rate': 1}
+                    opened = client.post(url + '/start', json=start)
+                    self.assertEqual(opened.status_code, 200, opened.get_json())
+                    self.assertTrue(first.is_open)
+                    sync.next_status = float('inf')
+
+                    if returns_on_stop:
+                        scan.return_value = ([recovered], [])
+                        failed_read = patch.object(first, 'read', return_value=b'')
+                    else:
+                        scan.return_value = ([foreign], [])
+                        lost = OSError('USB connection failed')
+                        failed_read = patch.object(first, 'read', side_effect=lost)
+
+                    with failed_read:
+                        stopped = client.post(url + '/stop', json={})
+
+                    self.assertFalse(first.is_open)
+                    if returns_on_stop:
+                        self.assertEqual(stopped.status_code, 200, stopped.get_json())
+                        self.assertEqual(stopped.get_json()['state'], 'idle')
+                    else:
+                        self.assertEqual(stopped.status_code, 503, stopped.get_json())
+                        state = client.get(url).get_json()
+                        self.assertEqual(state['state'], 'fault')
+                        self.assertEqual(connect.call_count, 1)
+                        basler.close.assert_not_called()
+                        with self.assertRaises(Timeout):
+                            capture_host_lock(self.host_lock).acquire()
+
+                    scan.return_value = ([recovered], [])
+                    closed = client.post(url + '/close', json={})
+                    self.assertEqual(closed.status_code, 200, closed.get_json())
+                    self.assertEqual(closed.get_json()['state'], 'closed')
+                    basler.close.assert_called_once()
+                    with capture_host_lock(self.host_lock):
+                        self.assertFalse(returned.is_open)
+
+                    opened_ports = [call.args[0] for call in connect.call_args_list]
+                    self.assertEqual(opened_ports, ['COM5', 'COM23'])
+                    self.assertEqual(returned.history[0], '*IDN?')
+                    self.assertEqual(returned.history.count(':DEV:STOP'), 1)
+                    self.assertNotIn(':DEV:START', returned.history)
+                    self.assertEqual(returned.values[':PULS0:STAT'], '0')
+                finally:
+                    scan.return_value = ([recovered], [])
+                    client.post(url + '/close', json={})
+
     def test_shared_adapters_arm_trigger_verify_stop_and_restore(self):
         from unittest.mock import Mock
         workspace = self.client.get("/api/projects/jet-experiment").json
         basler, sync = Mock(), Mock()
-        rig = BaslerOpenSyncRig(workspace, basler, sync)
+        rig = HardwareCaptureRig(workspace, basler, sync)
         original = {"camera-device-01": 115.0, "camera-device-02": 275.0}
         changed = dict.fromkeys(original, 300.0)
         basler.exposures.side_effect = [original, changed, original]
         basler.exposure_limits.return_value = dict.fromkeys(original, (10, 1000))
-        sync.commands.return_value = {"*TRG"}
+        sync.supports_trigger = True
         sync.rate_limits.return_value = (.1, 30)
         rig.open()
         rig.set_exposures(changed)

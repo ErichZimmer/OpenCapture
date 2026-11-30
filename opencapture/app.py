@@ -1,18 +1,23 @@
 import os
-import tempfile
 import uuid
+from io import BytesIO
 from pathlib import Path
 
 from filelock import Timeout
-from flask import Flask, jsonify, render_template, request, send_file
+from flask import Flask, jsonify, render_template, request, send_file, url_for
+from PIL import Image
 from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 
+from .acquisition_api import acquisition_routes, frame_index, indexed_frame
 from .adapter_registry import AdapterRegistry
 from .calibration import CalibrationService
 from .calibration_api import calibration_routes
 from .capture_rig import FixtureRig
+from .dataset import open_dataset_input
 from .discovery import DeviceInventory, basler_producers
 from .folder_picker import DesktopPicker
+from .hardware import hardware_rig_factory
+from .host import capture_lock_path
 from .profile_library import ProfileLibrary
 from .project_folders import browse_directory, child_folders, default_project_root, outside_state
 from .store import MAX_RECORD_BYTES, ProjectStore
@@ -55,7 +60,7 @@ def create_app(
     profile_root=None,
     demo=False,
     inventory=None,
-    capture_rig=FixtureRig,
+    capture_rig=None,
     capture_lock=None,
     user_state=None,
 ):
@@ -74,15 +79,7 @@ def create_app(
     requested_root = project_root or os.environ.get('OPENCAPTURE_PROJECT_ROOT') or default_root
     root = outside_state(requested_root, home_state)
 
-    capture_lock = (
-        capture_lock
-        or os.environ.get('OPENCAPTURE_HOST_LOCK')
-        or Path(tempfile.gettempdir()) / 'opencapture-acquisition.lock'
-    )
-    capture_lock = Path(capture_lock).expanduser().resolve()
-    if capture_lock.is_relative_to(home_state):
-        message = 'Choose a capture-host lock path outside the OpenCapture app-data folder.'
-        raise ProjectError(message, 403)
+    capture_lock = capture_lock_path(capture_lock, home_state)
 
     profile_root = profile_root or os.environ.get('OPENCAPTURE_PROFILE_ROOT')
     if demo and not profile_root:
@@ -100,15 +97,26 @@ def create_app(
     if user_state is not None and not demo:
         user_state.verify()
 
-    profiles = ProfileLibrary(state=user_state) if home_profiles else ProfileLibrary(profile_root)
+    registry = AdapterRegistry(user_state) if user_state is not None else None
     if inventory is None:
-        registry = AdapterRegistry(user_state) if user_state is not None else None
         inventory = DeviceInventory(capture_lock, registry)
+    elif isinstance(inventory, DeviceInventory) and inventory.adapters is not None:
+        registry = inventory.adapters
 
+    profiles = ProfileLibrary(
+        profile_root,
+        state=user_state if home_profiles else None,
+        adapters=registry,
+    )
     projects = ProjectStore(root, profiles, inventory, demo=demo, state_root=home_state)
     picker = DesktopPicker()
+    if capture_rig is None:
+        capture_rig = FixtureRig if demo else hardware_rig_factory(registry=registry)
+
     calibration = CalibrationService(projects, capture_rig, capture_lock)
     app.register_blueprint(calibration_routes(calibration, project_payload))
+    capture = acquisition_routes(projects, capture_lock, demo, project_payload, registry)
+    app.register_blueprint(capture)
 
     @app.get('/')
     def workspace():
@@ -129,8 +137,8 @@ def create_app(
         object_fields(body, ('id', 'purpose', 'initial'))
 
         purpose = body.get('purpose', 'parent')
-        if purpose not in ('parent', 'load'):
-            raise ProjectError('Unknown folder selection action.')
+        if purpose not in ('parent', 'load', 'adapter'):
+            raise ProjectError('Unknown desktop picker action.')
 
         token = body.get('id', str(uuid.uuid4()))
         try:
@@ -145,8 +153,8 @@ def create_app(
                 raise OSError("The capture host user's home directory is unavailable.")
             picker_id = picker.start(home, token, purpose)
         except (OSError, RuntimeError) as error:
-            app.logger.warning('Cannot open the capture-host folder picker: %s', error)
-            message = 'The desktop folder picker is unavailable on the capture host.'
+            app.logger.warning('Cannot open the capture-host picker: %s', error)
+            message = 'The desktop picker is unavailable on the capture host.'
             raise ProjectError(message, 503) from error
 
         return jsonify(id=picker_id)
@@ -162,7 +170,7 @@ def create_app(
         except ProjectError:
             raise
         except (OSError, ValueError) as error:
-            message = 'The desktop folder picker is unavailable on the capture host.'
+            message = 'The desktop picker is unavailable on the capture host.'
             raise ProjectError(message, 503) from error
 
         purpose = result.pop('purpose', None)
@@ -195,8 +203,35 @@ def create_app(
         refresh = request.args.get('refresh') == '1'
         result = inventory.snapshot(refresh=refresh)
         if 'producers' not in result:
-            producers = [str(path) for path in basler_producers()]
+            state = registry.state if registry is not None else None
+            producers = [str(path) for path in basler_producers(state)]
             result = {**result, 'producers': producers}
+
+        return jsonify(result)
+
+    def adapter_library():
+        return registry or AdapterRegistry(UserState(home_state))
+
+    @app.get('/api/adapters/library')
+    def list_managed_adapters():
+        return jsonify(adapter_library().catalog())
+
+    @app.put('/api/adapters/library/<identifier>')
+    def save_managed_adapter(identifier):
+        body = project_payload()
+        required = ('name', 'revision')
+        object_fields(body, (*required, 'fileSelection'), required)
+
+        token = body.get('fileSelection')
+        source = picker.selected_file(token) if token is not None else None
+        result = adapter_library().save(
+            identifier,
+            body['name'],
+            body['revision'],
+            source,
+        )
+        if token is not None:
+            picker.cancel(token)
 
         return jsonify(result)
 
@@ -221,16 +256,106 @@ def create_app(
     def list_files(identifier):
         path = request.args.get('path', '')
         entries = projects.files(identifier, path)
+        run, separator, subfolder = (path + '/').partition('/images/')
+        if not separator or not run.startswith('images/'):
+            return jsonify(entries=entries)
 
-        return jsonify(entries=entries)
+        directory = projects.data_path(identifier, run)
+        if not (directory / 'frames.csv').is_file():
+            return jsonify(entries=entries)
+
+        folders = [entry for entry in entries if entry['directory']]
+        images = []
+        parent = 'images/' + subfolder
+        with frame_index(directory) as rows:
+            for row in rows:
+                relative = row.get('path') or ''
+                prefix, _, name = relative.rpartition('/')
+                if prefix + '/' != parent or not row.get('acquisition_order'):
+                    continue
+
+                view = url_for(
+                    'download_file',
+                    identifier=identifier,
+                    folder=run,
+                    camera=row['camera_slot'],
+                    order=row['acquisition_order'],
+                    view=1,
+                )
+                images.append({'name': name, 'directory': False, 'view': view})
+
+        images.sort(key=lambda entry: entry['name'].casefold())
+        return jsonify(entries=folders + images)
 
     @app.get('/api/projects/<identifier>/file')
     def download_file(identifier):
-        path = projects.data_path(identifier, request.args.get('path', ''))
-        if not path.is_file() or path.suffix.lower() not in ('.tif', '.tiff'):
-            raise ProjectError('Unknown project image.', 404)
+        relative = request.args.get('path', '')
+        folder = request.args.get('folder')
+        view = request.args.get('view') == '1'
+        if folder is None:
+            path = projects.data_path(identifier, relative)
+            if not path.is_file() or path.suffix.lower() not in ('.tif', '.tiff'):
+                raise ProjectError('Unknown project image.', 404)
 
-        return send_file(path, as_attachment=True)
+            parent, separator, name = relative.rpartition('/images/')
+            selection = {'path': relative}
+            if view and separator and parent.startswith('images/'):
+                directory = projects.data_path(identifier, parent)
+                if (directory / 'frames.csv').is_file():
+                    _, row = indexed_frame(directory, relative='images/' + name)
+                    selection = {
+                        'folder': parent,
+                        'camera': row['camera_slot'],
+                        'order': row['acquisition_order'],
+                    }
+            if view:
+                return render_template('image.html', filename=path.name, selection=selection)
+            stream = open_dataset_input(path)
+        else:
+            directory = projects.data_path(identifier, folder)
+            slot = request.args.get('camera')
+            order = request.args.get('order')
+            path, row = indexed_frame(directory, slot=slot, order=order)
+            slot, order = row['camera_slot'], row['acquisition_order']
+            if view:
+                selection = {'folder': folder, 'camera': slot, 'order': order}
+                return render_template('image.html', filename=path.name, selection=selection)
+
+            try:
+                stream = open_dataset_input(path)
+            except FileNotFoundError:
+                # Confirmation may have replaced the provisional name
+                # between reading its index row and opening the file.
+                path, _ = indexed_frame(directory, slot=slot, order=order)
+                stream = open_dataset_input(path)
+
+        if request.args.get('preview') == '1':
+            with stream, Image.open(stream) as image:
+                image.thumbnail((1280, 960))
+                encoded = BytesIO()
+                image.save(encoded, format='PNG')
+            encoded.seek(0)
+            return send_file(encoded, mimetype='image/png')
+
+        try:
+            info = os.fstat(stream.fileno())
+            response = send_file(
+                stream,
+                download_name=path.name,
+                as_attachment=True,
+                last_modified=info.st_mtime,
+                etag=f'{info.st_ino}-{info.st_mtime_ns}-{info.st_size}',
+                conditional=False,
+            )
+            response.content_length = info.st_size
+            return response.make_conditional(
+                request,
+                accept_ranges=True,
+                complete_length=info.st_size,
+            )
+        except BaseException:
+            stream.close()
+            raise
 
     @app.post('/api/projects')
     def create_project():

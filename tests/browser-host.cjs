@@ -19,7 +19,7 @@ async function startHost(projects, demo = true, inventoryFile = '') {
         '        return json.loads(Path(sys.argv[3]).read_text(encoding="utf-8"))',
         'demo = sys.argv[2] == "demo"',
         'projects = Path(sys.argv[1])',
-        'state = None if demo else UserState(projects / ".host")',
+        'state = UserState(projects / ".host")',
         'app = create_app(projects, profile_root=projects / ".profiles", demo=demo, user_state=state,',
         '                 inventory=TestInventory() if sys.argv[3] else None)',
         'server = make_server("127.0.0.1", 0, app)',

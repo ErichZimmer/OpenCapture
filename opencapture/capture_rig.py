@@ -98,7 +98,7 @@ class FixtureRig:
         frames = {
             device: {
                 'triggerId': trigger,
-                'triggerWindowNs': (timestamp, timestamp),
+                'triggerTimeNs': timestamp,
                 'exposureUs': exposure,
                 'image': self._image(device, trigger),
             }
@@ -144,20 +144,20 @@ def camera_records(workspace):
     return records
 
 
-class BaslerOpenSyncRig:
-    """Connect shared camera and synchronizer adapters acquired from the capture host.
+class HardwareCaptureRig:
+    """
+    Coordinate the wired calibration inputs and restore camera settings.
 
-    The synchronizer adapter supplies firmware capabilities and a camera-only common trigger
-    sequence. The camera adapter returns full-resolution frames with verified trigger identities
-    and a triggerWindowNs pair in the host perf_counter_ns clock for each frame.
+    The assigned synchronizer drives the common trigger. Camera input counters identify
+    which frames belong to each capture group.
     """
 
-    source = 'Basler / OpenSync'
+    source = 'Hardware'
 
-    def __init__(self, workspace, basler, opensync):
+    def __init__(self, workspace, camera_devices, synchronizer):
         self.cameras = camera_records(workspace)
-        self.basler = basler
-        self.opensync = opensync
+        self.camera_devices = camera_devices
+        self.synchronizer = synchronizer
         self.workspace = workspace
 
         self.original = {}
@@ -171,97 +171,81 @@ class BaslerOpenSyncRig:
         assignment = self.workspace['project']['synchronizer']
         if assignment['deviceId'] is not None:
             self.sync_open = True
-            self.opensync.open(assignment)
-            self.supports_trigger = '*TRG' in self.opensync.commands()
-            self.min_rate, self.max_rate = self.opensync.rate_limits()
+            self.synchronizer.open(assignment)
+            self.supports_trigger = self.synchronizer.supports_trigger
+            self.min_rate, self.max_rate = self.synchronizer.rate_limits()
 
         self.cameras_open = True
-        self.basler.open(self.cameras)
-        self.original = self.basler.exposures()
+        self.camera_devices.open(self.cameras)
+        self.original = self.camera_devices.exposures()
         self.exposures = self.original.copy()
-        self.limits = self.basler.exposure_limits()
+        self.limits = self.camera_devices.exposure_limits()
 
     def set_exposures(self, values):
-        self.basler.set_exposures(values)
-        self.exposures = self.basler.exposures()
+        self.camera_devices.set_exposures(values)
+        self.exposures = self.camera_devices.exposures()
 
     def preview(self, device_id):
-        return self.basler.preview(device_id)
+        return self.camera_devices.preview(device_id)
 
     def start(self, mode, rate):
-        self.opensync.prepare_camera_triggers(self.cameras, mode, rate)
-        self.basler.arm(self.cameras)
-        self.opensync.start()
+        self.synchronizer.prepare_camera_triggers(self.cameras, mode, rate)
+        self.camera_devices.arm(self.cameras)
+        self.synchronizer.start()
 
         self.software_wait = deque()
-        self.transfer_ns = 1_000_000_000 + round(max(self.exposures.values()) * 1_000)
-        self.period_ns = round(1_000_000_000 / rate) if mode == 'timed' else 0
-        self.timed_by = time.perf_counter_ns() + self.period_ns * 3 // 2
+        self.transfer_timeout = 1 + max(self.exposures.values()) / 1_000_000
+        self.period = 1 / rate if mode == 'timed' else None
+        self.timed_deadline = self._timed_deadline(time.monotonic())
+
+    def _timed_deadline(self, now):
+        if self.period is None:
+            return None
+
+        return now + self.period + self.transfer_timeout
 
     def software_trigger(self):
         if not self.supports_trigger:
-            raise RuntimeError('The connected OpenSync firmware does not support *TRG.')
+            raise RuntimeError('The synchronizer does not support a software trigger.')
 
-        sent = time.perf_counter_ns()
-        self.opensync.trigger()
-        self.software_wait.append((sent, time.perf_counter_ns() + self.transfer_ns))
+        self.synchronizer.trigger()
+        self.software_wait.append(time.monotonic() + self.transfer_timeout)
 
-    def _observe(self, packet, now):
-        if not packet:
-            if self.software_wait and now >= self.software_wait[0][1]:
-                message = 'An acknowledged OpenSync trigger produced no camera group.'
-                raise SynchronizationLost(message)
-
-            if self.period_ns and now >= self.timed_by + self.transfer_ns:
-                raise SynchronizationLost('The cameras missed a timed OpenSync trigger.')
-
-            return packet
-
-        _, frames = packet
-        first = min(frame['triggerWindowNs'][0] for frame in frames.values())
-        last = max(frame['triggerWindowNs'][1] for frame in frames.values())
-
-        if self.period_ns:
-            if first > self.timed_by:
-                raise SynchronizationLost('The cameras missed a timed OpenSync trigger.')
-            self.timed_by = last + self.period_ns * 3 // 2
-
-        if self.software_wait:
-            sent, deadline = self.software_wait[0]
-            if first > deadline:
-                message = 'An acknowledged OpenSync trigger produced no camera group.'
-                raise SynchronizationLost(message)
-            if last >= sent:
+    def _observe(self, packet):
+        now = time.monotonic()
+        if packet:
+            self.timed_deadline = self._timed_deadline(now)
+            if self.software_wait:
                 self.software_wait.popleft()
+        elif self.software_wait and now >= self.software_wait[0]:
+            message = 'An acknowledged software trigger produced no group.'
+            raise SynchronizationLost(message)
+        elif self.timed_deadline is not None and now >= self.timed_deadline:
+            raise SynchronizationLost('Cameras missed a timed synchronizer trigger.')
 
         return packet
 
     def next_group(self):
-        # The adapter returns None while waiting. A missing/overtriggered frame raises
-        # SynchronizationLost. A camera-local frame counter is not a common trigger ID.
-        self.opensync.check_running()
-        packet = self.basler.poll_trigger_group()
+        self.synchronizer.check_running()
+        packet = self.camera_devices.poll_trigger_group()
 
-        return self._observe(packet, time.perf_counter_ns())
+        return self._observe(packet)
 
     def stop(self):
         if self.sync_open:
-            self.opensync.stop_and_verify()
+            self.synchronizer.stop_and_verify()
         if self.cameras_open:
-            self.basler.disarm_and_drain()
+            self.camera_devices.disarm_and_drain()
 
     def finish_groups(self):
-        stop_requested = time.perf_counter_ns()
-        self.opensync.stop_and_verify()
+        self.synchronizer.stop_and_verify()
+        self.timed_deadline = None
 
-        for packet in self.basler.drain_trigger_groups():
-            yield self._observe(packet, time.perf_counter_ns())
+        for packet in self.camera_devices.drain_trigger_groups():
+            yield self._observe(packet)
 
-        # If every camera missed an issued edge, no camera counter can start a timeout.
-        # Let in-flight frames finish even if Stop immediately followed the command.
-        while self.software_wait or (self.period_ns and self.timed_by <= stop_requested):
-            packet = self.basler.poll_trigger_group()
-            packet = self._observe(packet, time.perf_counter_ns())
+        while self.software_wait:
+            packet = self._observe(self.camera_devices.poll_trigger_group())
             if packet:
                 yield packet
             else:
@@ -271,14 +255,19 @@ class BaslerOpenSyncRig:
         self.stop()
 
         if self.cameras_open:
-            if self.original:
-                self.basler.set_exposures(self.original)
-                if self.basler.exposures() != self.original:
-                    raise RuntimeError('The prior camera exposures could not be confirmed.')
-                self.original = {}
-            self.basler.close()
+            restores_settings = getattr(
+                self.camera_devices, 'restores_camera_settings_on_close', False,
+            )
+            if self.original and restores_settings is not True:
+                self.camera_devices.set_exposures(self.original)
+                if self.camera_devices.exposures() != self.original:
+                    message = 'The prior camera exposures could not be confirmed.'
+                    raise RuntimeError(message)
+
+            self.camera_devices.close()
+            self.original = {}
             self.cameras_open = False
 
         if self.sync_open:
-            self.opensync.close()
+            self.synchronizer.close()
             self.sync_open = False

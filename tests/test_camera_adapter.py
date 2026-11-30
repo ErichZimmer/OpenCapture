@@ -1,0 +1,286 @@
+import os
+import sys
+import tempfile
+import time
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import BytesIO, StringIO
+from pathlib import Path
+from unittest.mock import patch
+from uuid import uuid4
+
+import imageio.v3 as iio
+import yaml
+from PIL import Image
+
+from opencapture.__main__ import main
+from opencapture.adapter_registry import AdapterRegistry
+from opencapture.app import create_app
+from opencapture.basler_adapter import GenICamAdapter
+from opencapture.camera_adapter import CameraAdapter
+from opencapture.discovery import DeviceInventory
+from opencapture.experiment import project_experiment, resolve_experiment
+from opencapture.opensync_adapter import OpenSyncAdapter
+from opencapture.user_state import UserState
+from opencapture.validation import ProjectError
+
+
+class CameraAdapterTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.state = UserState(self.root / '.opencapture')
+        self.registry = AdapterRegistry(self.state)
+        self.drivers = {}
+        for vendor, marker in [('North', 17), ('South', 92)]:
+            name = vendor.lower()
+            self.install(name, (
+                'from fixtures.camera_bench import PatternCamera\n\n'
+                f'class {vendor}(PatternCamera):\n'
+                f'    vendor = {vendor!r}\n'
+                f'    marker = {marker}\n'
+                '    events = []\n\n'
+                f'camera_adapter = {vendor}\n'
+            ))
+            self.drivers[name] = self.registry.camera(name)
+        self.install('timer', (
+            'from fixtures.camera_bench import BenchClock as synchronizer_adapter\n'
+        ))
+
+        self.enterContext(patch.dict(sys.modules, pypylon=None))
+        for adapter in (OpenSyncAdapter, GenICamAdapter):
+            self.enterContext(patch.object(adapter, 'scan', return_value=([], [])))
+        self.enterContext(patch.object(GenICamAdapter, 'producer_paths', return_value=[]))
+
+        self.lock = self.root / 'host.lock'
+        inventory = DeviceInventory(self.lock, self.registry)
+        self.client = create_app(
+            self.root / 'projects', user_state=self.state,
+            inventory=inventory, capture_lock=self.lock,
+        ).test_client()
+
+    def install(self, name, source):
+        file = self.root / (name + '.py')
+        file.write_text(source, encoding='utf-8')
+        self.registry.install(name, file)
+
+    def json(self, reply):
+        self.assertLess(reply.status_code, 300, reply.get_data(as_text=True))
+        return reply.get_json()
+
+    def project(self, *, assign_timer=True):
+        library = self.json(self.client.get('/api/profiles'))
+        profiles = [
+            ('profiles', 'timer', {
+                'name': 'Timer', 'adapter': 'timer', 'outputChannels': 3,
+                'triggerChannels': 1, 'gateChannels': 0,
+            }),
+            ('laserProfiles', 'light', {'name': 'Light', 'kind': 'diode', 'minDurationUs': 1}),
+        ]
+        cameras = []
+        for i, (name, driver) in enumerate(self.drivers.items()):
+            profiles.append(('cameraProfiles', name, {
+                'name': name, 'adapter': name, 'triggerInput': i,
+            }))
+            cameras.append({
+                'slot': f'cam{i}', 'deviceId': f'{driver.vendor}:123', 'profileId': name,
+            })
+        for category, key, data in profiles:
+            library = self.json(self.client.put(
+                f'/api/profiles/{category}/{key}',
+                json={'revision': library['revision'], 'profile': data},
+            ))
+
+        workspace = self.json(self.client.post('/api/projects', json={'name': 'Patterns'}))
+        url = '/api/projects/' + workspace['project']['id']
+        registration = {'deviceId': 'bench-unit-A', 'profileId': 'timer'}
+        sync = {
+            **registration, 'laserProfileId': 'light', 'registrations': [registration],
+            'outputs': ['diode-1', 'camera-0', 'camera-1'], 'trigger': 'disabled', 'gate': [],
+        }
+        acquisition = {
+            **workspace['project']['acquisition'], 'mode': 'double_exposure_ab',
+            'repetitionFrequencyHz': 5, 'sampleCount': 2, 'interframeUs': 400,
+        }
+        sections = [('cameras', cameras), ('acquisition', acquisition)]
+        if assign_timer:
+            sections.append(('synchronizer', sync))
+        for key, value in sections:
+            workspace = self.json(self.client.put(
+                url + '/' + key,
+                json={'revision': workspace['project']['revision'], key: value},
+            ))
+        return url, workspace
+
+    def wait_for(self, url, condition):
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            snapshot = self.json(self.client.get(url))
+            if condition(snapshot):
+                return snapshot
+            time.sleep(0.02)
+        self.fail(f'Timed out waiting for {url}: {snapshot}')
+
+    def test_two_profile_selected_adapters_write_distinct_browser_and_cli_tiffs(self):
+        url, workspace = self.project()
+        project = Path(workspace['projectPath'])
+        run = url + '/capture/' + str(uuid4())
+        self.json(self.client.post(run, json={'revision': workspace['project']['revision']}))
+        result = self.wait_for(run, lambda row: row['state'] == 'Finalized')
+        self.assertEqual(result['outcome'], 'success', result)
+        saved = self.json(self.client.post(run + '/review/save', json={'removed_samples': []}))
+        self.assertEqual([c['saved'] for c in saved['cameras']], [4, 4])
+        self.check_images(Path(saved['output_directory']))
+
+        document = project_experiment(project, {'root': 'projects', 'folder': 'images'})
+        experiment = self.root / 'patterns.yaml'
+        experiment.write_text(yaml.safe_dump(document), encoding='utf-8')
+        with (
+            patch('opencapture.adapter_registry.app_data_root', return_value=self.state.root),
+            patch.dict(os.environ, OPENCAPTURE_HOST_LOCK=str(self.lock)),
+            redirect_stdout(StringIO()) as log,
+        ):
+            code = main(['run', str(experiment), '--projects', str(project)])
+        self.assertEqual(code, 0, log.getvalue())
+        path = log.getvalue().split('Output directory: ')[-1].strip()
+        self.check_images(Path(path))
+
+    def check_images(self, folder):
+        files = sorted(folder.rglob('*.tif'))
+        self.assertEqual(len(files), 8)
+        for i, driver in enumerate(self.drivers.values()):
+            slot = f'cam{i}'
+            frames = [
+                file for file in files
+                if file.parent.name == slot or file.name.startswith(slot + '_')
+            ]
+            self.assertEqual([int(iio.imread(file)[0, 0]) for file in frames], [
+                driver.marker, driver.marker + 1, driver.marker, driver.marker + 1,
+            ])
+            self.assertIn(('stream', f'{driver.vendor}:123', ('A', 'B')), driver.events)
+            self.assertIn(('close stream', f'cam{i}'), driver.events)
+
+    def test_sharpness_opens_only_the_selected_camera(self):
+        url, workspace = self.project()
+        run = url + '/capture/' + str(uuid4())
+        self.json(self.client.post(run, json={
+            'revision': workspace['project']['revision'], 'focus_camera': 'cam1',
+        }))
+        result = self.wait_for(run, lambda row: row['state'] == 'Finalized')
+        self.assertEqual(result['outcome'], 'success', result)
+        self.assertEqual(self.drivers['north'].events, [])
+        self.assertIn(('close stream', 'cam1'), self.drivers['south'].events)
+        self.json(self.client.post(run + '/close', json={}))
+
+    def test_wrong_adapter_in_a_camera_profile_fails_before_programming(self):
+        _, workspace = self.project()
+        folder = Path(workspace['projectPath'])
+        document = project_experiment(folder, {'root': 'projects', 'folder': 'images'})
+        document['cameras'][1]['profile']['adapter'] = 'timer'
+        file = self.root / 'wrong-adapter.yaml'
+        file.write_text(yaml.safe_dump(document), encoding='utf-8')
+        clock = self.registry.synchronizer('timer')
+        clock.events.clear()
+
+        with (
+            patch('opencapture.adapter_registry.app_data_root', return_value=self.state.root),
+            patch.dict(os.environ, OPENCAPTURE_HOST_LOCK=str(self.lock)),
+            redirect_stdout(StringIO()),
+            redirect_stderr(StringIO()) as errors,
+        ):
+            outcome = main(['run', str(file), '--projects', str(folder)])
+
+        self.assertEqual(outcome, 1)
+        self.assertIn("Adapter 'timer' does not implement CameraAdapter", errors.getvalue())
+        self.assertFalse(any(event[0] in ('load', 'start') for event in clock.events))
+        for driver in self.drivers.values():
+            self.assertEqual(driver.events, [])
+
+    def test_a_shared_vendor_driver_requires_unambiguous_device_ids(self):
+        _, workspace = self.project()
+        folder = Path(workspace['projectPath'])
+        roots = {'projects': folder}
+        doc = project_experiment(folder, {'root': 'projects', 'folder': 'images'})
+        first, second = doc['cameras']
+        second['profile']['adapter'] = first['profile']['adapter']
+        cameras = resolve_experiment(doc, roots).as_dict()['cameras']
+        self.assertEqual([row['device_id'] for row in cameras], ['North:123', 'South:123'])
+
+        file = self.root / 'shared-driver.yaml'
+        file.write_text(yaml.safe_dump(doc), encoding='utf-8')
+        with (
+            patch('opencapture.adapter_registry.app_data_root', return_value=self.state.root),
+            patch.dict(os.environ, OPENCAPTURE_HOST_LOCK=str(self.lock)),
+            redirect_stdout(StringIO()) as output,
+        ):
+            outcome = main(['run', str(file), '--projects', str(folder)])
+        self.assertEqual(outcome, 0, output.getvalue())
+        self.assertIn(('stream', 'South:123', ('A', 'B')), self.drivers['north'].events)
+        self.assertEqual(self.drivers['south'].events, [])
+
+        second['device_id'] = first['device_id']
+        with self.assertRaisesRegex(ProjectError, 'physical camera only once'):
+            resolve_experiment(doc, roots)
+        del second['device_id']
+        with self.assertRaisesRegex(ProjectError, 'sharing a serial'):
+            resolve_experiment(doc, roots)
+
+    def test_calibration_previews_without_a_timer_and_collects_mixed_groups(self):
+        url, workspace = self.project(assign_timer=False)
+        cal = url + '/calibration/' + str(uuid4())
+        self.json(self.client.post(cal, json={}))
+        for i, driver in enumerate(self.drivers.values()):
+            reply = self.client.get(cal + f'/frame/cam{i}')
+            with Image.open(BytesIO(reply.data)) as image:
+                self.assertEqual(image.getpixel((0, 0)), driver.marker)
+        self.json(self.client.post(cal + '/close', json={}))
+
+        registration = {'deviceId': 'bench-unit-A', 'profileId': 'timer'}
+        assignment = {
+            **registration, 'laserProfileId': 'light', 'registrations': [registration],
+            'outputs': ['diode-1', 'camera-0', 'camera-1'], 'trigger': 'disabled', 'gate': [],
+        }
+        self.json(self.client.put(url + '/synchronizer', json={
+            'revision': workspace['project']['revision'], 'synchronizer': assignment,
+        }))
+        cal = url + '/calibration/' + str(uuid4())
+        self.json(self.client.post(cal, json={'saveTiffs': True}))
+        exposures = {'North:123': 200, 'South:123': 450}
+        self.json(self.client.post(cal + '/settings', json={
+            'exposures': exposures, 'z': 1.5, 'units': 'mm',
+        }))
+        self.json(self.client.post(cal + '/start', json={'mode': 'triggered', 'rate': 1}))
+        self.json(self.client.post(cal + '/trigger', json={}))
+        result = self.wait_for(cal, lambda row: row['groups'] or row['error'])
+        self.assertFalse(result['error'], result)
+        frames = result['groups'][0]['frames']
+        self.assertEqual(len(frames), 2)
+        for frame, driver in zip(frames, self.drivers.values(), strict=True):
+            file = Path(workspace['projectPath']) / frame['path']
+            self.assertEqual(int(iio.imread(file)[0, 0]), driver.marker)
+            self.assertEqual(frame['exposureUs'], exposures[frame['deviceId']])
+        self.json(self.client.post(cal + '/close', json={}))
+        for driver in self.drivers.values():
+            self.assertEqual(driver.events[-1], ('close session', 300))
+
+    def test_abstract_class_registration_and_cleanup_after_partial_open(self):
+        with self.assertRaises(TypeError):
+            CameraAdapter()
+        self.assertIs(self.registry.camera('genicam'), GenICamAdapter)
+        with self.assertRaisesRegex(ProjectError, 'does not implement CameraAdapter'):
+            self.registry.camera('opensync')
+        with self.assertRaisesRegex(ProjectError, 'subclass'):
+            self.install('invalid', 'camera_adapter = object\n')
+        with self.assertRaisesRegex(ProjectError, 'create_stream'):
+            self.install('invalid', 'from opencapture.camera_adapter import CameraAdapter as camera_adapter\n')
+        self.install('old-genicam', 'from opencapture.basler_adapter import BaslerAdapter as camera_adapter\n')
+        self.assertIs(self.registry.camera('old-genicam'), GenICamAdapter)
+
+        class FailingCamera(self.drivers['north']):
+            def connect(self, assignment):
+                super().connect(assignment)
+                raise RuntimeError('Lost connection')
+
+        with self.assertRaisesRegex(RuntimeError, 'Lost connection'):
+            with FailingCamera().open({'device_id': 'North:123'}):
+                self.fail('A partial connection must not be yielded.')
+        self.assertEqual(FailingCamera.events[-1], ('close session', 300))

@@ -1,17 +1,15 @@
 import logging
 import math
-import os
-import tempfile
 import threading
 import time
 from bisect import bisect_right
-from pathlib import Path
 from uuid import UUID
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
 from .calibration_dataset import CalibrationDataset
 from .capture_rig import FixtureRig, SynchronizationLost
+from .host import capture_host_lock
 from .validation import ProjectError, object_fields
 
 LOG = logging.getLogger(__name__)
@@ -38,17 +36,7 @@ class CalibrationService:
         self.projects = projects
         self.rig_factory = rig_factory
 
-        path = (
-            lock_path
-            or os.environ.get('OPENCAPTURE_HOST_LOCK')
-            or Path(tempfile.gettempdir()) / 'opencapture-acquisition.lock'
-        )
-        self.host = FileLock(
-            path,
-            thread_local=False,
-            timeout=0,
-            preserve_lock_file=os.name == 'nt',
-        )
+        self.host = capture_host_lock(lock_path)
 
         self.guard = threading.RLock()
         self.owner = None
@@ -224,28 +212,19 @@ class CalibrationService:
         self.last_trigger = identity
         self.last_frames = frames
 
-        # Saving and Z apply at the common trigger, including frames still in flight at Stop.
-        windows = [frame['triggerWindowNs'] for frame in frames.values()]
-        first = min(interval[0] for interval in windows)
-        last = max(interval[1] for interval in windows)
-        first_index = bisect_right(self.capture_history, first, key=lambda entry: entry[0]) - 1
+        timestamp = next(iter(frames.values())).get('triggerTimeNs')
+        if timestamp is None:
+            # Physical groups use the settings in effect when received.
+            index = len(self.capture_history) - 1
+        else:
+            index = bisect_right(
+                self.capture_history, timestamp, key=lambda entry: entry[0],
+            ) - 1
+            if index < 0:
+                message = 'Capture predates the available settings.'
+                raise SynchronizationLost(message)
 
-        if first_index < 0:
-            raise SynchronizationLost('The trigger predates the available capture settings.')
-
-        self.capture_history = self.capture_history[first_index:]
-        end = bisect_right(self.capture_history, last, key=lambda entry: entry[0])
-        if end > 1:
-            changed = (
-                'Save TIFFs' if any(pose is None for _, pose in self.capture_history[:end]) else 'Z'
-            )
-            message = (
-                f'Capture discarded because {changed} changed within the uncertainty '
-                f'of trigger {identity}.'
-            )
-            self._report(message)
-            return
-
+        self.capture_history = self.capture_history[index:]
         _, pose = self.capture_history[0]
         if pose is not None:
             position, units = pose

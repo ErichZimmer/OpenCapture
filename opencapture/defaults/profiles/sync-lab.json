@@ -1,9 +1,0 @@
-{
-  "type": "synchronizer",
-  "id": "sync-lab",
-  "name": "OpenSync lab",
-  "adapter": "OpenSync",
-  "outputChannels": 8,
-  "triggerChannels": 1,
-  "gateChannels": 1
-}

@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const {execFileSync} = require('node:child_process');
 const {mkdtemp, mkdir, readFile, rm, writeFile} = require('node:fs/promises');
 const {tmpdir} = require('node:os');
 const path = require('node:path');
@@ -12,6 +13,25 @@ async function screenshot(page, name) {
     if (screenshotDir) {
         await mkdir(screenshotDir, {recursive: true});
         await page.screenshot({path: path.join(screenshotDir, name + '.png')});
+    }
+}
+
+async function addTestLasers(page, origin) {
+    const url = origin + '/api/profiles';
+    const library = await (await page.request.get(url)).json();
+    assert.deepEqual(library.laserProfiles, []);
+
+    const project = await page.request.get(origin + '/api/projects/jet-experiment');
+    const {assignedLaser} = await project.json();
+    const diode = {id: 'test-diode', name: 'Test diode', kind: 'diode', minSeparationUs: 1};
+    let revision = library.revision;
+
+    for (const {id, ...profile} of [assignedLaser, diode]) {
+        const saved = await page.request.put(url + '/laserProfiles/' + id, {
+            data: {revision, profile}
+        });
+        assert.equal(saved.status(), 200);
+        revision = (await saved.json()).revision;
     }
 }
 
@@ -46,16 +66,16 @@ async function verifyLaserProfiles(page) {
     assert.equal(await duration.count(), 0);
     assert.equal(await selected.count(), 0);
 
-    await dialog.getByRole('button', {name: 'EverGreen 200'}).click();
-    assert.equal(await name.inputValue(), 'EverGreen 200');
-    assert.equal(await selected.innerText(), 'EverGreen 200');
+    await dialog.getByRole('button', {name: 'Simulated flashlamp'}).click();
+    assert.equal(await name.inputValue(), 'Simulated flashlamp');
+    assert.equal(await selected.innerText(), 'Simulated flashlamp');
     assert.ok(await flashlamp.isChecked());
     assert.equal(await minimum.inputValue(), '10');
     await screenshot(page, 'flashlamp-profiles');
 
-    await dialog.getByRole('button', {name: 'OpenLDS'}).click();
-    assert.equal(await name.inputValue(), 'OpenLDS');
-    assert.equal(await selected.innerText(), 'OpenLDS');
+    await dialog.getByRole('button', {name: 'Test diode'}).click();
+    assert.equal(await name.inputValue(), 'Test diode');
+    assert.equal(await selected.innerText(), 'Test diode');
     assert.ok(await diode.isChecked());
     assert.ok(await duration.isVisible());
     assert.equal(await oscillators.count(), 0);
@@ -63,7 +83,7 @@ async function verifyLaserProfiles(page) {
     await screenshot(page, 'diode-profiles');
 
     await flashlamp.check();
-    assert.equal(await name.inputValue(), 'OpenLDS');
+    assert.equal(await name.inputValue(), 'Test diode');
     assert.ok(await oscillators.isVisible());
     assert.equal(await minimum.inputValue(), '');
     await diode.check();
@@ -78,6 +98,35 @@ async function verifyLaserProfiles(page) {
     assert.equal(await choices.getByRole('radio', {checked: true}).count(), 0);
     await dialog.getByRole('button', {name: 'Cancel'}).click();
     await dialog.waitFor({state: 'detached'});
+}
+
+async function verifyAssignedIllumination(page) {
+    await openMenuCommand(page, 'Profiles', 'Laser Profiles…');
+    const profiles = page.locator('html-import.oc-profiles');
+    await profiles.getByRole('button', {name: 'Test diode', exact: true}).click();
+    await profiles.getByRole('radio', {name: 'Flashlamp'}).check();
+    await profiles.getByLabel('Profile name', {exact: true}).fill('Replacement flashlamp');
+    await profiles.getByRole('button', {name: 'Save Changes'}).click();
+    await profiles.waitFor({state: 'detached'});
+
+    const energy = page.locator('input[name="energy"]');
+    assert.ok(await energy.isDisabled());
+    await openMenuCommand(page, 'Utilities', 'Sharpness');
+    const focus = page.locator('html-import.oc-sharpness');
+    await focus.getByText('Illumination · Test diode', {exact: true}).waitFor();
+    await focus.getByRole('button', {name: 'Close', exact: true}).last().click();
+    await focus.waitFor({state: 'detached'});
+
+    await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
+    const sync = page.locator('html-import.oc-sync');
+    await sync.getByRole('button', {name: 'Save Assignment', exact: true}).click();
+    await sync.waitFor({state: 'detached'});
+    assert.ok(await energy.isEnabled());
+
+    await openMenuCommand(page, 'Utilities', 'Sharpness');
+    await focus.getByText('Illumination · Replacement flashlamp', {exact: true}).waitFor();
+    await focus.getByRole('button', {name: 'Close', exact: true}).last().click();
+    await focus.waitFor({state: 'detached'});
 }
 
 async function verifyInterframeControl(page) {
@@ -103,6 +152,7 @@ async function verifyInterframeControl(page) {
     const afterKeyboard = await (await page.request.get(projectUrl.href)).json();
     assert.equal(afterKeyboard.project.revision, initial.project.revision);
 
+    await page.getByRole('checkbox', {name: 'Save TIFFs'}).uncheck();
     for (const [label, disabled] of [
         ['Single exposure', true],
         ['Autocorrelation', false],
@@ -124,50 +174,87 @@ async function verifyInterframeControl(page) {
         await result.waitFor({state: 'detached'});
     }
 
-    await page.getByRole('button', {name: 'Send', exact: true}).click();
+    await page.getByRole('button', {name: 'Save/Send', exact: true}).click();
     assert.equal(await interframe.inputValue(), '75');
-    await page.getByText('Acquisition settings saved', {exact: true}).waitFor();
+    const rejected = page.locator('html-import.oc-error');
+    await rejected.getByText('Project saved. Send failed.', {exact: true}).waitFor();
+    await rejected.getByRole('button', {name: 'OK', exact: true}).click();
+    await rejected.waitFor({state: 'detached'});
+
+    const saved = await (await page.request.get(projectUrl.href)).json();
+    assert.equal(saved.project.acquisition.interframeUs, 75);
 }
 
-async function verifyPreviewCameras(page) {
-    const camera = page.getByRole('combobox', {name: 'Preview camera'});
+async function verifyProjectImages(page, directory) {
+    const run = path.join(directory, 'images', 'Bench run');
+    const cameraFolder = path.join(run, 'images', 'cam0');
+    const piv = path.join(cameraFolder, 'pair A.TIFF');
+    const plate = path.join(directory, 'calibration', 'plate #1.tif');
+    await mkdir(cameraFolder, {recursive: true});
+    await writeFile(path.join(run, 'frames.csv'), [
+        'path,camera_slot,acquisition_order',
+        'images/cam0/pair A.TIFF,cam0,1'
+    ].join('\n'));
+
+    const fixture = [
+        'import sys',
+        'from PIL import Image',
+        'Image.new("L", (3, 2), 42).save(sys.argv[1])',
+        'Image.new("I;16", (2, 3), 65535).save(sys.argv[2])'
+    ].join('\n');
+    execFileSync(process.env.OPENCAPTURE_PYTHON ?? 'python', ['-c', fixture, piv, plate]);
+    await page.reload();
+
     const tree = page.locator('#project-tree');
+    const viewer = page.getByRole('region', {name: 'Image Viewer'});
+    const image = viewer.locator('img');
     const caption = page.locator('#frame-name');
+    const pages = page.context().pages().length;
+    await viewer.getByText('Select an image from images or calibration.').waitFor();
+    assert.ok(await image.isHidden());
     await page.getByRole('button', {name: 'Preferences'}).click();
     await page.getByRole('menuitemcheckbox', {name: 'Show frame filename'}).click();
-    assert.ok(await caption.isVisible());
 
-    async function checkDisplayedFrame(slot, name, cameraIndex, frameIndex) {
-        assert.equal(await camera.locator('option:checked').innerText(), slot);
+    async function checkImage(file, expected) {
+        const name = path.basename(file);
+        await viewer.getByRole('img', {name, exact: true}).waitFor();
+        const displayed = await image.evaluate(function readPixel(img) {
+            const canvas = document.createElement('canvas');
+            const context = canvas.getContext('2d');
+            context.drawImage(img, 0, 0);
+            return [img.naturalWidth, img.naturalHeight, context.getImageData(0, 0, 1, 1).data[0]];
+        });
+        assert.deepEqual(displayed, expected);
         assert.equal(await caption.innerText(), name);
-        const selected = tree.locator('[data-frame][aria-current="true"]');
-        assert.equal(await selected.count(), 1);
-        assert.equal(await selected.innerText(), name);
+        assert.equal(await tree.locator('[aria-current="true"]').innerText(), name);
 
-        const matches = await page.locator('#preview-frame').evaluate(
-            async function matchesSampleImage(canvas, indices) {
-                const {drawSampleFrame} = await import('/static/src/components/sample-preview.js');
-                const expected = document.createElement('canvas');
-                expected.width = canvas.width;
-                expected.height = canvas.height;
-                drawSampleFrame(expected, indices.frameIndex, indices.cameraIndex);
-                return expected.toDataURL() === canvas.toDataURL();
-            },
-            {
-                cameraIndex,
-                frameIndex
-            }
-        );
-        assert.ok(matches, `Preview pixels must match ${name}`);
+        const download = viewer.getByRole('link', {name: 'Download original TIFF'});
+        const original = await page.request.get(await download.getAttribute('href'));
+        assert.deepEqual(await original.body(), await readFile(file));
     }
 
-    await checkDisplayedFrame('cam0', 'cam0_img_00000a.tiff', 0, 0);
-    await camera.selectOption({label: 'cam1'});
-    await checkDisplayedFrame('cam1', 'cam1_img_00000a.tiff', 1, 0);
-    await tree.getByRole('button', {name: 'cam0_img_00001b.tiff'}).click();
-    await checkDisplayedFrame('cam0', 'cam0_img_00001b.tiff', 0, 3);
-    await camera.selectOption({label: 'cam1'});
-    await checkDisplayedFrame('cam1', 'cam1_img_00001b.tiff', 1, 3);
+    await tree.getByText('Bench run', {exact: true}).click();
+    const runFolder = tree.locator('summary').filter({hasText: 'Bench run'}).locator('..');
+    await runFolder.getByText('images', {exact: true}).click();
+    await runFolder.getByText('cam0', {exact: true}).click();
+    const pair = tree.getByRole('button', {name: path.basename(piv)});
+    await pair.click();
+    await checkImage(piv, [3, 2, 42]);
+
+    await tree.getByText('calibration', {exact: true}).click();
+    const calibration = tree.getByRole('button', {name: path.basename(plate)});
+    await calibration.press('Enter');
+    await checkImage(plate, [2, 3, 255]);
+    assert.equal(page.context().pages().length, pages);
+
+    await rm(plate);
+    const calibrationFolder = tree.getByText('calibration', {exact: true});
+    await calibrationFolder.click();
+    await calibrationFolder.click();
+    await viewer.getByText('Select an image from images or calibration.').waitFor();
+    assert.ok(await image.isHidden());
+    await pair.click();
+    await checkImage(piv, [3, 2, 42]);
 }
 
 async function verifyWorkspace(t) {
@@ -234,6 +321,16 @@ async function verifyWorkspace(t) {
             return document.title === 'Jet experiment · OpenCapture';
         }
     );
+    await openMenuCommand(page, 'Profiles', 'Laser Profiles…');
+    const blank = page.locator('html-import.oc-profiles');
+    const available = blank.getByRole('group', {name: 'Available profiles'});
+    await available.waitFor({state: 'attached'});
+    assert.equal(await available.getByRole('button').count(), 0);
+    await blank.getByRole('button', {name: 'Cancel', exact: true}).click();
+    await blank.waitFor({state: 'detached'});
+    await addTestLasers(page, host.url);
+    await page.reload();
+
     await screenshot(page, 'workspace');
     await page.getByRole('button', {name: 'notes.md'}).click();
     const projectEditor = page.locator('html-import.oc-project');
@@ -263,7 +360,7 @@ async function verifyWorkspace(t) {
     await save.waitFor();
     await screenshot(page, 'assign-synchronizer');
     await assignment.getByRole('radio', {name: /OpenSync spare/}).check();
-    await laser.selectOption('laser-openlds');
+    await laser.selectOption('test-diode');
     await assignment.getByLabel('Gate channel 1').selectOption('active-high');
     await save.click();
     await assignment.waitFor({state: 'detached'});
@@ -271,19 +368,19 @@ async function verifyWorkspace(t) {
     const file = path.join(projectRoot, 'jet-experiment', 'project.json');
     const saved = JSON.parse(await readFile(file, 'utf8'));
     assert.equal(saved.synchronizer.deviceId, 'sync-spare');
-    assert.equal(saved.synchronizer.profileId, 'sync-lab');
-    assert.equal(saved.synchronizer.laserProfileId, 'laser-openlds');
+    assert.equal(saved.synchronizer.profileId, 'sync-standard');
+    assert.equal(saved.synchronizer.laserProfileId, 'test-diode');
     assert.equal(saved.synchronizer.gate, 'active-high');
 
     await host.stop();
     host = await startHost(projectRoot);
     await page.goto(host.url + '/?project=jet-experiment');
     await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
-    assert.equal(await laser.inputValue(), 'laser-openlds');
+    assert.equal(await laser.inputValue(), 'test-diode');
     assert.ok(await assignment.getByRole('radio', {name: /OpenSync spare/}).isChecked());
     assert.equal(await assignment.getByLabel('Gate channel 1').inputValue(), 'active-high');
 
-    await laser.selectOption('laser-evergreen');
+    await laser.selectOption('demo-flashlamp');
     await assignment.getByLabel('Channel 8 function').selectOption('camera-1');
     const conflict = await page.request.put(
         host.url + '/api/projects/jet-experiment/settings',
@@ -341,7 +438,7 @@ async function verifyWorkspace(t) {
     await dismiss.click();
     await error.waitFor({state: 'detached'});
     assert.ok(await assignment.locator('dialog[open]').isVisible());
-    assert.equal(await laser.inputValue(), 'laser-evergreen');
+    assert.equal(await laser.inputValue(), 'demo-flashlamp');
     assert.equal(await assignment.getByLabel('Channel 8 function').inputValue(), 'camera-1');
     assert.ok(
         await save.evaluate(
@@ -350,7 +447,7 @@ async function verifyWorkspace(t) {
             }
         )
     );
-    assert.equal(JSON.parse(await readFile(file, 'utf8')).synchronizer.laserProfileId, 'laser-openlds');
+    assert.equal(JSON.parse(await readFile(file, 'utf8')).synchronizer.laserProfileId, 'test-diode');
     await assignment.getByRole('button', {name: 'Cancel'}).click();
 
     await openMenuCommand(page, 'Projects', 'Create Project…');
@@ -437,6 +534,8 @@ async function verifyWorkspace(t) {
     await editor.waitFor({state: 'detached'});
     const savedProject = JSON.parse(await readFile(createdFile, 'utf8'));
     assert.equal(savedProject.imageLayout, legacyProject.imageLayout);
+    assert.equal(savedProject.cameras.length, 0);
+    await verifyProjectImages(page, path.dirname(createdFile));
 
     await page.getByRole('button', {name: 'project.json', exact: true}).click();
     assert.equal(await operator.inputValue(), 'Lab operator');
@@ -447,10 +546,12 @@ async function verifyWorkspace(t) {
     await openMenuCommand(page, 'Projects', 'Load Project…');
     await page.waitForURL('**/?project=jet-experiment');
     assert.equal(new URL(page.url()).searchParams.get('project'), 'jet-experiment');
+    assert.ok(await page.locator('#project-image').isHidden());
+    assert.ok(await page.locator('#image-download').isHidden());
 
     for (const [item, profile, filename] of [
-        ['Camera Profiles…', 'a2a1920-160um', 'camera-profiles'],
-        ['Synchronizer Profiles…', 'OpenSync lab', 'sync-profiles']
+        ['Camera Profiles…', 'a2a1920-160umBAS', 'camera-profiles'],
+        ['Synchronizer Profiles…', 'OpenSync', 'sync-profiles']
     ]) {
         await openMenuCommand(page, 'Profiles', item);
         const profiles = page.locator('html-import.oc-profiles');
@@ -484,11 +585,11 @@ async function verifyWorkspace(t) {
         updated.cameras[1],
         {
             deviceId: 'camera-device-02',
-            profileId: 'camera-ace2',
+            profileId: 'camera-a2a1920-160umbas',
             slot: 'cam1'
         }
     );
-    await verifyPreviewCameras(page);
+    await verifyAssignedIllumination(page);
     assert.deepEqual(errors, []);
     assert.deepEqual(remoteRequests, []);
 }

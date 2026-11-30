@@ -29,6 +29,8 @@ ACQUISITION_DEFAULTS = {
     'triggerDelayUs': None,
     'warmUpTriggers': None,
     'mode': 'double_exposure_ab',
+    'onOvertrigger': 'stop',
+    'keepIncompleteCapture': False,
     'saveTiffs': True,
     'sendLive': False,
 }
@@ -46,6 +48,7 @@ CATALOGS = (
 
 # Bound the number of input controls a catalog can ask the prototype to render.
 MAX_PROFILE_CHANNELS = 256
+ADAPTER_ID = re.compile(r'[a-z0-9][a-z0-9_-]{0,44}')
 
 CAMERA_SLOTS = tuple(f'cam{index}' for index in range(8))
 CAMERA_OUTPUT_FUNCTIONS = tuple(f'camera-{index}' for index in range(len(CAMERA_SLOTS)))
@@ -97,13 +100,21 @@ def settings_changes(value):
 
 
 def acquisition_settings(value):
-    object_fields(value, ACQUISITION_DEFAULTS, ACQUISITION_DEFAULTS)
+    optional = {'onOvertrigger', 'keepIncompleteCapture'}
+    required = ACQUISITION_DEFAULTS.keys() - optional
+    allowed = ACQUISITION_DEFAULTS.keys() | {'bufferInRam'}
+    object_fields(value, allowed, required)
 
     mode = value['mode']
     if mode not in ('single_exposure', 'double_exposure_ab', 'autocorrelation'):
         raise ProjectError('Choose a supported acquisition mode.')
     if value['triggerMode'] not in ('free', 'triggered'):
         raise ProjectError('Choose Free Run or Triggered.')
+    if value.get('onOvertrigger', 'stop') not in ('stop', 'continue'):
+        raise ProjectError('Choose stop or continue for frame count faults.')
+    if type(value.get('keepIncompleteCapture', False)) is not bool:
+        message = 'Choose whether to keep images from incomplete captures.'
+        raise ProjectError(message)
 
     # Browser number inputs can represent integers exactly up to this limit.
     max_count = 2**53 - 1
@@ -289,6 +300,10 @@ def validate_synchronizer(value, ids, *, allow_legacy_inputs=False):
 
         existing_id(registered_device, ids['devices'], 'synchronizer')
         existing_id(registered_profile, ids['profiles'], 'synchronizer profile')
+
+        adapter = ids['devices'][registered_device].get('adapter')
+        if adapter and adapter != ids['profiles'][registered_profile]['adapter']:
+            raise ProjectError('Choose a profile using the adapter that identified this device.')
 
         if registered_device in profiles_by_device:
             raise ProjectError('A synchronizer can be registered only once.')

@@ -1,0 +1,100 @@
+import numpy as np
+from PIL import Image
+
+from opencapture.camera_adapter import CameraAdapter, Frame, StreamEvent
+
+from .bench_sync import BenchSync
+
+
+class BenchClock(BenchSync):
+    samples = 0
+
+    def load(self, clock_params, pulse_params):
+        super().load(clock_params, pulse_params)
+        BenchClock.samples = 0
+        self.limit = clock_params['bcounter']
+
+    def status(self):
+        status = self.state
+        if status == 'RUNNING' and self.limit:
+            BenchClock.samples = self.limit
+            self.state = 'IDLE'
+        return status
+
+    def trigger(self):
+        super().trigger()
+        BenchClock.samples += 1
+
+
+class PatternStream:
+    identifies_trigger_edges = True
+
+    def __init__(self, camera, assignment, roles):
+        self.camera = camera
+        self.slot = assignment['alias']
+        self.serial = assignment['serial']
+        self.roles = roles
+        self.order = 0
+        self.finished = False
+
+    def arm(self):
+        self.camera.events.append(('arm', self.slot))
+
+    def frame_size_bytes(self):
+        return 16 * 16
+
+    def read(self):
+        sample, role = divmod(self.order, len(self.roles))
+        if sample < BenchClock.samples:
+            self.order += 1
+            pixels = np.full((16, 16), self.camera.marker + role, np.uint8)
+            return Frame(sample + 1, self.roles[role], pixels)
+        if self.finished:
+            return StreamEvent.DRAINED
+        return None
+
+    def read_event(self):
+        return None
+
+    def finish(self):
+        self.finished = True
+
+    def close(self):
+        self.camera.events.append(('close stream', self.slot))
+
+
+class PatternCamera(CameraAdapter):
+    exposure_limits = (10, 1000)
+    pixel_format = 'Mono8'
+
+    @classmethod
+    def scan(cls):
+        return [{
+            'id': f'{cls.vendor}:123',
+            'name': f'{cls.vendor} camera',
+            'model': 'Pattern',
+            'vendor': cls.vendor,
+            'serial': '123',
+            'connection': 'USB3',
+            'port': 'fixture',
+        }], []
+
+    def create_stream(self, assignment, roles, cancelled=None):
+        self.events.append(('stream', assignment['device_id'], tuple(roles)))
+        return PatternStream(self, assignment, roles)
+
+    def connect(self, assignment):
+        self.events.append(('open', assignment['device_id']))
+        self.exposure_us = 300
+
+    exposure_us = 300
+
+    def set_exposure(self, exposure_us):
+        self.exposure_us = exposure_us
+
+    def preview(self):
+        return Image.new('L', (16, 16), self.marker)
+
+    def close(self):
+        self.set_exposure(300)
+        self.events.append(('close session', self.exposure_us))

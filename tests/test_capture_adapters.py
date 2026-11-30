@@ -1,21 +1,23 @@
 import tempfile
-import time
 import unittest
-from contextlib import nullcontext
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from opencapture.basler_adapter import BaslerAdapter
-from opencapture.capture_rig import BaslerOpenSyncRig, SynchronizationLost
+import numpy as np
+
+from opencapture.acquisition import Frame
+from opencapture.basler_adapter import GenICamAdapter
+from opencapture.calibration_cameras import CalibrationCameras
+from opencapture.calibration_synchronizer import CalibrationSynchronizer
+from opencapture.capture_rig import HardwareCaptureRig, SynchronizationLost
 from opencapture.hardware import load_wiring
-from opencapture.opensync_adapter import OpenSyncAdapter
 
 
 class SerialFixture:
     def __init__(self):
         self.history = []
-        self.values = {"*IDN": "Test,OpenSync,S123,F1", ":SYST:FIRM:VERS": "F1",
+        self.is_open = True
+        self.values = {"*IDN": "OpenPIV,OpenSync,S123,F1", ":SYST:FIRM:VERS": "F1",
                        ":SYST:COMM:VERS": "C1", ":DEV:STAT": "IDLE"}
 
     def write(self, message):
@@ -32,22 +34,25 @@ class SerialFixture:
         elif " " in command:
             key, value = command.split(" ", 1)
             if key.endswith(":STAT"):
-                value = {"ON": "1", "OFF": "0"}[value]
+                value = {"ON": "1", "OFF": "0"}.get(value, value)
             elif key == ":PULS0:PER":
                 value = str(float(value.removesuffix("US")) / 1000000)
             self.values[key] = value
         self.response = (result + '0,"No error"\r\n').encode("ascii")
 
-    def readline(self):
-        return self.response
+    def read(self, size):
+        chunk = self.response[:size]
+        self.response = self.response[size:]
+        return chunk
 
     def close(self):
-        pass
+        self.is_open = False
 
 
 class AdapterTests(unittest.TestCase):
     def test_camera_open_preserves_preexisting_trigger_mode(self):
         camera = Mock()
+        camera.IsCameraDeviceRemoved.return_value = False
         modes = {"FrameStart": "On", "FrameBurstStart": "On"}
         camera.TriggerSelector.Symbolics = list(modes)
         def select(name):
@@ -72,38 +77,54 @@ class AdapterTests(unittest.TestCase):
         settings = []
         pylon.FeaturePersistence.Save.side_effect = lambda *_: settings.append(modes.copy())
         pylon.FeaturePersistence.Load.side_effect = restore
-        basler = BaslerAdapter({"cameras": {"111": {}}}, pylon)
-        try:
-            basler.open([{"deviceId": "left", "serial": "111"}])
-            self.assertEqual(settings, [{"FrameStart": "On", "FrameBurstStart": "On"}])
-            self.assertEqual(modes, {"FrameStart": "Off", "FrameBurstStart": "Off"})
-        finally:
-            basler.close()
+        adapter = GenICamAdapter()
+        record = {'alias': 'cam0', 'serial': '111'}
+        with patch('opencapture.basler_adapter._pylon', return_value=pylon):
+            with adapter.open(record):
+                self.assertEqual(settings, [{"FrameStart": "On", "FrameBurstStart": "On"}])
+                self.assertEqual(modes, {"FrameStart": "Off", "FrameBurstStart": "Off"})
         self.assertEqual(modes, {"FrameStart": "On", "FrameBurstStart": "On"})
 
-    def test_opensync_common_camera_sequence_and_verified_firmware(self):
+    @patch('opencapture.opensync_adapter.scan_opensync')
+    def test_opensync_common_camera_sequence_and_verified_firmware(self, scan):
         transport = SerialFixture()
-        wiring = {"syncIdentity": "Test,OpenSync,S123,F1", "outputLevel": "LVTTL", "pulseWidthUs": 8,
-                  "maxFrameSkewUs": 1500,
+        scan.return_value = ([{
+            'id': 'opensync:S123',
+            'identity': transport.values['*IDN'],
+            'port': 'COM5',
+        }], [])
+        wiring = {"syncIdentity": "OpenPIV,OpenSync,S123,F1", "outputLevel": "LVTTL", "pulseWidthUs": 8,
                   "cameras": {"111": {"input": "Line1", "output": 5}, "222": {"input": "Line3", "output": 5}}}
-        catalog = {"devices": [{"id": "sync", "port": "COM5"}]}
-        adapter = OpenSyncAdapter(wiring, catalog, lambda *args, **kwargs: transport)
+        catalog = {
+            'devices': [{'id': 'sync', 'port': 'COM5'}],
+            'profiles': [{'id': 'sync', 'adapter': 'opensync'}],
+        }
+        adapter = CalibrationSynchronizer(wiring, catalog)
+        self.enterContext(patch('opencapture.opensync_adapter.Serial', return_value=transport))
+        self.addCleanup(adapter.close)
         outputs = ["flashlamp-1", "q-switch-1", "flashlamp-2", "q-switch-2", "camera-0", "unassigned"]
-        adapter.open({"deviceId": "sync", "outputs": outputs})
+        adapter.open({"deviceId": "sync", "profileId": "sync", "outputs": outputs})
         cameras = [{"serial": "111", "slot": "cam0"}, {"serial": "222", "slot": "cam1"}]
-        self.assertEqual(adapter.commands(), set())
-        with self.assertRaisesRegex(RuntimeError, "qualified"):
+        self.assertFalse(adapter.supports_trigger)
+        with self.assertRaisesRegex(RuntimeError, "software trigger"):
             adapter.trigger()
         self.assertNotIn("*TRG", transport.history)
         adapter.prepare_camera_triggers(cameras, "timed", 2)
         self.assertEqual(transport.values[":PULS0:PER"], "0.5")
         self.assertEqual(transport.values[":PULS0:TRIG:MOD"], "DIS")
+        self.assertEqual(transport.values[':PULS0:BCO'], '0')
+        self.assertEqual(transport.values[':PULS5:BCO'], '0')
+        self.assertEqual(transport.values[':PULS5:BUF'], 'ON,8US,OFF,0.044US')
+        self.assertEqual(transport.values[':PULS0:STAT'], '0')
         self.assertEqual([transport.values[f":PULS{n}:STAT"] for n in range(1, 9)],
                          ["0", "0", "0", "0", "1", "0", "0", "0"])
         adapter.start()
         adapter.stop_and_verify()
         self.assertEqual(transport.values[":PULS0:STAT"], "0")
-        wiring["softwareTriggerBuilds"] = [["F1", "C1"]]
+        adapter.close()
+        wiring['softwareTriggerBuilds'] = [['F1', 'C1']]
+        transport.is_open = True
+        adapter.open({'deviceId': 'sync', 'profileId': 'sync', 'outputs': outputs})
         adapter.prepare_camera_triggers(cameras, "triggered", 1)
         self.assertEqual(transport.values[":PULS0:TRIG:MOD"], "TRIG")
         adapter.start()
@@ -115,84 +136,63 @@ class AdapterTests(unittest.TestCase):
             adapter.prepare_camera_triggers(cameras, "timed", 1)
         self.assertNotIn(":PULS1:STAT ON", transport.history)
 
-    def test_chunk_identity_mismatch_and_missing_camera(self):
-        class GrayBuffer(bytearray):
-            __array_interface__ = {"shape": (6, 6), "typestr": "|u1", "version": 3}
+    def test_shared_stream_identity_mismatch_and_missing_camera(self):
+        def camera(slot, pixel):
+            stream = Mock(slot=slot)
+            stream.assignment = {'exposure_us': 25, 'pixel_format': 'Mono8'}
+            stream.read_event.return_value = None
+            stream.counted_input_edges.return_value = None
+            pixels = np.full((6, 6), pixel, dtype=np.uint8)
+            stream.read.return_value = Frame(1, 'single_exposure', pixels)
+            return stream
 
-        def camera(counter, pixel):
-            grab = Mock()
-            grab.GrabSucceeded.return_value = True
-            grab.GetNumberOfSkippedImages.return_value = 0
-            grab.Array = GrayBuffer([pixel] * 36)
-            grab.ChunkCounterSelector.Value = "Counter1"
-            grab.ChunkCounterValue.Value = counter
-            grab.GetTimeStamp.return_value = 100
-            device = Mock()
-            device.CounterValue.Value = counter
-            device.ExposureTime.Value = 25
-            device.PixelFormat.Value = "Mono8"
-            device.GetGrabResultWaitObject.return_value.Wait.return_value = True
-            device.RetrieveResult.return_value = nullcontext(grab)
-            return device, grab
-        timing = {"timestampHz": 1000000, "triggerDelayUs": 0, "triggerJitterUs": 1}
-        basler = BaslerAdapter({"clockDriftPpm": 50, "maxFrameSkewUs": 1000,
-                                "cameras": {"111": timing, "222": timing}},
-                               SimpleNamespace(TimeoutHandling_ThrowException=1))
-        left, first = camera(31, 8)
-        right, second = camera(91, 15)
-        basler.devices = {"left": left, "right": right}
-        basler.baselines = {"left": 30, "right": 90}
-        basler.serials = {"left": "111", "right": "222"}
-        now = time.perf_counter_ns()
-        basler.armed_ns = now - 1000000
-        basler.anchors = dict.fromkeys(basler.devices, (now - 1000, now, 100))
-        basler.expected, basler.epoch, basler.tolerance = 1, 2, .2
-        basler.next_counter_check = 0
-        identity, frames = basler.poll_trigger_group()
-        self.assertEqual(identity, "2/1")
-        self.assertEqual(frames["right"]["image"].getpixel((0, 0)), 15)
-        first.ChunkCounterValue.Value = 32
-        second.ChunkCounterValue.Value = 93
-        with self.assertRaises(SynchronizationLost):
-            basler.poll_trigger_group()
-        right.GetGrabResultWaitObject.return_value.Wait.return_value = False
-        basler.deadline = 0
-        with self.assertRaisesRegex(SynchronizationLost, "every camera"):
-            basler.poll_trigger_group()
-        # Both local counters say "second edge", but the right camera physically
-        # missed one pulse and caught a later pose.
-        right.GetGrabResultWaitObject.return_value.Wait.return_value = True
-        second.ChunkCounterValue.Value = 92
-        second.GetTimeStamp.return_value = 20100
-        with self.assertRaisesRegex(SynchronizationLost, "timestamps"):
-            basler.poll_trigger_group()
+        left = camera('cam0', 8)
+        right = camera('cam1', 15)
+        assignments = {'left': left.assignment, 'right': right.assignment}
+        cameras = CalibrationCameras({}, assignments, None)
+        cameras.streams = {'left': left, 'right': right}
+        cameras.expected, cameras.epoch, cameras.transfer_timeout = 1, 2, 0.2
+        cameras.next_counter_check = 0
+        identity, frames = cameras.poll_trigger_group()
+        self.assertEqual(identity, '2/1')
+        self.assertEqual(frames['right']['image'].getpixel((0, 0)), 15)
+
+        pixels = np.zeros((6, 6), dtype=np.uint8)
+        left.read.return_value = Frame(2, 'single_exposure', pixels)
+        right.read.return_value = Frame(3, 'single_exposure', pixels)
+        with self.assertRaisesRegex(SynchronizationLost, 'skipped or repeated'):
+            cameras.poll_trigger_group()
+
+        right.read.return_value = None
+        cameras.deadline = 0
+        with self.assertRaisesRegex(SynchronizationLost, 'every camera'):
+            cameras.poll_trigger_group()
 
     def test_known_opensync_triggers_time_out_even_if_no_camera_saw_an_edge(self):
         workspace = {"project": {"cameras": []}, "opensync": {"cameraDevices": []}}
         camera, sync = Mock(), Mock()
         camera.poll_trigger_group.return_value = None
         camera.drain_trigger_groups.return_value = ()
-        rig = BaslerOpenSyncRig(workspace, camera, sync)
+        rig = HardwareCaptureRig(workspace, camera, sync)
         rig.exposures, rig.supports_trigger = {"left": 300}, True
-        clock = 1000000000
-        with patch("opencapture.capture_rig.time.perf_counter_ns", side_effect=lambda: clock):
+        clock = 1
+        with patch("opencapture.capture_rig.time.monotonic", side_effect=lambda: clock):
             rig.start("triggered", 1)
-            clock += 10000000000
+            clock += 10
             self.assertIsNone(rig.next_group())  # Waiting for an external event has no idle timeout.
             rig.software_trigger()
             sync.trigger.assert_called_once()
             self.assertIsNone(rig.next_group())
-            clock += 2000000000
+            clock += 2
             with self.assertRaisesRegex(SynchronizationLost, "acknowledged"):
                 rig.next_group()
             with self.assertRaisesRegex(SynchronizationLost, "acknowledged"):
                 list(rig.finish_groups())
             rig.start("timed", 1)
-            clock += 3000000000
+            clock += 3
             with self.assertRaisesRegex(SynchronizationLost, "timed"):
                 rig.next_group()
-            with self.assertRaisesRegex(SynchronizationLost, "timed"):
-                list(rig.finish_groups())
+            self.assertEqual(list(rig.finish_groups()), [])
 
     def test_wiring_rejects_an_unknown_logic_level(self):
         with tempfile.TemporaryDirectory() as root:
