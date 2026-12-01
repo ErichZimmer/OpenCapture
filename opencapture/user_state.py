@@ -6,9 +6,9 @@ import stat
 import tempfile
 from pathlib import Path
 
-from .project_folders import storage_lock
-from .profiles import PROFILE_CATEGORIES
-from .store import (
+from .profiles.definitions import PROFILE_CATEGORIES
+from .projects.folders import storage_lock
+from .projects.store import (
     MAX_RECORD_BYTES,
     STATE_TEMP_PREFIX,
     contained_path,
@@ -18,7 +18,6 @@ from .store import (
     write_record,
 )
 from .validation import ADAPTER_ID, ProjectError
-
 
 STARTER = Path(__file__).resolve().parent / 'defaults'
 MANIFEST = 'manifest.json'

@@ -3,10 +3,10 @@ import math
 import re
 from pathlib import Path
 
-from .calibration_cameras import CalibrationCameras
-from .calibration_synchronizer import CalibrationSynchronizer
-from .capture_rig import HardwareCaptureRig
-from .experiment import camera_assignment
+from ..experiment import camera_assignment
+from .cameras import CalibrationCameras
+from .rig import HardwareCaptureRig
+from .synchronizer import CalibrationSynchronizer
 
 
 def load_wiring(path):

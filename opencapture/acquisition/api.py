@@ -10,8 +10,7 @@ from concurrent.futures import wait
 from contextlib import contextmanager
 from dataclasses import asdict
 from functools import partial
-from io import BytesIO
-from io import TextIOWrapper
+from io import BytesIO, TextIOWrapper
 from pathlib import Path
 from time import monotonic
 
@@ -19,18 +18,17 @@ from filelock import Timeout
 from flask import Blueprint, jsonify, send_file
 from PIL import Image
 
-from .acquisition import AcquisitionController
-from .acquisition_hardware import HardwareDevices
-from .adapter_registry import selected_synchronizer
-from .dataset import open_dataset_input
-from .experiment import load_project_plan
-from .host import capture_host_lock, start_device_operation
-from .project_folders import safe_child
+from ..adapters.registry import selected_synchronizer
+from ..dataset import open_dataset_input
+from ..experiment import load_project_plan
+from ..host import capture_host_lock, start_device_operation
+from ..projects.folders import safe_child
+from ..projects.store import write_record
+from ..validation import ProjectError, object_fields
+from .controller import AcquisitionController
+from .hardware import HardwareDevices
 from .sharpness import focus_plan, focus_preview
-from .simulated_acquisition import SimulatedDevices
-from .store import write_record
-from .validation import ProjectError, object_fields
-
+from .simulated import SimulatedDevices
 
 APPLY_CONNECT_TIMEOUT = 5.0
 APPLY_PROGRAM_TIMEOUT = 60.0

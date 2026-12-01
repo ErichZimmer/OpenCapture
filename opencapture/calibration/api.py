@@ -2,7 +2,7 @@ from io import BytesIO
 
 from flask import Blueprint, jsonify, request, send_file
 
-from .validation import ProjectError, object_fields
+from ..validation import ProjectError, object_fields
 
 
 def calibration_routes(service, payload):

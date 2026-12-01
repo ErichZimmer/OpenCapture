@@ -7,12 +7,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from opencapture.adapter_registry import AdapterRegistry
+from opencapture.adapters.cti import install_cti
+from opencapture.adapters.discovery import DeviceInventory, basler_producers
+from opencapture.adapters.registry import AdapterRegistry
 from opencapture.app import create_app
-from opencapture.cti import install_cti
-from opencapture.discovery import DeviceInventory, basler_producers
-from opencapture.profile_library import ProfileLibrary
-from opencapture.store import read_record, write_record
+from opencapture.profiles.library import ProfileLibrary
+from opencapture.projects.store import read_record, write_record
 from opencapture.user_state import STARTER, UserState
 from opencapture.validation import ProjectError
 
@@ -165,7 +165,7 @@ class UserStateTests(unittest.TestCase):
         interrupted = self.root / "profiles" / ".opencapture-temporary-4bmed1zt"
         interrupted.parent.mkdir(parents=True)
         interrupted.write_bytes(b"incomplete first-launch write")
-        with patch("opencapture.store.tempfile.NamedTemporaryFile", side_effect=denied):
+        with patch("opencapture.projects.store.tempfile.NamedTemporaryFile", side_effect=denied):
             state = UserState(self.root)
             self.assertFalse(interrupted.exists())
             interrupted.write_bytes(b"incomplete staged profile")
@@ -181,7 +181,7 @@ class UserStateTests(unittest.TestCase):
                 raise OSError(errno.EXDEV, "cross-device rename")
             return replace(source, target)
 
-        with patch("opencapture.store.os.replace", side_effect=mounted):
+        with patch("opencapture.projects.store.os.replace", side_effect=mounted):
             state = UserState(self.root)
             ProfileLibrary(state=state).change("profiles", "sync-standard", {"revision": 1}, delete=True)
         self.assertEqual(state.verify(), 4)
@@ -211,7 +211,7 @@ class UserStateTests(unittest.TestCase):
         source.write_text(
             'from __future__ import annotations\n'
             'from dataclasses import dataclass\n'
-            'from opencapture.opensync_adapter import OpenSyncAdapter\n'
+            'from opencapture.adapters.opensync import OpenSyncAdapter\n'
             '@dataclass\nclass Device:\n    name: str = "Bench"\n'
             'class synchronizer_adapter(OpenSyncAdapter):\n'
             '    @classmethod\n    def scan(cls):\n'
@@ -241,7 +241,7 @@ class UserStateTests(unittest.TestCase):
         client = app.test_client()
         self.assertEqual(client.get("/api/profiles").get_json(), expected)
         self.assertEqual(state.manifest(), manifest)
-        with patch("opencapture.discovery.scan_genicam", return_value=([], [])):
+        with patch("opencapture.adapters.discovery.scan_genicam", return_value=([], [])):
             inventory = client.get("/api/adapters?refresh=1").get_json()
             self.assertEqual([item["id"] for item in inventory["devices"]], ["opensync:bench"])
 
@@ -288,7 +288,7 @@ class UserStateTests(unittest.TestCase):
 
         with (
             patch.object(Path, 'home', return_value=self.home),
-            patch('opencapture.folder_picker.launch_picker') as launch,
+            patch('opencapture.projects.folder_picker.launch_picker') as launch,
         ):
             launch.return_value.poll.return_value = 0
             started = client.post(picker, json={'purpose': 'adapter'})
@@ -421,9 +421,9 @@ class UserStateTests(unittest.TestCase):
         inventory = DeviceInventory(self.home / "capture.lock", AdapterRegistry(state))
         producer = self.home / "ProducerU3V.cti"
         with (
-            patch("opencapture.opensync_adapter.scan_opensync", return_value=([], [])),
-            patch("opencapture.discovery.scan_genicam", side_effect=RuntimeError("GenTL unavailable")),
-            patch("opencapture.discovery.basler_producers", return_value=[producer]),
+            patch("opencapture.adapters.opensync.scan_opensync", return_value=([], [])),
+            patch("opencapture.adapters.discovery.scan_genicam", side_effect=RuntimeError("GenTL unavailable")),
+            patch("opencapture.adapters.discovery.basler_producers", return_value=[producer]),
         ):
             result = inventory.snapshot()
         self.assertEqual(result["producers"], [str(producer)])

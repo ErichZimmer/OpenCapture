@@ -7,11 +7,11 @@ from pathlib import Path
 from threading import RLock
 from types import ModuleType
 
-from .camera_adapter import CameraAdapter
-from .project_folders import app_data_root
-from .synchronizer_adapter import SynchronizerAdapter
-from .user_state import MANIFEST, STARTER, UserState, read_regular_file, state_path
-from .validation import ADAPTER_ID, ProjectError
+from ..projects.folders import app_data_root
+from ..user_state import MANIFEST, STARTER, UserState, read_regular_file, state_path
+from ..validation import ADAPTER_ID, ProjectError
+from .camera import CameraAdapter
+from .synchronizer import SynchronizerAdapter
 
 ADAPTER_EXPORTS = {
     'genicam': ('camera_adapter',),

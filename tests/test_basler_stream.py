@@ -11,13 +11,13 @@ from unittest.mock import Mock, patch
 import numpy as np
 import yaml
 
-from opencapture.acquisition import AcquisitionController, StreamEvent
-from opencapture.basler_adapter import BaslerStream
+from opencapture.acquisition.controller import AcquisitionController, StreamEvent
+from opencapture.acquisition.simulated import SimulatedDevices
+from opencapture.adapters.genicam import BaslerStream
+from opencapture.calibration.hardware import hardware_rig_factory
 from opencapture.dataset import read_frame
 from opencapture.experiment import load_experiment
-from opencapture.hardware import hardware_rig_factory
 from opencapture.host import capture_host_lock
-from opencapture.simulated_acquisition import SimulatedDevices
 from opencapture.validation import ProjectError
 from tests.test_capture_adapters import SerialFixture
 from tests.test_experiment import experiment_document
@@ -188,7 +188,7 @@ class BaslerStreamTests(unittest.TestCase):
         ready = self.camera.GetGrabResultWaitObject.return_value.Wait
         ready.side_effect = [False, False, True, True, False]
 
-        with patch('opencapture.basler_adapter.time.monotonic') as clock:
+        with patch('opencapture.adapters.genicam.time.monotonic') as clock:
             clock.return_value = 0.0
             stream.finish()
             self.assertIsNone(stream.read())
@@ -462,8 +462,8 @@ class BaslerStreamTests(unittest.TestCase):
         self.sdk.FeaturePersistence.Load.side_effect = restore
         with (
             patch.dict(sys.modules, pypylon=SimpleNamespace(pylon=self.sdk)),
-            patch('opencapture.opensync_adapter.Serial', return_value=port),
-            patch('opencapture.opensync_adapter.scan_opensync', return_value=([detected], [])),
+            patch('opencapture.adapters.opensync.Serial', return_value=port),
+            patch('opencapture.adapters.opensync.scan_opensync', return_value=([detected], [])),
         ):
             rig = hardware_rig_factory()(workspace)
             rig.open()

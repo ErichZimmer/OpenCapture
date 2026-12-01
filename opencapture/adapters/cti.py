@@ -2,9 +2,8 @@ from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
 
-from .user_state import file_digest, regular_file, safe_file_name, state_path
-from .validation import ADAPTER_ID, ProjectError
-
+from ..user_state import file_digest, regular_file, safe_file_name, state_path
+from ..validation import ADAPTER_ID, ProjectError
 
 CTI_FOLDER = 'adapters/cti'
 

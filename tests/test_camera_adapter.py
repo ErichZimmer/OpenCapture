@@ -14,13 +14,13 @@ import yaml
 from PIL import Image
 
 from opencapture.__main__ import main
-from opencapture.adapter_registry import AdapterRegistry
+from opencapture.adapters.camera import CameraAdapter
+from opencapture.adapters.discovery import DeviceInventory
+from opencapture.adapters.genicam import GenICamAdapter
+from opencapture.adapters.opensync import OpenSyncAdapter
+from opencapture.adapters.registry import AdapterRegistry
 from opencapture.app import create_app
-from opencapture.basler_adapter import GenICamAdapter
-from opencapture.camera_adapter import CameraAdapter
-from opencapture.discovery import DeviceInventory
 from opencapture.experiment import project_experiment, resolve_experiment
-from opencapture.opensync_adapter import OpenSyncAdapter
 from opencapture.user_state import UserState
 from opencapture.validation import ProjectError
 
@@ -135,7 +135,7 @@ class CameraAdapterTests(unittest.TestCase):
         experiment = self.root / 'patterns.yaml'
         experiment.write_text(yaml.safe_dump(document), encoding='utf-8')
         with (
-            patch('opencapture.adapter_registry.app_data_root', return_value=self.state.root),
+            patch('opencapture.adapters.registry.app_data_root', return_value=self.state.root),
             patch.dict(os.environ, OPENCAPTURE_HOST_LOCK=str(self.lock)),
             redirect_stdout(StringIO()) as log,
         ):
@@ -182,7 +182,7 @@ class CameraAdapterTests(unittest.TestCase):
         clock.events.clear()
 
         with (
-            patch('opencapture.adapter_registry.app_data_root', return_value=self.state.root),
+            patch('opencapture.adapters.registry.app_data_root', return_value=self.state.root),
             patch.dict(os.environ, OPENCAPTURE_HOST_LOCK=str(self.lock)),
             redirect_stdout(StringIO()),
             redirect_stderr(StringIO()) as errors,
@@ -208,7 +208,7 @@ class CameraAdapterTests(unittest.TestCase):
         file = self.root / 'shared-driver.yaml'
         file.write_text(yaml.safe_dump(doc), encoding='utf-8')
         with (
-            patch('opencapture.adapter_registry.app_data_root', return_value=self.state.root),
+            patch('opencapture.adapters.registry.app_data_root', return_value=self.state.root),
             patch.dict(os.environ, OPENCAPTURE_HOST_LOCK=str(self.lock)),
             redirect_stdout(StringIO()) as output,
         ):
@@ -262,6 +262,20 @@ class CameraAdapterTests(unittest.TestCase):
         for driver in self.drivers.values():
             self.assertEqual(driver.events[-1], ('close session', 300))
 
+    def test_previously_deployed_adapters_load_from_the_registry(self):
+        self.install('old-genicam', (
+            'from opencapture.basler_adapter import BaslerAdapter as camera_adapter\n'
+            'from opencapture.discovery import basler_producers as producer_paths\n'
+            'from opencapture.discovery import scan_genicam as scan\n'
+        ))
+        self.install('old-opensync', (
+            'from opencapture.opensync_adapter import OpenSyncAdapter as synchronizer_adapter\n'
+            'from opencapture.discovery import scan_opensync as scan\n'
+        ))
+
+        self.assertIs(self.registry.camera('old-genicam'), GenICamAdapter)
+        self.assertIs(self.registry.synchronizer('old-opensync'), OpenSyncAdapter)
+
     def test_abstract_class_registration_and_cleanup_after_partial_open(self):
         with self.assertRaises(TypeError):
             CameraAdapter()
@@ -271,9 +285,7 @@ class CameraAdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(ProjectError, 'subclass'):
             self.install('invalid', 'camera_adapter = object\n')
         with self.assertRaisesRegex(ProjectError, 'create_stream'):
-            self.install('invalid', 'from opencapture.camera_adapter import CameraAdapter as camera_adapter\n')
-        self.install('old-genicam', 'from opencapture.basler_adapter import BaslerAdapter as camera_adapter\n')
-        self.assertIs(self.registry.camera('old-genicam'), GenICamAdapter)
+            self.install('invalid', 'from opencapture.adapters.camera import CameraAdapter as camera_adapter\n')
 
         class FailingCamera(self.drivers['north']):
             def connect(self, assignment):

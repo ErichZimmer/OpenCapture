@@ -5,12 +5,12 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from opencapture.acquisition import Frame
-from opencapture.basler_adapter import GenICamAdapter
-from opencapture.calibration_cameras import CalibrationCameras
-from opencapture.calibration_synchronizer import CalibrationSynchronizer
-from opencapture.capture_rig import HardwareCaptureRig, SynchronizationLost
-from opencapture.hardware import load_wiring
+from opencapture.acquisition.controller import Frame
+from opencapture.adapters.genicam import GenICamAdapter
+from opencapture.calibration.cameras import CalibrationCameras
+from opencapture.calibration.hardware import load_wiring
+from opencapture.calibration.rig import HardwareCaptureRig, SynchronizationLost
+from opencapture.calibration.synchronizer import CalibrationSynchronizer
 
 
 class SerialFixture:
@@ -79,13 +79,13 @@ class AdapterTests(unittest.TestCase):
         pylon.FeaturePersistence.Load.side_effect = restore
         adapter = GenICamAdapter()
         record = {'alias': 'cam0', 'serial': '111'}
-        with patch('opencapture.basler_adapter._pylon', return_value=pylon):
+        with patch('opencapture.adapters.genicam._pylon', return_value=pylon):
             with adapter.open(record):
                 self.assertEqual(settings, [{"FrameStart": "On", "FrameBurstStart": "On"}])
                 self.assertEqual(modes, {"FrameStart": "Off", "FrameBurstStart": "Off"})
         self.assertEqual(modes, {"FrameStart": "On", "FrameBurstStart": "On"})
 
-    @patch('opencapture.opensync_adapter.scan_opensync')
+    @patch('opencapture.adapters.opensync.scan_opensync')
     def test_opensync_common_camera_sequence_and_verified_firmware(self, scan):
         transport = SerialFixture()
         scan.return_value = ([{
@@ -100,7 +100,7 @@ class AdapterTests(unittest.TestCase):
             'profiles': [{'id': 'sync', 'adapter': 'opensync'}],
         }
         adapter = CalibrationSynchronizer(wiring, catalog)
-        self.enterContext(patch('opencapture.opensync_adapter.Serial', return_value=transport))
+        self.enterContext(patch('opencapture.adapters.opensync.Serial', return_value=transport))
         self.addCleanup(adapter.close)
         outputs = ["flashlamp-1", "q-switch-1", "flashlamp-2", "q-switch-2", "camera-0", "unassigned"]
         adapter.open({"deviceId": "sync", "profileId": "sync", "outputs": outputs})
@@ -176,7 +176,7 @@ class AdapterTests(unittest.TestCase):
         rig = HardwareCaptureRig(workspace, camera, sync)
         rig.exposures, rig.supports_trigger = {"left": 300}, True
         clock = 1
-        with patch("opencapture.capture_rig.time.monotonic", side_effect=lambda: clock):
+        with patch("opencapture.calibration.rig.time.monotonic", side_effect=lambda: clock):
             rig.start("triggered", 1)
             clock += 10
             self.assertIsNone(rig.next_group())  # Waiting for an external event has no idle timeout.

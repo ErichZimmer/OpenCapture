@@ -1,7 +1,7 @@
 import json
 import os
-import time
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from io import StringIO
@@ -12,13 +12,13 @@ from uuid import uuid4
 import yaml
 
 from opencapture.__main__ import main
-from opencapture.adapter_registry import AdapterRegistry
+from opencapture.adapters.discovery import DeviceInventory
+from opencapture.adapters.opensync import OpenSyncAdapter
+from opencapture.adapters.registry import AdapterRegistry
+from opencapture.adapters.synchronizer import SynchronizerAdapter
 from opencapture.app import create_app
-from opencapture.calibration_synchronizer import CalibrationSynchronizer
-from opencapture.discovery import DeviceInventory
+from opencapture.calibration.synchronizer import CalibrationSynchronizer
 from opencapture.experiment import project_experiment
-from opencapture.opensync_adapter import OpenSyncAdapter
-from opencapture.synchronizer_adapter import SynchronizerAdapter
 from opencapture.user_state import UserState
 
 
@@ -197,7 +197,7 @@ class SynchronizerContractTests(unittest.TestCase):
         experiment.write_text(yaml.safe_dump(document), encoding='utf-8')
 
         with (
-            patch('opencapture.adapter_registry.app_data_root', return_value=self.root / '.opencapture'),
+            patch('opencapture.adapters.registry.app_data_root', return_value=self.root / '.opencapture'),
             patch.dict(os.environ, OPENCAPTURE_HOST_LOCK=str(self.root / 'capture.lock')),
             redirect_stdout(StringIO()),
         ):

@@ -7,7 +7,7 @@ import threading
 from collections import deque
 from pathlib import Path
 
-from .validation import ProjectError
+from ..validation import ProjectError
 
 
 def launch_picker(initial, output, title, *, select_file=False):

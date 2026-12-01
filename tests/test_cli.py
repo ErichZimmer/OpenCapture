@@ -22,12 +22,12 @@ from unittest.mock import patch
 import yaml
 
 from opencapture.__main__ import main
-from opencapture.acquisition import AcquisitionController, Frame, _serve_writer
-from opencapture.adapter_registry import AdapterRegistry
+from opencapture.acquisition.controller import AcquisitionController, Frame, _serve_writer
+from opencapture.acquisition.simulated import SimulatedDevices
+from opencapture.adapters.discovery import scan_registered_devices
+from opencapture.adapters.registry import AdapterRegistry
 from opencapture.dataset import RunDataset, read_frame
-from opencapture.discovery import scan_registered_devices
 from opencapture.host import capture_host_lock
-from opencapture.simulated_acquisition import SimulatedDevices
 from opencapture.user_state import UserState
 from tests.test_acquisition import (
     LostReportAcknowledgement,
@@ -70,7 +70,7 @@ def interrupt_before_ready(cli_pid, interrupted, connection, dataset):
 def run_startup_interrupt_fixture():
     interrupted = multiprocessing.get_context('spawn').Event()
     writer = partial(interrupt_before_ready, os.getpid(), interrupted)
-    with patch('opencapture.acquisition._serve_writer', writer):
+    with patch('opencapture.acquisition.controller._serve_writer', writer):
         return main(sys.argv[1:])
 
 
@@ -558,7 +558,7 @@ class CommandTests(unittest.TestCase):
                     patch('opencapture.__main__.create_app') as create,
                     patch('opencapture.__main__._discover_devices') as discover,
                     patch('opencapture.__main__.UserState') as state,
-                    patch('opencapture.opensync_adapter.Serial') as serial,
+                    patch('opencapture.adapters.opensync.Serial') as serial,
                 ):
                     main(self.argv)
 
@@ -763,8 +763,8 @@ class CommandTests(unittest.TestCase):
         port = SimpleNamespace(vid=0x2E8A, pid=0x000A, device='fixture')
         with (
             patch('serial.tools.list_ports.comports', return_value=[port]),
-            patch('opencapture.opensync_adapter.Serial') as serial,
-            patch('opencapture.discovery.basler_producers', return_value=[]),
+            patch('opencapture.adapters.opensync.Serial') as serial,
+            patch('opencapture.adapters.discovery.basler_producers', return_value=[]),
         ):
             connection = serial.return_value.__enter__.return_value
             reply = io.BytesIO(b'OpenPIV,OpenSync,abc,v1;0,"OK"\r\n')
@@ -781,7 +781,7 @@ class CommandTests(unittest.TestCase):
         state = UserState(self.root / '.opencapture')
         adapter = self.root / 'fixture.py'
         adapter.write_text(
-            "from opencapture.camera_adapter import CameraAdapter\n\n"
+            "from opencapture.adapters.camera import CameraAdapter\n\n"
             "class FixtureCamera(CameraAdapter):\n"
             "    @classmethod\n"
             "    def scan(cls, producers):\n"

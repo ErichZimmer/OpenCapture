@@ -1,7 +1,7 @@
 import numpy as np
 from PIL import Image
 
-from opencapture.camera_adapter import CameraAdapter, Frame, StreamEvent
+from opencapture.adapters.camera import CameraAdapter, Frame, StreamEvent
 
 from .bench_sync import BenchSync
 

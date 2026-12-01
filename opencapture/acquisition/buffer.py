@@ -1,8 +1,7 @@
 import ctypes
 import os
 
-from .validation import ProjectError
-
+from ..validation import ProjectError
 
 MIB = 1024 * 1024
 

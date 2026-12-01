@@ -15,16 +15,15 @@ from uuid import uuid4
 import yaml
 from PIL import Image
 
-from opencapture import acquisition
+from opencapture.acquisition import controller as acquisition
+from opencapture.acquisition.sequence import synchronizer_config
+from opencapture.acquisition.sharpness import focus_preview
+from opencapture.acquisition.simulated import SimulatedDevices
+from opencapture.adapters.opensync import pulse_settings
 from opencapture.app import create_app
-from opencapture.dataset import RunDataset
-from opencapture.dataset import open_dataset_input
+from opencapture.dataset import RunDataset, open_dataset_input
 from opencapture.experiment import load_experiment
-from opencapture.opensync_adapter import pulse_settings
-from opencapture.sequence import synchronizer_config
-from opencapture.sharpness import focus_preview
-from opencapture.simulated_acquisition import SimulatedDevices
-from opencapture.store import ProjectStore
+from opencapture.projects.store import ProjectStore
 from opencapture.validation import ProjectError
 
 
@@ -519,7 +518,7 @@ class CaptureWorkflowTests(unittest.TestCase):
             self.assertEqual(closed.status_code, 204)
             return focus_preview(path)
 
-        with patch('opencapture.acquisition_api.focus_preview', close_before_image_open):
+        with patch('opencapture.acquisition.api.focus_preview', close_before_image_open):
             response = self.client.get(url + '/focus')
 
         self.assertEqual(response.status_code, 404, response.data)
@@ -637,7 +636,7 @@ class CaptureWorkflowTests(unittest.TestCase):
             return open_dataset_input(path)
 
         status = self.wait(url, lambda row: row['buffered_frames'] > 0)
-        with patch('opencapture.acquisition_api.open_dataset_input', stalled):
+        with patch('opencapture.acquisition.api.open_dataset_input', stalled):
             def view_image():
                 with self.app.test_client() as client:
                     client.get(

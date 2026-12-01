@@ -23,11 +23,11 @@ from uuid import uuid4
 
 from filelock import Timeout
 
-from .camera_adapter import DEFAULT_DRAIN_TIMEOUT, CameraStream, Frame, StreamEvent
-from .capture_buffer import CaptureBuffer
-from .dataset import RunDataset
-from .host import capture_host_lock, start_device_operation
-from .validation import ProjectError, settings_changes
+from ..adapters.camera import DEFAULT_DRAIN_TIMEOUT, CameraStream, Frame, StreamEvent
+from ..dataset import RunDataset
+from ..host import capture_host_lock, start_device_operation
+from ..validation import ProjectError, settings_changes
+from .buffer import CaptureBuffer
 
 QUIESCENT = ('IDLE', 'ABORTED')
 MAX_PENDING_FRAMES_PER_CAMERA = 32

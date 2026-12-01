@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from filelock import Timeout
 
 from opencapture.app import create_app
-from opencapture.store import SAMPLES, write_record
+from opencapture.projects.store import SAMPLES, write_record
 
 
 class ParentFolderTests(unittest.TestCase):
@@ -65,7 +65,7 @@ class ParentFolderTests(unittest.TestCase):
         self.assertFalse((self.root / self.draft["name"]).exists())
         self.assertEqual(restarted.post("/api/projects", json={"name": "Flow A", "parent": str(self.lab)}).status_code, 409)
         self.assertEqual(restarted.post("/api/projects", json={"name": "Nested", "parent": str(folder / "images")}).status_code, 422)
-        with patch("opencapture.project_folders.manifest_lock", side_effect=Timeout("busy project")):
+        with patch("opencapture.projects.folders.manifest_lock", side_effect=Timeout("busy project")):
             busy = restarted.post("/api/projects", json={"name": "Nested", "parent": str(folder / "images")})
             self.assertEqual(busy.status_code, 503)
         self.assertFalse((folder / "images" / "Nested").exists())
@@ -90,7 +90,7 @@ class ParentFolderTests(unittest.TestCase):
                 raise OSError("location index write failed")
             write_record(path, value)
 
-        with patch("opencapture.store.write_record", side_effect=cannot_save_location):
+        with patch("opencapture.projects.store.write_record", side_effect=cannot_save_location):
             with self.assertLogs("opencapture.app", level="ERROR"):
                 self.assertEqual(self.client.post("/api/projects", json=self.draft).status_code, 500)
         self.assertEqual(list(self.lab.iterdir()), [])
@@ -158,7 +158,7 @@ class ParentFolderTests(unittest.TestCase):
         folder = Path(created["projectPath"])
         with (
             patch.object(Path, "home", return_value=self.home),
-            patch("opencapture.folder_picker.launch_picker") as launch,
+            patch("opencapture.projects.folder_picker.launch_picker") as launch,
         ):
             launch.return_value.poll.return_value = 0
             start = self.client.post("/api/folders/pick", json={"purpose": "load", "initial": str(folder)})
@@ -173,7 +173,7 @@ class ParentFolderTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/folders/pick", json={"purpose": "unexpected"}).status_code, 422)
 
     def test_picker_does_not_fall_back_to_the_project_root_when_home_is_unavailable(self):
-        with patch("opencapture.folder_picker.launch_picker") as launch:
+        with patch("opencapture.projects.folder_picker.launch_picker") as launch:
             for home in (self.base / "missing home", Path(".")):
                 with self.subTest(home=home), patch.object(Path, "home", return_value=home):
                     with self.assertLogs("opencapture.app", level="WARNING"):
@@ -187,7 +187,7 @@ class ParentFolderTests(unittest.TestCase):
         self.assertEqual(self.client.post(route, data="pick").status_code, 415)
         with (
             patch.object(Path, "home", return_value=self.home),
-            patch("opencapture.folder_picker.launch_picker") as launch,
+            patch("opencapture.projects.folder_picker.launch_picker") as launch,
         ):
             process = launch.return_value
             process.poll.return_value = None

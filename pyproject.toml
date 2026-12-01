@@ -26,8 +26,11 @@ hardware = ["pypylon>=4"]
 opencapture = "opencapture.__main__:main"
 
 [tool.setuptools]
-packages = ["opencapture"]
 include-package-data = true
+
+[tool.setuptools.packages.find]
+include = ["opencapture", "opencapture.*"]
+namespaces = false
 
 [tool.ruff]
 line-length = 100

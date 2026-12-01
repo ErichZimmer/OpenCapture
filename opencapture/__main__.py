@@ -13,19 +13,19 @@ from uuid import uuid4
 
 from filelock import Timeout
 
-from .acquisition import AcquisitionController
-from .acquisition_hardware import HardwareDevices
-from .adapter_registry import AdapterRegistry, selected_synchronizer
+from .acquisition.controller import AcquisitionController
+from .acquisition.hardware import HardwareDevices
+from .acquisition.simulated import SimulatedDevices
+from .adapters.cti import install_cti
+from .adapters.discovery import DISCOVERY_TIMEOUT
+from .adapters.registry import AdapterRegistry, selected_synchronizer
 from .app import create_app
-from .capture_rig import HardwareCaptureRig
-from .cti import install_cti
-from .discovery import DISCOVERY_TIMEOUT
+from .calibration.hardware import hardware_rig_factory
+from .calibration.rig import HardwareCaptureRig
 from .experiment import load_experiment
-from .hardware import hardware_rig_factory
 from .host import capture_lock_path
-from .project_folders import app_data_root, default_project_root
-from .simulated_acquisition import SimulatedDevices
-from .store import ROOT
+from .projects.folders import app_data_root, default_project_root
+from .projects.store import ROOT
 from .user_state import UserState
 from .validation import ProjectError
 
@@ -212,7 +212,7 @@ def _discover_devices():
         sys.executable,
         '-B',
         '-m',
-        'opencapture.discovery',
+        'opencapture.adapters.discovery',
         str(state_root),
         str(lock),
         str(Path.cwd()),

@@ -4,14 +4,13 @@ import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from functools import partial
 from opencapture.app import create_app as application_factory
 from opencapture.validation import ProjectError
-
 
 create_app = partial(application_factory, demo=True)
 

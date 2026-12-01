@@ -6,12 +6,11 @@ import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from unittest import mock
 
-from functools import partial
 from opencapture.app import create_app as application_factory
-
 
 create_app = partial(application_factory, demo=True)
 
@@ -602,7 +601,7 @@ class ProjectAPITests(unittest.TestCase):
     def test_failed_file_replacement_preserves_project_and_releases_lock(self):
         original = (self.folder / "project.json").read_bytes()
         body = {"revision": 1, "settings": {"notes": "Retry this edit"}}
-        with mock.patch("opencapture.store.os.replace", side_effect=PermissionError("test failure")):
+        with mock.patch("opencapture.projects.store.os.replace", side_effect=PermissionError("test failure")):
             with self.assertLogs(self.app.logger, "ERROR"):
                 result = self.client.put(self.url + "/settings", json=body)
 
@@ -711,7 +710,7 @@ class ProjectAPITests(unittest.TestCase):
         self.assertNotIn("alias", {project["id"] for project in listing})
 
     def test_failed_project_creation_never_exposes_a_partial_folder(self):
-        from opencapture import store
+        from opencapture.projects import store
 
         write_record = store.write_record
 
@@ -721,7 +720,7 @@ class ProjectAPITests(unittest.TestCase):
                 raise OSError("test storage failure")
 
         original = self.client.get("/api/projects").get_json()
-        with mock.patch("opencapture.store.write_record", side_effect=fail_project_write):
+        with mock.patch("opencapture.projects.store.write_record", side_effect=fail_project_write):
             with self.assertLogs(self.app.logger, "ERROR"):
                 response = self.client.post("/api/projects", json={"name": "Unpublished"})
         self.assertEqual(response.status_code, 500)

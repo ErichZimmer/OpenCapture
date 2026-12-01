@@ -8,23 +8,22 @@ import tempfile
 import time
 import unittest
 from contextlib import closing
+from functools import partial
 from pathlib import Path
-from uuid import uuid4
 from unittest.mock import Mock, patch
+from uuid import uuid4
 
 import yaml
 from filelock import Timeout
 from PIL import Image
 
-from functools import partial
 from opencapture.app import create_app as application_factory
-from opencapture.calibration_dataset import CalibrationDataset
-from opencapture.calibration_synchronizer import CalibrationSynchronizer
-from opencapture.capture_rig import HardwareCaptureRig, FixtureRig, SynchronizationLost
+from opencapture.calibration.dataset import CalibrationDataset
+from opencapture.calibration.rig import FixtureRig, HardwareCaptureRig, SynchronizationLost
+from opencapture.calibration.synchronizer import CalibrationSynchronizer
 from opencapture.host import capture_host_lock
 from tests.test_capture_adapters import SerialFixture
 from tests.test_experiment import experiment_document
-
 
 create_app = partial(application_factory, demo=True)
 
@@ -290,7 +289,7 @@ class CalibrationTests(unittest.TestCase):
             metadata = db.execute("SELECT metadata FROM captures WHERE state='saved'").fetchone()[0]
         self.assertEqual(json.loads(metadata), group)
 
-    @patch('opencapture.opensync_adapter.scan_opensync')
+    @patch('opencapture.adapters.opensync.scan_opensync')
     def test_stop_and_exit_recover_a_stale_pico_handle(self, scan):
         project_url = '/api/projects/jet-experiment'
         workspace = self.client.get(project_url).get_json()
@@ -336,7 +335,7 @@ class CalibrationTests(unittest.TestCase):
                 }
                 scan.return_value = ([initial], [])
                 connect = Mock(side_effect=[first, returned])
-                self.enterContext(patch('opencapture.opensync_adapter.Serial', connect))
+                self.enterContext(patch('opencapture.adapters.opensync.Serial', connect))
                 sync = CalibrationSynchronizer(wiring, catalog)
                 basler = Mock()
                 basler.exposures.return_value = {camera_id: 300.0}

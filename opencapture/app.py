@@ -8,22 +8,21 @@ from flask import Flask, jsonify, render_template, request, send_file, url_for
 from PIL import Image
 from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 
-from .acquisition_api import acquisition_routes, frame_index, indexed_frame
-from .adapter_registry import AdapterRegistry
-from .calibration import CalibrationService
-from .calibration_api import calibration_routes
-from .capture_rig import FixtureRig
+from .acquisition.api import acquisition_routes, frame_index, indexed_frame
+from .adapters.discovery import DeviceInventory, basler_producers
+from .adapters.registry import AdapterRegistry
+from .calibration.api import calibration_routes
+from .calibration.hardware import hardware_rig_factory
+from .calibration.rig import FixtureRig
+from .calibration.service import CalibrationService
 from .dataset import open_dataset_input
-from .discovery import DeviceInventory, basler_producers
-from .folder_picker import DesktopPicker
-from .hardware import hardware_rig_factory
 from .host import capture_lock_path
-from .profile_library import ProfileLibrary
-from .project_folders import browse_directory, child_folders, default_project_root, outside_state
-from .store import MAX_RECORD_BYTES, ProjectStore
+from .profiles.library import ProfileLibrary
+from .projects.folder_picker import DesktopPicker
+from .projects.folders import browse_directory, child_folders, default_project_root, outside_state
+from .projects.store import MAX_RECORD_BYTES, ProjectStore
 from .user_state import UserState
 from .validation import ACQUISITION_DEFAULTS, ProjectError, object_fields
-
 
 BROWSER_TYPES = {
     '.js': 'text/javascript',

@@ -21,14 +21,19 @@ import numpy as np
 import yaml
 from PIL import Image
 
-from opencapture import acquisition
-from opencapture.acquisition import AcquisitionController, Frame, StreamEvent, _serve_writer
-from opencapture.basler_adapter import BaslerStream
-from opencapture.calibration import CalibrationService
+from opencapture.acquisition import controller as acquisition
+from opencapture.acquisition.controller import (
+    AcquisitionController,
+    Frame,
+    StreamEvent,
+    _serve_writer,
+)
+from opencapture.acquisition.simulated import SimulatedDevices
+from opencapture.adapters.genicam import BaslerStream
+from opencapture.calibration.service import CalibrationService
 from opencapture.dataset import RunDataset, open_dataset_input, read_frame
 from opencapture.experiment import load_experiment
-from opencapture.simulated_acquisition import SimulatedDevices
-from opencapture.store import SAMPLES, read_record
+from opencapture.projects.store import SAMPLES, read_record
 from opencapture.validation import ProjectError
 from tests.test_experiment import experiment_document
 
@@ -1884,7 +1889,7 @@ class AcquisitionTests(unittest.TestCase):
         self.devices.stop.side_effect = stop
         self.pause = hold_at_pair
         with (
-            patch('opencapture.acquisition.MAX_QUEUED_WRITES', 4),
+            patch('opencapture.acquisition.controller.MAX_QUEUED_WRITES', 4),
             instrument_writer(before=partial(gated_write, writing, release)),
         ):
             self.controller.start(self.run_id, self.plan())
@@ -2115,7 +2120,7 @@ class AcquisitionTests(unittest.TestCase):
         self.devices.status.side_effect = status
         self.pause = tick
         with (
-            patch('opencapture.acquisition.MAX_QUEUED_WRITES', 4),
+            patch('opencapture.acquisition.controller.MAX_QUEUED_WRITES', 4),
             instrument_writer(before=partial(gated_write, writing, idle)),
         ):
             report, rows = self.capture()
@@ -2151,7 +2156,7 @@ class AcquisitionTests(unittest.TestCase):
         self.reads['cam7'] = backlog
         self.pause = wait_for_capacity
         with (
-            patch('opencapture.acquisition.MAX_QUEUED_WRITES', 1),
+            patch('opencapture.acquisition.controller.MAX_QUEUED_WRITES', 1),
             instrument_writer(
                 before=partial(wait_for_permit, permit),
                 after=partial(acknowledge_write, written),
@@ -2273,7 +2278,7 @@ class AcquisitionTests(unittest.TestCase):
         self.reads['cam7'] = unsolicited
         self.pause = slow_writer
         with (
-            patch('opencapture.acquisition.MAX_QUEUED_WRITES', 1),
+            patch('opencapture.acquisition.controller.MAX_QUEUED_WRITES', 1),
             instrument_writer(
                 before=slow_write,
                 after=partial(acknowledge_write, written),

@@ -13,25 +13,8 @@ from pathlib import Path
 
 from filelock import Timeout
 
-from .profiles import PROFILE_TYPES
-from .project_folders import (
-    browsable_project_path,
-    host_directory,
-    manifest_lock,
-    outside_state,
-    project_directories,
-    project_parent,
-    safe_child,
-    storage_lock,
-)
-from .setup_catalog import (
-    DEVICE_TYPES,
-    device_ids,
-    remember_assignment,
-    with_saved_records,
-    workspace_catalog,
-)
-from .validation import (
+from ..profiles.definitions import PROFILE_TYPES
+from ..validation import (
     ACQUISITION_DEFAULTS,
     SETTINGS,
     ProjectError,
@@ -42,9 +25,25 @@ from .validation import (
     validate_cameras,
     validate_synchronizer,
 )
+from .assignments import (
+    DEVICE_TYPES,
+    device_ids,
+    remember_assignment,
+    with_saved_records,
+    workspace_catalog,
+)
+from .folders import (
+    browsable_project_path,
+    host_directory,
+    manifest_lock,
+    outside_state,
+    project_directories,
+    project_parent,
+    safe_child,
+    storage_lock,
+)
 
-
-SAMPLES = Path(__file__).parent / 'samples'
+SAMPLES = Path(__file__).resolve().parents[1] / 'samples'
 ROOT = {'id': 'projects', 'name': 'Capture projects'}
 DEFAULT_PROJECT = 'jet-experiment'
 MAX_RECORD_BYTES = 1024 * 1024

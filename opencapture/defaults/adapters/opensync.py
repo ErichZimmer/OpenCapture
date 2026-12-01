@@ -1,2 +1,2 @@
-from opencapture.discovery import scan_opensync as scan
-from opencapture.opensync_adapter import OpenSyncAdapter as synchronizer_adapter
+from opencapture.adapters.opensync import OpenSyncAdapter as synchronizer_adapter
+from opencapture.adapters.opensync import scan_opensync as scan

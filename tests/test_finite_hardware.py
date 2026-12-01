@@ -7,31 +7,35 @@ import tempfile
 import threading
 import time
 import unittest
-from functools import partial
-from types import SimpleNamespace
 from contextlib import redirect_stderr, redirect_stdout
+from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import yaml
-
-from opencapture.__main__ import main
-from opencapture.acquisition import AcquisitionController, StreamEvent
-from opencapture.acquisition_hardware import HardwareDevices
-from opencapture.app import create_app
-from opencapture.basler_adapter import GenICamAdapter
-from opencapture.discovery import DeviceInventory
-from opencapture.experiment import load_experiment
-from opencapture.host import capture_host_lock
-from opencapture.opensync_adapter import MAX_SCPI_REPLY_BYTES, OpenSyncAdapter, exchange_scpi
-from opencapture.opensync_adapter import pulse_settings
-from opencapture.sequence import synchronizer_config
-from opencapture.simulated_acquisition import SimulatedDevices
-from opencapture.store import SAMPLES, read_record
-from opencapture.validation import ProjectError
 from test_capture_adapters import SerialFixture
 from test_experiment import experiment_document
+
+from opencapture.__main__ import main
+from opencapture.acquisition.controller import AcquisitionController, StreamEvent
+from opencapture.acquisition.hardware import HardwareDevices
+from opencapture.acquisition.sequence import synchronizer_config
+from opencapture.acquisition.simulated import SimulatedDevices
+from opencapture.adapters.discovery import DeviceInventory
+from opencapture.adapters.genicam import GenICamAdapter
+from opencapture.adapters.opensync import (
+    MAX_SCPI_REPLY_BYTES,
+    OpenSyncAdapter,
+    exchange_scpi,
+    pulse_settings,
+)
+from opencapture.app import create_app
+from opencapture.experiment import load_experiment
+from opencapture.host import capture_host_lock
+from opencapture.projects.store import SAMPLES, read_record
+from opencapture.validation import ProjectError
 
 
 class FirmwarePort(SerialFixture):
@@ -75,7 +79,7 @@ class FiniteHardwareTests(unittest.TestCase):
             'port': 'COM17',
         }]
         self.scan = patch(
-            'opencapture.opensync_adapter.scan_opensync',
+            'opencapture.adapters.opensync.scan_opensync',
             return_value=(self.devices, []),
         ).start()
         self.addCleanup(patch.stopall)
@@ -86,7 +90,7 @@ class FiniteHardwareTests(unittest.TestCase):
         return load_experiment(path, {'projects': self.root}).as_dict()
 
     def apply(self, port, log):
-        with patch('opencapture.opensync_adapter.Serial', return_value=port) as connect:
+        with patch('opencapture.adapters.opensync.Serial', return_value=port) as connect:
             devices = HardwareDevices('opensync:XYZ', log, adapter_class=OpenSyncAdapter)
             connect.assert_called_once_with('COM17', baudrate=19200, timeout=0.75, write_timeout=0.75)
             devices.apply_idle(self.plan())
@@ -140,8 +144,8 @@ class FiniteHardwareTests(unittest.TestCase):
                 log = []
                 with (
                     patch.object(port, 'read', side_effect=next_byte),
-                    patch('opencapture.opensync_adapter.time.monotonic', lambda: elapsed),
-                    patch('opencapture.opensync_adapter.Serial', return_value=port),
+                    patch('opencapture.adapters.opensync.time.monotonic', lambda: elapsed),
+                    patch('opencapture.adapters.opensync.Serial', return_value=port),
                     self.assertRaisesRegex(RuntimeError, 'Incomplete'),
                 ):
                     HardwareDevices('opensync:XYZ', log, adapter_class=OpenSyncAdapter)
@@ -167,7 +171,7 @@ class FiniteHardwareTests(unittest.TestCase):
         scan.return_value = (self.devices, [])
 
         ports = [stale, foreign, replacement]
-        with patch('opencapture.opensync_adapter.Serial', side_effect=ports) as connect:
+        with patch('opencapture.adapters.opensync.Serial', side_effect=ports) as connect:
             class BenchAdapter(OpenSyncAdapter):
                 scan = registry.scan
 
@@ -288,7 +292,7 @@ class FiniteHardwareTests(unittest.TestCase):
         controller = AcquisitionController(roots, partial(HardwareDevices, adapter_class=OpenSyncAdapter), self.root / 'capture.lock')
         with (
             patch.object(port, 'write', slow_acknowledgement),
-            patch('opencapture.opensync_adapter.Serial', return_value=port),
+            patch('opencapture.adapters.opensync.Serial', return_value=port),
         ):
             controller.start('slow-program', plan)
             try:
@@ -370,8 +374,8 @@ class FiniteHardwareTests(unittest.TestCase):
         with (
             patch.dict(os.environ, OPENCAPTURE_HOST_LOCK=str(self.root / 'host.lock')),
             patch.object(first, 'write', disconnect),
-            patch('opencapture.opensync_adapter.Serial', side_effect=[first, moved]) as connect,
-            patch('opencapture.adapter_registry.AdapterRegistry.installed', return_value=None),
+            patch('opencapture.adapters.opensync.Serial', side_effect=[first, moved]) as connect,
+            patch('opencapture.adapters.registry.AdapterRegistry.installed', return_value=None),
             redirect_stdout(io.StringIO()),
             redirect_stderr(io.StringIO()),
         ):
@@ -403,8 +407,8 @@ class FiniteHardwareTests(unittest.TestCase):
         replay = FirmwarePort()
         replay.values[':DEV:STAT'] = 'PROGRAM FAILURE'
         with (
-            patch('opencapture.opensync_adapter.Serial', return_value=replay) as reconnect,
-            patch('opencapture.adapter_registry.AdapterRegistry.installed', return_value=None),
+            patch('opencapture.adapters.opensync.Serial', return_value=replay) as reconnect,
+            patch('opencapture.adapters.registry.AdapterRegistry.installed', return_value=None),
             redirect_stdout(io.StringIO()),
             redirect_stderr(io.StringIO()),
         ):
@@ -525,7 +529,7 @@ class FiniteHardwareTests(unittest.TestCase):
         definitions['cameraProfiles'][0]['triggerInput'] = 3
         catalog.write_text(json.dumps(definitions), encoding='utf-8')
 
-        with patch('opencapture.opensync_adapter.Serial', side_effect=ports):
+        with patch('opencapture.adapters.opensync.Serial', side_effect=ports):
             applied = client.post(url + '/capture/apply', json=body).get_json()
             self.assertFalse(applied['ready'])
             actual = next(
@@ -561,8 +565,8 @@ class FiniteHardwareTests(unittest.TestCase):
         port = FirmwarePort({':SYST:COMM:VERS?': b'partial version'})
         args = ['run', str(self.root / 'plan.yaml'), '--projects', str(self.root)]
         with (
-            patch('opencapture.opensync_adapter.Serial', return_value=port),
-            patch('opencapture.adapter_registry.AdapterRegistry.installed', return_value=None),
+            patch('opencapture.adapters.opensync.Serial', return_value=port),
+            patch('opencapture.adapters.registry.AdapterRegistry.installed', return_value=None),
             patch.dict(os.environ, OPENCAPTURE_HOST_LOCK=str(self.root / 'lock')),
             redirect_stdout(io.StringIO()),
             redirect_stderr(io.StringIO()),
@@ -624,7 +628,7 @@ class FiniteHardwareTests(unittest.TestCase):
             capture_lock=self.root / 'host.lock',
             demo=True,
         ).test_client()
-        with patch('opencapture.discovery.DISCOVERY_TIMEOUT', 0.1):
+        with patch('opencapture.adapters.discovery.DISCOVERY_TIMEOUT', 0.1):
             try:
                 reply = client.get(devices_url)
                 self.assertEqual(reply.status_code, 503)
@@ -690,7 +694,7 @@ class FiniteHardwareTests(unittest.TestCase):
         registry.scan.side_effect = scan
         run_url = url + '/capture/' + str(uuid4())
         port = FirmwarePort()
-        with patch('opencapture.opensync_adapter.Serial', return_value=port):
+        with patch('opencapture.adapters.opensync.Serial', return_value=port):
             self.assertEqual(client.post(run_url, json=body).status_code, 201)
             try:
                 self.assertTrue(entered.wait(8))
@@ -733,7 +737,7 @@ class FiniteHardwareTests(unittest.TestCase):
             ports.append(port)
             return port
 
-        with patch('opencapture.opensync_adapter.Serial', side_effect=connect):
+        with patch('opencapture.adapters.opensync.Serial', side_effect=connect):
             for mode in ('single_exposure', 'autocorrelation', 'double_exposure_ab'):
                 with self.subTest(mode=mode):
                     spacing = 500 if mode == 'double_exposure_ab' else 50
@@ -789,7 +793,7 @@ class FiniteHardwareTests(unittest.TestCase):
             'port': 'COM24',
         }
         scan.return_value = ([pico, other], [])
-        with patch('opencapture.opensync_adapter.Serial') as connect:
+        with patch('opencapture.adapters.opensync.Serial') as connect:
             reply = client.post(url + '/capture/apply', json=body)
             self.assertEqual(reply.status_code, 422)
             self.assertIn('save the identified OpenSync', reply.get_json()['error'])
@@ -801,14 +805,14 @@ class FiniteHardwareTests(unittest.TestCase):
 
         device['serial'] = 'XYZ'
         catalog.write_text(json.dumps(definitions), encoding='utf-8')
-        with patch('opencapture.opensync_adapter.Serial', return_value=FirmwarePort()) as connect:
+        with patch('opencapture.adapters.opensync.Serial', return_value=FirmwarePort()) as connect:
             reply = client.post(url + '/capture/apply', json=body)
             self.assertTrue(reply.get_json()['ready'], reply.data)
             self.assertEqual(connect.call_args.args[0], 'COM24')
 
         pico['port'], other['port'] = other['port'], pico['port']
         rejected = FirmwarePort({':PULS0:PER 1000000US': b'-222,"Data out of range"\r\n'})
-        with patch('opencapture.opensync_adapter.Serial', return_value=rejected) as connect:
+        with patch('opencapture.adapters.opensync.Serial', return_value=rejected) as connect:
             response = client.post(url + '/capture/' + str(uuid4()), json=body)
             self.assertEqual(response.status_code, 201)
             active_url = url + '/capture/' + response.get_json()['run_id']
@@ -839,9 +843,9 @@ class FiniteHardwareTests(unittest.TestCase):
 
         registry.scan.side_effect = wait_for_scan
         with (
-            patch('opencapture.opensync_adapter.Serial', return_value=port),
-            patch('opencapture.acquisition_api.APPLY_CONNECT_TIMEOUT', 0.1),
-            patch('opencapture.acquisition_api.APPLY_CLEANUP_TIMEOUT', 0.2),
+            patch('opencapture.adapters.opensync.Serial', return_value=port),
+            patch('opencapture.acquisition.api.APPLY_CONNECT_TIMEOUT', 0.1),
+            patch('opencapture.acquisition.api.APPLY_CLEANUP_TIMEOUT', 0.2),
         ):
             try:
                 result = client.post(capture + '/apply', json=body).get_json()
@@ -878,7 +882,7 @@ class FiniteHardwareTests(unittest.TestCase):
 
         with (
             patch.object(stale, 'write', physical_start),
-            patch('opencapture.opensync_adapter.Serial', side_effect=[stale, moved]),
+            patch('opencapture.adapters.opensync.Serial', side_effect=[stale, moved]),
         ):
             applied = client.post(url + '/capture/apply', json=body).get_json()
             self.assertFalse(applied['ready'])

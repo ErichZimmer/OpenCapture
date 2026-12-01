@@ -1,4 +1,4 @@
-from .validation import (
+from ..validation import (
     ADAPTER_ID,
     MAX_PROFILE_CHANNELS,
     ProjectError,

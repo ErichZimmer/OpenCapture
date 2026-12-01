@@ -1,11 +1,11 @@
 import time
 
-from .acquisition import QUIESCENT
-from .adapter_registry import selected_synchronizer
-from .calibration_cameras import camera_wiring
-from .experiment import saved_synchronizer_selector
-from .sequence import camera_only_plan, synchronizer_config
-from .validation import ProjectError
+from ..acquisition.controller import QUIESCENT
+from ..acquisition.sequence import camera_only_plan, synchronizer_config
+from ..adapters.registry import selected_synchronizer
+from ..experiment import saved_synchronizer_selector
+from ..validation import ProjectError
+from .cameras import camera_wiring
 
 
 class CalibrationSynchronizer:

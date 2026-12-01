@@ -6,8 +6,8 @@ from datetime import datetime, timezone
 
 from PIL import Image
 
-from .store import contained_path
-from .validation import ProjectError
+from ..projects.store import contained_path
+from ..validation import ProjectError
 
 
 class CalibrationDataset:

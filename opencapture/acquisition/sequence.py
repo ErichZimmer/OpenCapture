@@ -2,7 +2,7 @@ import math
 from dataclasses import dataclass
 from fractions import Fraction
 
-from .validation import CAMERA_OUTPUT_FUNCTIONS, CAMERA_SLOTS, ProjectError
+from ..validation import CAMERA_OUTPUT_FUNCTIONS, CAMERA_SLOTS, ProjectError
 
 SEQUENCE_PROFILE = 'piv-v1'
 

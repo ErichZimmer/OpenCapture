@@ -10,7 +10,7 @@ from pathlib import Path
 
 from filelock import FileLock
 
-from .project_folders import app_data_root, outside_state
+from .projects.folders import app_data_root, outside_state
 
 
 def capture_lock_path(path=None, state_root=None):

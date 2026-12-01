@@ -8,8 +8,10 @@ from pathlib import Path
 
 import yaml
 
-from .profiles import PROFILE_CATEGORIES, validate_profile
-from .project_folders import (
+from .acquisition.sequence import SEQUENCE_PROFILE, plan_sequence, synchronizer_config
+from .profiles.definitions import PROFILE_CATEGORIES, validate_profile
+from .projects.assignments import DEVICE_TYPES, with_saved_records
+from .projects.folders import (
     app_data_root,
     capture_destination,
     folder_part,
@@ -17,9 +19,7 @@ from .project_folders import (
     resolve_selection,
     windows_extended_path,
 )
-from .sequence import SEQUENCE_PROFILE, plan_sequence, synchronizer_config
-from .setup_catalog import DEVICE_TYPES, with_saved_records
-from .store import (
+from .projects.store import (
     MAX_RECORD_BYTES,
     SAMPLES,
     contained_path,

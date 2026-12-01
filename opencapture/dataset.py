@@ -21,7 +21,7 @@ import numpy as np
 import yaml
 from PIL import Image
 
-from .project_folders import capture_destination, windows_extended_path
+from .projects.folders import capture_destination, windows_extended_path
 from .validation import ProjectError, settings_changes
 
 if os.name == 'nt':

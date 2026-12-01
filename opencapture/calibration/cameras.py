@@ -3,10 +3,10 @@ from contextlib import ExitStack
 
 from PIL import Image
 
-from .adapter_registry import selected_camera
-from .camera_adapter import StreamEvent
-from .capture_rig import SynchronizationLost
-from .validation import ProjectError
+from ..adapters.camera import StreamEvent
+from ..adapters.registry import selected_camera
+from ..validation import ProjectError
+from .rig import SynchronizationLost
 
 
 def camera_wiring(wiring, record):

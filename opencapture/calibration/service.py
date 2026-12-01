@@ -7,10 +7,10 @@ from uuid import UUID
 
 from filelock import Timeout
 
-from .calibration_dataset import CalibrationDataset
-from .capture_rig import FixtureRig, SynchronizationLost
-from .host import capture_host_lock
-from .validation import ProjectError, object_fields
+from ..host import capture_host_lock
+from ..validation import ProjectError, object_fields
+from .dataset import CalibrationDataset
+from .rig import FixtureRig, SynchronizationLost
 
 LOG = logging.getLogger(__name__)
 

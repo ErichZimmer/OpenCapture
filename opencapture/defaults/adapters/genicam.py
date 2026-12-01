@@ -1,1 +1,1 @@
-from opencapture.basler_adapter import GenICamAdapter as camera_adapter
+from opencapture.adapters.genicam import GenICamAdapter as camera_adapter

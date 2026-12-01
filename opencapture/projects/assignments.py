@@ -1,6 +1,5 @@
-from .profiles import PROFILE_TYPES
-from .validation import camera_identity
-from .validation import is_out_of_range_camera_output
+from ..profiles.definitions import PROFILE_TYPES
+from ..validation import camera_identity, is_out_of_range_camera_output
 
 DEVICE_TYPES = ('cameraDevices', 'devices')
 

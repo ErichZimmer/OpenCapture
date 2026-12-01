@@ -14,12 +14,12 @@ from unittest.mock import mock_open, patch
 import yaml
 
 from opencapture import experiment
-from opencapture import project_folders
-from opencapture.opensync_adapter import pulse_settings
+from opencapture.adapters.opensync import pulse_settings
 from opencapture.app import create_app
 from opencapture.experiment import MAX_YAML_BYTES, load_experiment, load_project_plan
-from opencapture.project_folders import capture_destination
-from opencapture.store import MAX_RECORD_BYTES, SAMPLES, read_record
+from opencapture.projects import folders as project_folders
+from opencapture.projects.folders import capture_destination
+from opencapture.projects.store import MAX_RECORD_BYTES, SAMPLES, read_record
 from opencapture.validation import ACQUISITION_DEFAULTS, ProjectError
 
 
@@ -1267,7 +1267,7 @@ class ExperimentTests(unittest.TestCase):
                     self.resolve()
 
         destination['folder'] = 'runs'
-        with patch('opencapture.project_folders._allows_run_directory', return_value=False):
+        with patch('opencapture.projects.folders._allows_run_directory', return_value=False):
             with self.assertRaises(ProjectError):
                 self.resolve()
         state = self.root / '.opencapture'
@@ -1279,7 +1279,7 @@ class ExperimentTests(unittest.TestCase):
     def test_destination_checks_the_path_it_returns(self):
         with tempfile.TemporaryDirectory() as other:
             with patch(
-                'opencapture.project_folders.safe_child',
+                'opencapture.projects.folders.safe_child',
                 return_value=Path(other).resolve(),
             ):
                 with self.assertRaises(ProjectError):

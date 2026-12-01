@@ -10,7 +10,7 @@ import time
 
 import numpy as np
 
-from .acquisition import Frame, StreamEvent
+from .controller import Frame, StreamEvent
 from .sequence import finite_waveform
 
 

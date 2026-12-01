@@ -10,7 +10,7 @@ from pathlib import Path, PureWindowsPath
 
 from filelock import FileLock
 
-from .validation import ProjectError
+from ..validation import ProjectError
 
 
 def app_data_root():

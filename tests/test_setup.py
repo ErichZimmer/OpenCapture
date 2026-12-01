@@ -8,10 +8,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from opencapture.adapters.discovery import DeviceInventory, scan_genicam, scan_opensync
 from opencapture.app import create_app
-from opencapture.discovery import DeviceInventory, scan_genicam, scan_opensync
-from opencapture.profile_library import ProfileLibrary
-from opencapture.store import ProjectStore
+from opencapture.profiles.library import ProfileLibrary
+from opencapture.projects.store import ProjectStore
 
 
 class SetupTests(unittest.TestCase):
@@ -350,7 +350,7 @@ class SetupTests(unittest.TestCase):
         device = {"id": "gentl:Basler:A1", "name": "Basler", "model": "ace", "serial": "A1",
                   "port": "USB", "connection": "USB3", "connected": True}
         host = DeviceInventory(self.base / "capture.lock")
-        with patch("opencapture.opensync_adapter.scan_opensync", return_value=([], [])), patch("opencapture.discovery.scan_genicam") as scan:
+        with patch("opencapture.adapters.opensync.scan_opensync", return_value=([], [])), patch("opencapture.adapters.discovery.scan_genicam") as scan:
             scan.return_value = ([device], [])
             client = create_app(self.base / "hotplug", profile_root=self.base / "profiles", inventory=host).test_client()
             workspace = self.ok(client.post("/api/projects", json={"name": "Hotplug"}))
@@ -386,7 +386,7 @@ class SetupTests(unittest.TestCase):
         for handle, reply in zip(handles, [b'Other,Board,001,F1;0,"No error"\r\n', b'OpenPIV,OpenSync,XYZ,F2;+0,"No error"\r\n']):
             handle.__enter__.return_value = handle
             handle.read.side_effect = BytesIO(reply).read
-        with patch("serial.tools.list_ports.comports", return_value=ports), patch("opencapture.opensync_adapter.Serial", side_effect=handles) as open_port:
+        with patch("serial.tools.list_ports.comports", return_value=ports), patch("opencapture.adapters.opensync.Serial", side_effect=handles) as open_port:
             rows, issues = scan_opensync()
         self.assertEqual(issues, [])
         self.assertEqual([(x["id"], x["port"], x["firmware"]) for x in rows], [("opensync:XYZ", "COM5", "F2")])
@@ -411,7 +411,7 @@ class SetupTests(unittest.TestCase):
                 raise RuntimeError("Camera unplugged")
         interface.device_info_list = [Unplugged(), SimpleNamespace(serial_number="A1", vendor="Basler", model="ace", tl_type="U3V")]
         with (
-            patch('opencapture.discovery.basler_producers', return_value=[cti]),
+            patch('opencapture.adapters.discovery.basler_producers', return_value=[cti]),
             patch(
                 'genicam.gentl.GenTLProducer.create_producer',
                 return_value=producer,
@@ -474,7 +474,7 @@ class SetupTests(unittest.TestCase):
                     return_value=producer,
                 ),
                 patch(
-                    'opencapture.discovery.import_module',
+                    'opencapture.adapters.discovery.import_module',
                     side_effect=error,
                 ) as load_runtime,
             ):

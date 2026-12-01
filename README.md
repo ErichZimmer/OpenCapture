@@ -105,7 +105,7 @@ the cause. You can still assign the camera to a project slot.
 
 ### Camera adapter API
 
-Subclass `CameraAdapter` from `opencapture.camera_adapter` and export
+Subclass `CameraAdapter` from `opencapture.adapters.camera` and export
 the class as `camera_adapter = MyCameraAdapter` in your Python file.
 Import the file in **Manage Adapters**, select its name in **Camera
 Profiles**, then assign that profile to a slot in **Assign Cameras**.
@@ -140,7 +140,7 @@ passes them to `scan(producers)`.
 
 ### Synchronizer adapter API
 
-Import `SynchronizerAdapter` from `opencapture.synchronizer_adapter`.
+Import `SynchronizerAdapter` from `opencapture.adapters.synchronizer`.
 Implement the methods below and export the class from your adapter file,
 for example `synchronizer_adapter = MyTimerAdapter`. Import that Python
 file in **Manage Adapters**, or install it with
@@ -182,6 +182,21 @@ results are available on failure. During a long load, check the optional
 The bundled `OpenSyncAdapter` implements this contract using SCPI.
 
 The calibration utility retains its separate fixture and hardware backends. See the [calibration guide](docs/calibration.md) for its existing workflow.
+
+## Python package layout
+
+| Package | Responsibility |
+| --- | --- |
+| `opencapture.adapters` | Camera and synchronizer interfaces, device discovery, registry and vendor implementations |
+| `opencapture.profiles` | Profile definitions, validation and the shared profile library |
+| `opencapture.projects` | Project storage, device assignments and directory selection |
+| `opencapture.acquisition` | Capture controller, timing sequences, frame buffering, simulation and Sharpness |
+| `opencapture.calibration` | Calibration sessions, camera and synchronizer setup, and capture groups |
+
+`opencapture.app` creates the Flask application. The public modules
+`opencapture.experiment` and `opencapture.dataset` provide access to
+experiment YAML and saved runs. Previously installed adapter scripts can
+continue using their original import paths.
 
 ## Verification
 

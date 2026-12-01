@@ -1,4 +1,4 @@
-from .adapter_registry import selected_camera
+from ..adapters.registry import selected_camera
 
 
 class HardwareDevices:

@@ -1,11 +1,11 @@
 import re
 
-from .adapter_registry import AdapterRegistry
-from .profiles import PROFILE_CATEGORIES, check_profile_record, validate_profile
-from .project_folders import app_data_root
-from .store import decode_record
-from .user_state import UserState
-from .validation import ProjectError, object_fields
+from ..adapters.registry import AdapterRegistry
+from ..projects.folders import app_data_root
+from ..projects.store import decode_record
+from ..user_state import UserState
+from ..validation import ProjectError, object_fields
+from .definitions import PROFILE_CATEGORIES, check_profile_record, validate_profile
 
 
 class ProfileLibrary:
