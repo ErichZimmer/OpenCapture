@@ -1,0 +1,28 @@
+## Version History
+| Date | Version | Change | 
+| --- | --- | --- |
+| 11/29/2026 | 0.1.0 | Intitial publishment. |
+
+## 1. Introduction
+The development of an open source and open hardware image acquisition software has been discussed and partially implemented. OpenCapture, the center of this project, aims to allow for arbitrary use of cameras and synchronizers. The development of this software has been broken up into four main partitions: UI prototyping, backend prototyping, complete system prototyping, and beta release. Each section of the development is denoted by v1, v2, v3, and v4 versioning which is stored in git branches for historical context. The development workflow, progress, and issues for each section will be described herein.
+
+## 2.0 Software Development
+
+## 2.1 v1 Development
+The v1 prototype was developed as a small Flask application using the paper sketches and UI renderings for the project window and device dialogs. Sample devices and images were used to check the layout and operation of the acquisition controls. Saving and reopening a project also made it possible to check that equipment assignments were retained. For instance, the image layout was made a setting chosen at project creation since it determines the directory structure for the acquired images. On the calibration utility, it used sample images for timed and triggered captures. Images from a capture could be reviewed or removed as a group, and a checkbox was added to control whether the images were saved. This version of the prototype was retained on the `v1-prototype-ui` branch.
+
+## 2.2 v2 Development
+For v2, the work centered on the backend used by the project and device dialogs. The software could discover cameras and synchronizers and store their assignments with the acquisition settings in the experiment directory. Profiles and adapters were kept in `~/.opencapture` in order to promote reused components across projects. A SHA-256 manifest was later added for this storage directory which updates when the OpenCapture software changes a file. Projects could also be created and opened using the system folder picker.
+
+The initial v2 work was developed directly with Codex and reviewed by three agents in an iterative and Agile-like fashion. One issue found during review was that cameras from different vendors could report the same serial number. The device identifiers were qualified so that both cameras could be recognized independently. The synchronizer dialog was also revised to use the profile chosen during registration to determine which adapter would communicate with the device. Later changes, including the eight camera slots and the project time zone selector, were handled as separate harness tasks on `codex/v2`.
+
+## 2.3 v3 Development
+The next biggest development sprint was the v3 prototype, which added a Python acquisition controller shared by the browser interface and the command line. The v3 work was initially divided into seven tasks, starting with experiment YAML configurator and the dataset writer. The harness ran verification on each candidate and sent that revision to three reviewing agents. The YAML task reached the five-round limit twice during this excursion which created a significant delay in the agentic workflow. The first cycle found that a serial number in the YAML could disagree with the assigned device. The second found that a capture destination could resolve inside the managed application data directory. The task passed review during the third cycle.
+
+For image storage/saving, a TIFF writer was developed which takes an image already in memory and saves it to disk with a frame index. Due to inclement weather which created a loss of power, multiple recoveries of interrupted runs were performed on the same task, which itnerestingly led to additional findings concerning partial writes and how a dataset was finalized. Both attempts reached the review limit on the agentic harness before beign stopped and manually reviewed. Recovery resilience was deferred, and a smaller task using ImageIO to read and write NumPy images and maintain the frame index passed review making it into the main v3 codebase.
+
+Another significant task included the standalone controller, which also reached its review limit with issues concerning stopping a run and collecting the frames still held by the cameras. The resumed task stopped after four more rounds when the agent exceeded the harness output limit. The controller and the remaining work on the adapters, browser, command line, and packaging were then combined into one task for an installable application to remediate issues with the agentic harness for the remaining tasks to be compelted.
+
+The integrated task went through three five-round review cycles withing the agentic harness. This produced findings such as the collection of image frames before the synchronizer have started due to internal logistical issues. Other findings concerned camera readiness and confirmation that acquisition had stopped. A tested package was retained for simulation, and work continued directly with Codex outside of the harness but using its engineering and implementaiton ideology. The acquisition code was revised to retain images in memory and compare each camera's frame count with the requested count when a run has compelted.
+
+Finally, an installed v3 candidate on Windows 11 was used to discover and assign a Basler acA2500-60um industrial camera. A separate simulated run produced two A/B pairs as four TIFFs with a corresponding frame index. The prototype is stored on `codex/v3`. The final verification of communication with the OpenSync synchronizer and the planned two-camera stitched planar PIV experiment remain for later bench testing.
