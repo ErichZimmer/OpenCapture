@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 
 from ..experiment import camera_assignment
+from ..projects.assignments import CameraAssignment
 from .cameras import CalibrationCameras
 from .rig import HardwareCaptureRig
 from .synchronizer import CalibrationSynchronizer
@@ -66,11 +67,10 @@ def project_cameras(workspace):
     profiles = {row['id']: row for row in catalog['cameraProfiles']}
     assignments = {}
     for row in workspace['project']['cameras']:
-        device = devices[row['deviceId']]
+        camera = CameraAssignment.from_record(row)
+        device = devices[camera.device_id]
         assignments[device['id']] = camera_assignment(
-            row['slot'],
-            device,
-            profiles[row['profileId']],
+            camera.slot, device, profiles[camera.profile_id],
         )
 
     return assignments

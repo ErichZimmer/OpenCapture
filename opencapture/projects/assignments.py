@@ -1,25 +1,123 @@
+from dataclasses import dataclass
+
 from ..profiles.definitions import PROFILE_TYPES
-from ..validation import camera_identity, is_out_of_range_camera_output
+from ..validation import (
+    camera_identity,
+    is_out_of_range_camera_output,
+    validate_cameras,
+    validate_synchronizer,
+)
 
 DEVICE_TYPES = ('cameraDevices', 'devices')
+InputChannels = str | tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class CameraAssignment:
+    device_id: str
+    profile_id: str
+    slot: str
+
+    @classmethod
+    def from_record(cls, row):
+        return cls(row['deviceId'], row['profileId'], row['slot'])
+
+    def as_record(self):
+        return {
+            'deviceId': self.device_id,
+            'profileId': self.profile_id,
+            'slot': self.slot,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class SynchronizerRegistration:
+    device_id: str
+    profile_id: str
+
+    def as_record(self):
+        return {'deviceId': self.device_id, 'profileId': self.profile_id}
+
+
+@dataclass(frozen=True, slots=True)
+class SynchronizerAssignment:
+    device_id: str | None = None
+    profile_id: str | None = None
+    laser_profile_id: str | None = None
+    outputs: tuple[str, ...] = ()
+    trigger: InputChannels = ()
+    gate: InputChannels = ()
+    registrations: tuple[SynchronizerRegistration, ...] = ()
+
+    def as_record(self):
+        return {
+            'deviceId': self.device_id,
+            'profileId': self.profile_id,
+            'laserProfileId': self.laser_profile_id,
+            'outputs': list(self.outputs),
+            'trigger': _input_record(self.trigger),
+            'gate': _input_record(self.gate),
+            'registrations': [item.as_record() for item in self.registrations],
+        }
+
+
+def _input_record(channels):
+    return channels if isinstance(channels, str) else list(channels)
+
+
+def read_camera_assignments(
+    rows, ids, *, reading=False,
+) -> tuple[CameraAssignment, ...]:
+    validate_cameras(rows, ids, reading=reading)
+    return tuple(CameraAssignment.from_record(row) for row in rows)
+
+
+def read_synchronizer_assignment(
+    row, ids, *, allow_legacy_inputs=False,
+) -> SynchronizerAssignment:
+    validate_synchronizer(row, ids, allow_legacy_inputs=allow_legacy_inputs)
+    trigger = row['trigger']
+    gate = row['gate']
+    registrations = tuple(
+        SynchronizerRegistration(item['deviceId'], item['profileId'])
+        for item in row['registrations']
+    )
+    return SynchronizerAssignment(
+        device_id=row['deviceId'],
+        profile_id=row['profileId'],
+        laser_profile_id=row['laserProfileId'],
+        outputs=tuple(row['outputs']),
+        trigger=trigger if isinstance(trigger, str) else tuple(trigger),
+        gate=gate if isinstance(gate, str) else tuple(gate),
+        registrations=registrations,
+    )
+
+
+def project_record(project):
+    return {
+        **project,
+        'cameras': [camera.as_record() for camera in project['cameras']],
+        'synchronizer': project['synchronizer'].as_record(),
+    }
 
 
 def profile_ids(project):
     sync = project['synchronizer']
-    sync_profiles = {entry['profileId'] for entry in sync['registrations']}
-    sync_profiles.add(sync['profileId'])
+    sync_profiles = {entry.profile_id for entry in sync.registrations}
+    sync_profiles.add(sync.profile_id)
 
     return {
-        'cameraProfiles': {entry['profileId'] for entry in project['cameras']},
+        'cameraProfiles': {camera.profile_id for camera in project['cameras']},
         'profiles': sync_profiles,
-        'laserProfiles': {sync['laserProfileId']},
+        'laserProfiles': {sync.laser_profile_id},
     }
 
 
 def device_ids(project):
+    registrations = project['synchronizer'].registrations
     return {
-        'cameraDevices': {entry['deviceId'] for entry in project['cameras']},
-        'devices': {entry['deviceId'] for entry in project['synchronizer']['registrations']},
+        'cameraDevices': {camera.device_id for camera in project['cameras']},
+        'devices': {entry.device_id for entry in registrations},
     }
 
 

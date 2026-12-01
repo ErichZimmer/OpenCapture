@@ -5,7 +5,20 @@ from ..projects.folders import app_data_root
 from ..projects.store import decode_record
 from ..user_state import UserState
 from ..validation import ProjectError, object_fields
-from .definitions import PROFILE_CATEGORIES, check_profile_record, validate_profile
+from .definitions import (
+    PROFILE_CATEGORIES,
+    parse_profile,
+    parse_profile_record,
+)
+from .records import CameraProfile, SynchronizerProfile
+
+
+def _library_record(library):
+    result = {'revision': library['revision']}
+    for category in PROFILE_CATEGORIES.values():
+        result[category] = [item.as_record() for item in library[category]]
+
+    return result
 
 
 class ProfileLibrary:
@@ -34,7 +47,7 @@ class ProfileLibrary:
                     raise ProjectError(message, 409)
 
                 record.pop('type')
-                records.append(check_profile_record(category, record))
+                records.append(parse_profile_record(category, record))
 
             library[category] = records
 
@@ -43,7 +56,7 @@ class ProfileLibrary:
     def read(self):
         with self.lock:
             manifest = self.state.manifest()
-            return self._records(manifest)
+            return _library_record(self._records(manifest))
 
     def _adapter_ids(self, manifest):
         if self.state.profile_prefix and (
@@ -70,15 +83,19 @@ class ProfileLibrary:
             manifest = self.state.manifest_for_update()
             library = self._records(manifest)
             records = library[category]
-            previous = next((item for item in records if item['id'] == identifier), None)
-            updated = None if delete else validate_profile(category, body['profile'], identifier)
+            previous = next(
+                (item for item in records if item.id == identifier), None,
+            )
+            updated = None
+            if not delete:
+                updated = parse_profile(category, body['profile'], identifier)
 
-            adapter = updated.get('adapter') if updated else None
-            if adapter and adapter not in self._adapter_ids(manifest):
-                raise ProjectError('Choose an installed adapter.')
+            if isinstance(updated, (CameraProfile, SynchronizerProfile)):
+                if updated.adapter not in self._adapter_ids(manifest):
+                    raise ProjectError('Choose an installed adapter.')
 
             if updated == previous:
-                return library
+                return _library_record(library)
             if revision != library['revision']:
                 message = (
                     'Another save changed the profile library. '
@@ -87,9 +104,10 @@ class ProfileLibrary:
                 raise ProjectError(message, 409)
 
             if updated:
-                name = updated['name'].casefold()
+                name = updated.name.casefold()
                 duplicate_name = any(
-                    item['id'] != identifier and item['name'].casefold() == name for item in records
+                    item.id != identifier and item.name.casefold() == name
+                    for item in records
                 )
                 if duplicate_name:
                     raise ProjectError('A profile with this name already exists.')
@@ -103,10 +121,12 @@ class ProfileLibrary:
 
             library['revision'] += 1
             manifest['profileRevision'] = library['revision']
-            file, contents = (
-                self.state.profile_file(kind, updated) if updated is not None else (None, None)
-            )
+            file, contents = None, None
+            if updated is not None:
+                record = updated.as_record()
+                file, contents = self.state.profile_file(kind, record)
+
             entries = manifest['profiles'][kind]
             self.state.replace(manifest, entries, identifier, file, contents)
 
-            return library
+            return _library_record(library)

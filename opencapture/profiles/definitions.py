@@ -4,6 +4,13 @@ from ..validation import (
     ProjectError,
     object_fields,
 )
+from .records import (
+    CameraProfile,
+    DiodeLaserProfile,
+    FlashlampLaserProfile,
+    OscillatorTiming,
+    SynchronizerProfile,
+)
 
 CAMERA_VALUES = (
     'triggerDelayUs',
@@ -16,7 +23,12 @@ CAMERA_VALUES = (
     'maxFrameRateHz',
 )
 CHANNEL_COUNTS = ('outputChannels', 'triggerChannels', 'gateChannels')
-OSCILLATOR_VALUES = ('flashlampWidthUs', 'qSwitchWidthUs', 'fullPowerDelayUs', 'lowPowerDelayUs')
+OSCILLATOR_VALUES = (
+    'flashlampWidthUs',
+    'qSwitchWidthUs',
+    'fullPowerDelayUs',
+    'lowPowerDelayUs',
+)
 LASER_COMMON = ('minSeparationUs', 'maxSeparationUs', 'minFrequencyHz')
 PROFILE_CATEGORIES = {
     'camera': 'cameraProfiles',
@@ -26,28 +38,42 @@ PROFILE_CATEGORIES = {
 PROFILE_TYPES = tuple(PROFILE_CATEGORIES.values())
 
 
-def check_profile_record(category, record):
+def parse_profile_record(category, record):
     if not isinstance(record, dict) or not isinstance(record.get('id'), str):
         raise ProjectError('Invalid profile ID.', 409)
 
     fields = {key: value for key, value in record.items() if key != 'id'}
-    return validate_profile(category, fields, record['id'])
+    return parse_profile(category, fields, record['id'])
 
 
-def optional_numbers(source, keys):
-    result = {}
-
-    for key in keys:
-        value = source.get(key)
-        if value is not None and (type(value) not in (int, float) or not 0 <= value <= 1e308):
-            message = f'{key} must be a finite, nonnegative number or blank.'
-            raise ProjectError(message)
-        result[key] = value
-
-    return result
+def check_profile_record(category, record):
+    return parse_profile_record(category, record).as_record()
 
 
 def validate_profile(category, payload, identifier):
+    return parse_profile(category, payload, identifier).as_record()
+
+
+def _check_numbers(source, keys):
+    for key in keys:
+        value = source.get(key)
+        if value is None:
+            continue
+
+        if type(value) not in (int, float) or not 0 <= value <= 1e308:
+            message = f'{key} must be a finite, nonnegative number or blank.'
+            raise ProjectError(message)
+
+
+def _check_limits(source, low, high):
+    minimum = source.get(low)
+    maximum = source.get(high)
+
+    if minimum is not None and maximum is not None and minimum > maximum:
+        raise ProjectError(f'{low} cannot exceed {high}.')
+
+
+def parse_profile(category, payload, identifier):
     if category not in PROFILE_TYPES:
         raise ProjectError('Unknown profile type.', 404)
     if not isinstance(payload, dict):
@@ -57,89 +83,126 @@ def validate_profile(category, payload, identifier):
     if not isinstance(name, str) or not name.strip() or len(name) > 120:
         raise ProjectError('Enter a profile name of up to 120 characters.')
 
-    base = {'id': identifier, 'name': name.strip()}
+    name = name.strip()
+    if category == 'laserProfiles':
+        return _laser_profile(payload, identifier, name)
 
-    if category in ('cameraProfiles', 'profiles'):
-        adapter = payload.get('adapter')
-        adapter_id = adapter.lower() if isinstance(adapter, str) else ''
-        if not ADAPTER_ID.fullmatch(adapter_id):
-            raise ProjectError('Choose an installed adapter.')
-
-        base['adapter'] = adapter_id
+    adapter = payload.get('adapter')
+    adapter_id = adapter.lower() if isinstance(adapter, str) else ''
+    if not ADAPTER_ID.fullmatch(adapter_id):
+        raise ProjectError('Choose an installed adapter.')
 
     if category == 'profiles':
-        required = ('adapter', *CHANNEL_COUNTS)
-        object_fields(payload, ('name', *required), required)
+        return _synchronizer_profile(payload, identifier, name, adapter_id)
 
-        for key in CHANNEL_COUNTS:
-            low = 1 if key == 'outputChannels' else 0
-            count = payload[key]
-            if type(count) is not int or not low <= count <= MAX_PROFILE_CHANNELS:
-                message = f'{key} must be an integer from {low} to {MAX_PROFILE_CHANNELS}.'
-                raise ProjectError(message)
+    return _camera_profile(payload, identifier, name, adapter_id)
 
-        return {**payload, **base}
 
-    if category == 'cameraProfiles':
-        fields = ('name', 'adapter', 'triggerInput', *CAMERA_VALUES)
-        object_fields(payload, fields, ('adapter',))
+def _synchronizer_profile(payload, identifier, name, adapter):
+    required = ('adapter', *CHANNEL_COUNTS)
+    object_fields(payload, ('name', *required), required)
 
-        timing = optional_numbers(payload, CAMERA_VALUES)
-        result = {**base, **timing}
-
-        if 'triggerInput' in payload:
-            number = payload['triggerInput']
-            if type(number) is not int or not 0 <= number <= 7:
-                raise ProjectError('Choose a camera trigger input from 0 to 7.')
-            result['triggerInput'] = number
-    else:
-        result = _laser_profile(payload, base)
-
-    for low, high in (
-        ('minExposureUs', 'maxExposureUs'),
-        ('minSeparationUs', 'maxSeparationUs'),
-        ('minDurationUs', 'maxDurationUs'),
-        ('minFrequencyHz', 'maxFrequencyHz'),
-        ('minFrequencyHz', 'fundamentalFrequencyHz'),
-    ):
-        minimum = result.get(low)
-        maximum = result.get(high)
-        if minimum is not None and maximum is not None and minimum > maximum:
-            message = f'{low} cannot exceed {high}.'
+    for key in CHANNEL_COUNTS:
+        low = 1 if key == 'outputChannels' else 0
+        count = payload[key]
+        if type(count) is not int or not low <= count <= MAX_PROFILE_CHANNELS:
+            message = (
+                f'{key} must be an integer from {low} to '
+                f'{MAX_PROFILE_CHANNELS}.'
+            )
             raise ProjectError(message)
 
-    return result
+    return SynchronizerProfile(
+        id=identifier,
+        name=name,
+        adapter=adapter,
+        output_channels=payload['outputChannels'],
+        trigger_channels=payload['triggerChannels'],
+        gate_channels=payload['gateChannels'],
+    )
 
 
-def _laser_profile(payload, base):
+def _camera_profile(payload, identifier, name, adapter):
+    fields = ('name', 'adapter', 'triggerInput', *CAMERA_VALUES)
+    object_fields(payload, fields, ('adapter',))
+    _check_numbers(payload, CAMERA_VALUES)
+    _check_limits(payload, 'minExposureUs', 'maxExposureUs')
+
+    pin = payload.get('triggerInput')
+    if 'triggerInput' in payload and (
+        type(pin) is not int or not 0 <= pin <= 7
+    ):
+        raise ProjectError('Choose a camera trigger input from 0 to 7.')
+
+    return CameraProfile(
+        id=identifier,
+        name=name,
+        adapter=adapter,
+        trigger_input=pin,
+        trigger_delay_us=payload.get('triggerDelayUs'),
+        trigger_jitter_us=payload.get('triggerJitterUs'),
+        exposure_jitter_us=payload.get('exposureJitterUs'),
+        blind_time_us=payload.get('blindTimeUs'),
+        min_interframe_us=payload.get('minInterframeUs'),
+        min_exposure_us=payload.get('minExposureUs'),
+        max_exposure_us=payload.get('maxExposureUs'),
+        max_frame_rate_hz=payload.get('maxFrameRateHz'),
+    )
+
+
+def _oscillator(payload):
+    object_fields(payload, OSCILLATOR_VALUES)
+    _check_numbers(payload, OSCILLATOR_VALUES)
+    return OscillatorTiming(
+        flashlamp_width_us=payload.get('flashlampWidthUs'),
+        q_switch_width_us=payload.get('qSwitchWidthUs'),
+        full_power_delay_us=payload.get('fullPowerDelayUs'),
+        low_power_delay_us=payload.get('lowPowerDelayUs'),
+    )
+
+
+def _laser_profile(payload, identifier, name):
     kind = payload.get('kind')
-    if kind not in ('flashlamp', 'diode'):
-        raise ProjectError('Select Flashlamp or Diode.')
-
     if kind == 'flashlamp':
         numbers = (*LASER_COMMON, 'fundamentalFrequencyHz')
-        allowed = ('name', 'kind', *numbers, 'oscillators')
+        fields = ('name', 'kind', *numbers, 'oscillators')
+    elif kind == 'diode':
+        numbers = (
+            *LASER_COMMON, 'minDurationUs', 'maxDurationUs', 'maxFrequencyHz',
+        )
+        fields = ('name', 'kind', *numbers)
     else:
-        numbers = (*LASER_COMMON, 'minDurationUs', 'maxDurationUs', 'maxFrequencyHz')
-        allowed = ('name', 'kind', *numbers)
+        raise ProjectError('Select Flashlamp or Diode.')
 
-    object_fields(payload, allowed)
-    result = {
-        **base,
-        'kind': kind,
-        **optional_numbers(payload, numbers),
-    }
+    object_fields(payload, fields)
+    _check_numbers(payload, numbers)
+    _check_limits(payload, 'minSeparationUs', 'maxSeparationUs')
 
     if kind == 'flashlamp':
-        oscillators = payload.get('oscillators')
-        if not isinstance(oscillators, list) or len(oscillators) != 2:
+        timings = payload.get('oscillators')
+        if not isinstance(timings, list) or len(timings) != 2:
             raise ProjectError('Set the timing for both oscillators.')
 
-        timings = []
-        for oscillator in oscillators:
-            object_fields(oscillator, OSCILLATOR_VALUES)
-            timings.append(optional_numbers(oscillator, OSCILLATOR_VALUES))
+        _check_limits(payload, 'minFrequencyHz', 'fundamentalFrequencyHz')
+        return FlashlampLaserProfile(
+            id=identifier,
+            name=name,
+            min_separation_us=payload.get('minSeparationUs'),
+            max_separation_us=payload.get('maxSeparationUs'),
+            min_frequency_hz=payload.get('minFrequencyHz'),
+            fundamental_frequency_hz=payload.get('fundamentalFrequencyHz'),
+            oscillators=(_oscillator(timings[0]), _oscillator(timings[1])),
+        )
 
-        result['oscillators'] = timings
-
-    return result
+    _check_limits(payload, 'minDurationUs', 'maxDurationUs')
+    _check_limits(payload, 'minFrequencyHz', 'maxFrequencyHz')
+    return DiodeLaserProfile(
+        id=identifier,
+        name=name,
+        min_separation_us=payload.get('minSeparationUs'),
+        max_separation_us=payload.get('maxSeparationUs'),
+        min_frequency_hz=payload.get('minFrequencyHz'),
+        min_duration_us=payload.get('minDurationUs'),
+        max_duration_us=payload.get('maxDurationUs'),
+        max_frequency_hz=payload.get('maxFrequencyHz'),
+    )

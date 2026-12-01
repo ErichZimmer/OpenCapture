@@ -11,6 +11,7 @@ from PIL import Image
 
 from ..dataset import open_dataset_input
 from ..experiment import project_experiment, resolve_experiment
+from ..profiles.definitions import parse_profile_record
 from ..validation import ProjectError
 from .sequence import camera_recovery_us
 
@@ -23,22 +24,26 @@ def focus_plan(folder, roots, slot):
         raise ProjectError('Choose an assigned camera for Sharpness.')
 
     sync = document['opensync']
-    laser = sync['laser_profile']
-    light = {'diode-1'} if laser['kind'] == 'diode' else {'flashlamp-1', 'q-switch-1'}
+    laser = parse_profile_record('laserProfiles', sync['laser_profile'])
+    light = (
+        {'diode-1'} if laser.kind == 'diode' else {'flashlamp-1', 'q-switch-1'}
+    )
     keep = light | {'camera-' + slot[3:]}
     sync['outputs'] = [role if role in keep else 'unassigned' for role in sync['outputs']]
     sync['trigger'] = ['disabled'] * len(sync['trigger'])
     sync['gate'] = ['disabled'] * len(sync['gate'])
 
     camera = cameras[0]
-    profile = camera['profile']
-    minimum_spacing = Fraction(str(profile.get('minInterframeUs') or 0))
-    interval_us = max(camera_recovery_us(camera), minimum_spacing)
+    profile = parse_profile_record('cameraProfiles', camera['profile'])
+    minimum_spacing = Fraction(str(profile.min_interframe_us or 0))
+    recovery = camera_recovery_us(camera['exposure_us'], profile)
+    interval_us = max(recovery, minimum_spacing)
     maximum_rate = Fraction(1_000_000) / interval_us
-    if profile.get('maxFrameRateHz') is not None:
-        maximum_rate = min(maximum_rate, Fraction(str(profile['maxFrameRateHz'])))
+    if profile.max_frame_rate_hz is not None:
+        profile_rate = Fraction(str(profile.max_frame_rate_hz))
+        maximum_rate = min(maximum_rate, profile_rate)
 
-    light_spacing = laser.get('minSeparationUs')
+    light_spacing = laser.min_separation_us
     if light_spacing:
         light_rate = Fraction(1_000_000) / Fraction(str(light_spacing))
         maximum_rate = min(maximum_rate, light_rate)
@@ -47,13 +52,11 @@ def focus_plan(folder, roots, slot):
     if Fraction(str(rate_limit)) > maximum_rate:
         rate_limit = nextafter(rate_limit, 0)
 
-    frequency = max(2, laser.get('minFrequencyHz') or 0)
-    limits = (
-        laser.get('maxFrequencyHz'),
-        laser.get('fundamentalFrequencyHz'),
-        rate_limit,
-    )
-    frequency = min(frequency, *(value for value in limits if value is not None))
+    frequency = max(2, laser.min_frequency_hz or 0)
+    frequency = min(frequency, rate_limit)
+    if laser.max_frequency_hz is not None:
+        frequency = min(frequency, laser.max_frequency_hz)
+
     document['capture'].update(
         mode='single_exposure',
         samples=60,

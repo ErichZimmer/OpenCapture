@@ -1,0 +1,50 @@
+from dataclasses import dataclass
+
+from ..profiles.definitions import parse_profile_record
+from ..profiles.records import CameraProfile
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedCamera:
+    alias: str
+    serial: str
+    profile: CameraProfile
+    pixel_format: str
+    exposure_us: int
+    trigger_input: str
+    trigger_edge: str
+    device_id: str | None = None
+    synchronizer_output: int | None = None
+    expected_frames: int = 0
+
+    @classmethod
+    def from_record(cls, record):
+        return cls(
+            alias=record['alias'],
+            serial=record['serial'],
+            profile=parse_profile_record('cameraProfiles', record['profile']),
+            pixel_format=record['pixel_format'],
+            exposure_us=record['exposure_us'],
+            trigger_input=record['trigger_input'],
+            trigger_edge=record['trigger_edge'],
+            device_id=record.get('device_id'),
+            synchronizer_output=record['opensync_output'],
+            expected_frames=record['expected_frames'],
+        )
+
+    def as_record(self):
+        record = {
+            'alias': self.alias,
+            'serial': self.serial,
+            'profile': self.profile.as_record(),
+            'pixel_format': self.pixel_format,
+            'exposure_us': self.exposure_us,
+            'trigger_input': self.trigger_input,
+            'trigger_edge': self.trigger_edge,
+            'opensync_output': self.synchronizer_output,
+            'expected_frames': self.expected_frames,
+        }
+        if self.device_id is not None:
+            record['device_id'] = self.device_id
+
+        return record

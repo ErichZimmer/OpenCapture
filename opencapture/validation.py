@@ -1,6 +1,8 @@
 import re
 from sys import float_info
 
+from .projects.settings import AcquisitionSettings
+
 
 class ProjectError(ValueError):
     def __init__(self, message, status=422):
@@ -18,22 +20,7 @@ SETTINGS = {
     'notes': 16000,
 }
 
-ACQUISITION_DEFAULTS = {
-    'exposureUs': 300,
-    'interframeUs': 60,
-    'pulseEnergyPercent': 25,
-    'sampleCount': 100,
-    'triggerMode': 'free',
-    'repetitionFrequencyHz': None,
-    'triggerSkips': None,
-    'triggerDelayUs': None,
-    'warmUpTriggers': None,
-    'mode': 'double_exposure_ab',
-    'onOvertrigger': 'stop',
-    'keepIncompleteCapture': False,
-    'saveTiffs': True,
-    'sendLive': False,
-}
+ACQUISITION_DEFAULTS = AcquisitionSettings().as_record()
 
 CATALOGS = (
     'devices',
@@ -152,6 +139,11 @@ def acquisition_settings(value):
             raise ProjectError(message)
 
     return value
+
+
+def read_acquisition_settings(record):
+    acquisition_settings(record)
+    return AcquisitionSettings.from_record(record)
 
 
 def catalog_index(definitions):

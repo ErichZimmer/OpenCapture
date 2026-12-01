@@ -1,0 +1,129 @@
+from dataclasses import dataclass
+from typing import ClassVar
+
+TimingValue = int | float | None
+
+
+@dataclass(frozen=True, slots=True)
+class CameraProfile:
+    id: str
+    name: str
+    adapter: str
+    trigger_input: int | None = None
+    trigger_delay_us: TimingValue = None
+    trigger_jitter_us: TimingValue = None
+    exposure_jitter_us: TimingValue = None
+    blind_time_us: TimingValue = None
+    min_interframe_us: TimingValue = None
+    min_exposure_us: TimingValue = None
+    max_exposure_us: TimingValue = None
+    max_frame_rate_hz: TimingValue = None
+
+    def as_record(self):
+        record = {
+            'id': self.id,
+            'name': self.name,
+            'adapter': self.adapter,
+            'triggerDelayUs': self.trigger_delay_us,
+            'triggerJitterUs': self.trigger_jitter_us,
+            'exposureJitterUs': self.exposure_jitter_us,
+            'blindTimeUs': self.blind_time_us,
+            'minInterframeUs': self.min_interframe_us,
+            'minExposureUs': self.min_exposure_us,
+            'maxExposureUs': self.max_exposure_us,
+            'maxFrameRateHz': self.max_frame_rate_hz,
+        }
+        if self.trigger_input is not None:
+            record['triggerInput'] = self.trigger_input
+
+        return record
+
+
+@dataclass(frozen=True, slots=True)
+class SynchronizerProfile:
+    id: str
+    name: str
+    adapter: str
+    output_channels: int
+    trigger_channels: int
+    gate_channels: int
+
+    def as_record(self):
+        return {
+            'id': self.id,
+            'name': self.name,
+            'adapter': self.adapter,
+            'outputChannels': self.output_channels,
+            'triggerChannels': self.trigger_channels,
+            'gateChannels': self.gate_channels,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class OscillatorTiming:
+    flashlamp_width_us: TimingValue = None
+    q_switch_width_us: TimingValue = None
+    full_power_delay_us: TimingValue = None
+    low_power_delay_us: TimingValue = None
+
+    def as_record(self):
+        return {
+            'flashlampWidthUs': self.flashlamp_width_us,
+            'qSwitchWidthUs': self.q_switch_width_us,
+            'fullPowerDelayUs': self.full_power_delay_us,
+            'lowPowerDelayUs': self.low_power_delay_us,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class FlashlampLaserProfile:
+    kind: ClassVar[str] = 'flashlamp'
+    id: str
+    name: str
+    oscillators: tuple[OscillatorTiming, OscillatorTiming]
+    min_separation_us: TimingValue = None
+    max_separation_us: TimingValue = None
+    min_frequency_hz: TimingValue = None
+    fundamental_frequency_hz: TimingValue = None
+
+    @property
+    def max_frequency_hz(self):
+        return self.fundamental_frequency_hz
+
+    def as_record(self):
+        return {
+            'id': self.id,
+            'name': self.name,
+            'kind': self.kind,
+            'minSeparationUs': self.min_separation_us,
+            'maxSeparationUs': self.max_separation_us,
+            'minFrequencyHz': self.min_frequency_hz,
+            'fundamentalFrequencyHz': self.fundamental_frequency_hz,
+            'oscillators': [timing.as_record() for timing in self.oscillators],
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class DiodeLaserProfile:
+    kind: ClassVar[str] = 'diode'
+    id: str
+    name: str
+    min_separation_us: TimingValue = None
+    max_separation_us: TimingValue = None
+    min_frequency_hz: TimingValue = None
+    min_duration_us: TimingValue = None
+    max_duration_us: TimingValue = None
+    max_frequency_hz: TimingValue = None
+
+    def as_record(self):
+        return {
+            'id': self.id,
+            'name': self.name,
+            'kind': self.kind,
+            'minSeparationUs': self.min_separation_us,
+            'maxSeparationUs': self.max_separation_us,
+            'minFrequencyHz': self.min_frequency_hz,
+            'minDurationUs': self.min_duration_us,
+            'maxDurationUs': self.max_duration_us,
+            'maxFrequencyHz': self.max_frequency_hz,
+        }

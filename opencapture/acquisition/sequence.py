@@ -1,7 +1,8 @@
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 
+from ..profiles.records import DiodeLaserProfile, FlashlampLaserProfile
 from ..validation import CAMERA_OUTPUT_FUNCTIONS, CAMERA_SLOTS, ProjectError
 
 SEQUENCE_PROFILE = 'piv-v1'
@@ -25,13 +26,13 @@ def _check_range(label, value, minimum, maximum):
 
 
 def _validation_period(capture, cameras, laser):
-    frequency = capture['repetition_frequency_hz']
-    minimum = laser['minFrequencyHz']
-    maximum = laser.get('maxFrequencyHz', laser.get('fundamentalFrequencyHz'))
+    frequency = capture.repetition_frequency_hz
+    minimum = laser.min_frequency_hz
+    maximum = laser.max_frequency_hz
     if frequency is not None:
         _check_range('Sample frequency', frequency, minimum, maximum)
-    elif capture['samples'] > 1:
-        frame_rates = [row['profile']['maxFrameRateHz'] for row in cameras]
+    elif capture.sample_count > 1:
+        frame_rates = [row.profile.max_frame_rate_hz for row in cameras]
         if maximum == 0 or 0 in frame_rates:
             message = 'Repeated samples require a positive equipment rate.'
             raise ProjectError(message)
@@ -45,57 +46,57 @@ def _validation_period(capture, cameras, laser):
     return Fraction(1_000_000) / _exact_number(frequency)
 
 
-def _shutter_window(camera):
-    profile = camera['profile']
-    exposure = camera['exposure_us']
-    delay = _exact_number(profile.get('triggerDelayUs'))
-    trigger_jitter = _exact_number(profile.get('triggerJitterUs'))
-    exposure_jitter = _exact_number(profile.get('exposureJitterUs'))
+def _shutter_window(exposure, profile):
+    delay = _exact_number(profile.trigger_delay_us)
+    trigger_jitter = _exact_number(profile.trigger_jitter_us)
+    exposure_jitter = _exact_number(profile.exposure_jitter_us)
     latest_open = delay + trigger_jitter
     earliest_close = max(0, delay - trigger_jitter) + exposure - exposure_jitter
     latest_close = latest_open + exposure + exposure_jitter
     return latest_open, earliest_close, latest_close
 
 
-def camera_recovery_us(camera):
-    _, _, latest_close = _shutter_window(camera)
-    return latest_close + _exact_number(camera['profile'].get('blindTimeUs'))
+def camera_recovery_us(exposure_us, profile):
+    _, _, latest_close = _shutter_window(exposure_us, profile)
+    return latest_close + _exact_number(profile.blind_time_us)
 
 
 def _exposure_window(camera, capture, period):
-    profile = camera['profile']
+    profile = camera.profile
     _check_range(
         'Exposure',
-        camera['exposure_us'],
-        profile['minExposureUs'],
-        profile['maxExposureUs'],
+        camera.exposure_us,
+        profile.min_exposure_us,
+        profile.max_exposure_us,
     )
 
-    latest_open, earliest_close, latest_close = _shutter_window(camera)
-    paired = capture['mode'] == 'double_exposure_ab'
-    last_trigger = capture['interframe_us'] if paired else 0
+    latest_open, earliest_close, latest_close = _shutter_window(
+        camera.exposure_us, profile,
+    )
+    paired = capture.mode == 'double_exposure_ab'
+    last_trigger = capture.interframe_us if paired else 0
     intervals = [last_trigger] if paired else []
 
     if period is not None:
         gap = period - last_trigger
         if latest_close > gap:
             raise ProjectError('The exposures exceed the sample period.')
-        if capture['samples'] > 1:
+        if capture.sample_count > 1:
             intervals.append(gap)
 
     if intervals:
         shortest = min(intervals)
-        if shortest < camera_recovery_us(camera):
+        if shortest < latest_close + _exact_number(profile.blind_time_us):
             message = 'The camera must finish recovery before its next trigger.'
             raise ProjectError(message)
 
-        minimum = profile['minInterframeUs']
+        minimum = profile.min_interframe_us
         _check_range('Camera trigger spacing', shortest, minimum, None)
         _check_range(
             'Camera frame rate',
             Fraction(1_000_000) / shortest,
             None,
-            profile['maxFrameRateHz'],
+            profile.max_frame_rate_hz,
         )
 
     return latest_open, earliest_close
@@ -103,7 +104,7 @@ def _exposure_window(camera, capture, period):
 
 def _output_routes(cameras, opensync, pulses):
     outputs = opensync['outputs']
-    count = opensync['profile']['outputChannels']
+    count = opensync['profile'].output_channels
     if not isinstance(outputs, list) or len(outputs) != count:
         raise ProjectError('Assign every output of the synchronizer profile.')
 
@@ -116,15 +117,16 @@ def _output_routes(cameras, opensync, pulses):
         routes[function] = channel
 
     expected = set()
+    camera_outputs = []
     for camera in cameras:
-        slot = CAMERA_SLOTS.index(camera['alias'])
+        slot = CAMERA_SLOTS.index(camera.alias)
         function = CAMERA_OUTPUT_FUNCTIONS[slot]
         if function not in routes:
             raise ProjectError(f'Missing synchronizer output for {function}.')
         expected.add(function)
-        camera['opensync_output'] = routes[function]
+        camera_outputs.append(routes[function])
 
-    if opensync['laser_profile']['kind'] == 'diode':
+    if isinstance(opensync['laser_profile'], DiodeLaserProfile):
         light = ['diode-1'] * pulses
         expected.add('diode-1')
     else:
@@ -137,18 +139,18 @@ def _output_routes(cameras, opensync, pulses):
         message = 'Outputs must match the camera slots and laser profile.'
         raise ProjectError(message)
 
-    return [routes[function] for function in light]
+    return camera_outputs, [routes[function] for function in light]
 
 
 def _pulse_durations(laser, count):
-    if laser['kind'] == 'diode':
-        maximum = laser['maxDurationUs']
+    if isinstance(laser, DiodeLaserProfile):
+        maximum = laser.max_duration_us
         default = 1 if maximum is None else min(1, maximum)
-        durations = [laser['minDurationUs'] or default] * count
+        durations = [laser.min_duration_us or default] * count
     else:
         durations = []
-        for oscillator in laser['oscillators'][:count]:
-            width = oscillator['qSwitchWidthUs']
+        for oscillator in laser.oscillators[:count]:
+            width = oscillator.q_switch_width_us
             durations.append(1 if width is None else width)
 
     if any(width <= 0 for width in durations):
@@ -158,17 +160,20 @@ def _pulse_durations(laser, count):
 
 
 def _validate_light_timing(capture, laser, outputs, durations, period):
-    spacing = capture['interframe_us']
-    minimum = laser['minSeparationUs']
+    spacing = capture.interframe_us
+    minimum = laser.min_separation_us
     if len(outputs) == 2:
-        maximum = laser['maxSeparationUs']
+        maximum = laser.max_separation_us
         _check_range('Illumination pulse separation', spacing, minimum, maximum)
         if outputs[0] == outputs[1] and durations[0] >= spacing:
             raise ProjectError('The light output must go low between pulses.')
 
-    repeated = period is not None and capture['samples'] > 1
-    for oscillator in laser.get('oscillators', [])[: len(outputs)]:
-        width = oscillator['flashlampWidthUs']
+    repeated = period is not None and capture.sample_count > 1
+    oscillators = (
+        laser.oscillators if isinstance(laser, FlashlampLaserProfile) else ()
+    )
+    for oscillator in oscillators[:len(outputs)]:
+        width = oscillator.flashlamp_width_us
         if width is None:
             width = 1
         if width <= 0:
@@ -197,10 +202,10 @@ def _recorded_offsets(start, shifts):
     return offsets
 
 
-def _light_offsets(capture, durations, window):
+def _light_offsets(mode, spacing, durations, window):
     earliest, close = window
-    shifts = [0] if len(durations) == 1 else [0, capture['interframe_us']]
-    paired = capture['mode'] == 'double_exposure_ab'
+    shifts = [0] if len(durations) == 1 else [0, spacing]
+    paired = mode == 'double_exposure_ab'
     latest = min(
         close - _exact_number(width) - (0 if paired else shift)
         for width, shift in zip(durations, shifts)
@@ -232,15 +237,15 @@ def _light_offsets(capture, durations, window):
     raise ProjectError(message)
 
 
-def _sample_events(capture, cameras, light_outputs, durations, window):
-    paired = capture['mode'] == 'double_exposure_ab'
-    spacing = capture['interframe_us']
-    triggers = {0: 'A', spacing: 'B'} if paired else {0: capture['mode']}
-    camera_outputs = list(dict.fromkeys(
-        camera['opensync_output'] for camera in cameras
-    ))
+def _sample_events(
+    mode, spacing, camera_outputs, light_outputs, durations, window,
+):
+    paired = mode == 'double_exposure_ab'
+    triggers = {0: 'A', spacing: 'B'} if paired else {0: mode}
+    offsets = []
+    if light_outputs:
+        offsets = _light_offsets(mode, spacing, durations, window)
 
-    offsets = _light_offsets(capture, durations, window) if light_outputs else []
     lights = {
         offset: (output, width)
         for offset, output, width in zip(offsets, light_outputs, durations)
@@ -267,15 +272,13 @@ def plan_sequence(capture, cameras, opensync):
     """
     Derive the nominal events and image ordering for one sample.
 
-    Supply validated capture settings, camera records and a synchronizer setup
-    with resolved profiles. Annotates each camera with its output number and
-    frame count. Returns sequence metadata. Raises ProjectError if the
-    routing or timing cannot produce the requested sample.
+    Return the sequence and cameras with their routed outputs and frame
+    counts. Invalid equipment timing or routing raises ProjectError.
     """
-    mode = capture['mode']
+    mode = capture.mode
     paired = mode == 'double_exposure_ab'
     pulses = 1 if mode == 'single_exposure' else 2
-    light_outputs = _output_routes(cameras, opensync, pulses)
+    camera_outputs, light_outputs = _output_routes(cameras, opensync, pulses)
 
     laser = opensync['laser_profile']
     period = _validation_period(capture, cameras, laser)
@@ -290,8 +293,9 @@ def plan_sequence(capture, cameras, opensync):
         min(end for _, end in windows),
     )
     events = _sample_events(
-        capture,
-        cameras,
+        mode,
+        capture.interframe_us,
+        camera_outputs,
         light_outputs,
         durations,
         common_window,
@@ -303,26 +307,27 @@ def plan_sequence(capture, cameras, opensync):
         message = 'The sequence must emit one edge per illumination pulse.'
         raise ProjectError(message)
 
-    for camera in cameras:
-        edges = sum(
-            camera['opensync_output'] in event['camera_outputs']
-            for event in events
-        )
-        camera['expected_frames'] = capture['samples'] * edges
-
     roles = [event['frame_role'] for event in events if event['camera_outputs']]
-    spacing = capture['interframe_us']
-    return {
+    expected = capture.sample_count * len(roles)
+    resolved = [
+        replace(camera, synchronizer_output=output, expected_frames=expected)
+        for camera, output in zip(cameras, camera_outputs, strict=True)
+    ]
+    spacing = capture.interframe_us
+    sequence = {
         'profile': SEQUENCE_PROFILE,
         'events_per_sample': events,
         'frame_roles': roles,
         'programmed_ab_spacing_us': spacing if paired else None,
         'programmed_illumination_separation_us': spacing if pulses == 2 else None,
     }
+    return sequence, resolved
 
 
 def camera_only_plan(cameras, outputs, mode, rate, width, level):
     timed = mode == 'timed'
+    channels = list(dict.fromkeys(row['opensync_output'] for row in cameras))
+    events = _sample_events('single_exposure', None, channels, [], [], None)
     capture = {
         'mode': 'single_exposure',
         'timing': 'free_run' if timed else 'hardware',
@@ -345,7 +350,7 @@ def camera_only_plan(cameras, outputs, mode, rate, width, level):
             'output_level': level,
         },
         'sequence': {
-            'events_per_sample': _sample_events(capture, cameras, [], [], None),
+            'events_per_sample': events,
             'frame_roles': ['single_exposure'],
             'camera_pulse_width_us': width,
         },

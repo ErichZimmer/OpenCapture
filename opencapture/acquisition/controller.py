@@ -28,6 +28,7 @@ from ..dataset import RunDataset
 from ..host import capture_host_lock, start_device_operation
 from ..validation import ProjectError, settings_changes
 from .buffer import CaptureBuffer
+from .camera import ResolvedCamera
 
 QUIESCENT = ('IDLE', 'ABORTED')
 MAX_PENDING_FRAMES_PER_CAMERA = 32
@@ -95,9 +96,7 @@ class RunSnapshot:
 
 @dataclass
 class _Camera:
-    slot: str
-    serial: str
-    expected: int
+    assignment: ResolvedCamera
     stream: CameraStream | None = None
     received: int = 0
     saved: int = 0
@@ -117,13 +116,21 @@ class _Camera:
     pending: deque[tuple[int, Frame]] = field(default_factory=deque)
 
     @property
+    def slot(self):
+        return self.assignment.alias
+
+    @property
+    def expected(self):
+        return self.assignment.expected_frames
+
+    @property
     def retention_full(self):
         return len(self.pending) >= MAX_PENDING_FRAMES_PER_CAMERA
 
     def counts(self):
         return CameraCounts(
             self.slot,
-            self.serial,
+            self.assignment.serial,
             self.expected,
             self.received,
             self.saved,
@@ -389,7 +396,7 @@ class _Run:
         self.roles = self.document['sequence']['frame_roles']
 
         self.cameras = [
-            _Camera(row['alias'], row['serial'], row['expected_frames'])
+            _Camera(ResolvedCamera.from_record(row))
             for row in self.document['cameras']
         ]
         self.buffer = None
@@ -666,7 +673,7 @@ class _Run:
                 stop=self.stop_on_frame_fault,
             )
         elif event is StreamEvent.DISCONNECTED:
-            self.fault(f'Camera {camera.serial} disconnected.')
+            self.fault(f'Camera {camera.assignment.serial} disconnected.')
         else:
             raise ValueError('Unknown camera stream event.')
 
@@ -1072,13 +1079,13 @@ class _Run:
             if self.abort_source or self.stop_needed:
                 return
 
-        for camera, assignment in zip(self.cameras, self.document['cameras'], strict=True):
+        for camera in self.cameras:
             if self.stop_requested.is_set():
                 return
 
-            stream = self.devices.open_camera(assignment)
+            stream = self.devices.open_camera(camera.assignment.as_record())
             camera.stream = stream
-            identity = (camera.slot, camera.serial)
+            identity = (camera.slot, camera.assignment.serial)
             if (stream.slot, stream.serial) != identity:
                 raise RuntimeError(f'Camera identity does not match {identity}.')
 

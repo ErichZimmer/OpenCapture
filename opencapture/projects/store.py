@@ -22,12 +22,14 @@ from ..validation import (
     catalog_index,
     object_fields,
     settings_changes,
-    validate_cameras,
-    validate_synchronizer,
 )
 from .assignments import (
     DEVICE_TYPES,
+    SynchronizerAssignment,
     device_ids,
+    project_record,
+    read_camera_assignments,
+    read_synchronizer_assignment,
     remember_assignment,
     with_saved_records,
     workspace_catalog,
@@ -160,6 +162,10 @@ def _write_bytes(path, encoded, staging_dir, prefix):
     finally:
         if staged is not None:
             staged.unlink(missing_ok=True)
+
+
+def _workspace_record(workspace):
+    return {**workspace, 'project': project_record(workspace['project'])}
 
 
 class ProjectStore:
@@ -348,8 +354,12 @@ class ProjectStore:
             if 'acquisition' in project:
                 acquisition_settings(project['acquisition'])
 
-            validate_synchronizer(project['synchronizer'], ids, allow_legacy_inputs=True)
-            validate_cameras(project['cameras'], ids, reading=True)
+            project['synchronizer'] = read_synchronizer_assignment(
+                project['synchronizer'], ids, allow_legacy_inputs=True,
+            )
+            project['cameras'] = read_camera_assignments(
+                project['cameras'], ids, reading=True,
+            )
         except (ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
             message = f'Invalid project.json: {error}'
             raise ProjectError(message, 409) from error
@@ -371,7 +381,7 @@ class ProjectStore:
         library = self.library.read()
         inventory = self.inventory.snapshot() if not self.demo else {'issues': []}
         catalog = workspace_catalog(stored, project, library, inventory, self.demo)
-        laser_id = project['synchronizer']['laserProfileId']
+        laser_id = project['synchronizer'].laser_profile_id
         assigned_laser = next(
             (row for row in stored['laserProfiles'] if row['id'] == laser_id),
             None,
@@ -392,7 +402,7 @@ class ProjectStore:
         with self.lock, self._locked_folder(identifier) as folder:
             workspace, _ = self._records(identifier, folder)
 
-        return workspace
+        return _workspace_record(workspace)
 
     def parent(self, value):
         folder = project_parent(self.root, value)
@@ -431,7 +441,7 @@ class ProjectStore:
                 index = contained_path(self.root, '.project-locations.json')
                 write_record(index, locations)
 
-        return workspace
+        return _workspace_record(workspace)
 
     def data_path(self, identifier, relative):
         parts = relative.split('/')
@@ -510,15 +520,7 @@ class ProjectStore:
         if not sample_frames:
             project['setupVersion'] = 2
             project['cameras'] = []
-            project['synchronizer'] = {
-                'deviceId': None,
-                'profileId': None,
-                'laserProfileId': None,
-                'outputs': [],
-                'trigger': [],
-                'gate': [],
-                'registrations': [],
-            }
+            project['synchronizer'] = SynchronizerAssignment().as_record()
             self.library.read()
 
         destination = destination or self.root / identifier
@@ -634,10 +636,10 @@ class ProjectStore:
 
             project['revision'] += 1
             path = contained_path(folder, 'project.json')
-            write_record(path, project)
+            write_record(path, project_record(project))
             saved, _ = self._records(identifier, folder)
 
-            return saved
+            return _workspace_record(saved)
 
     def _update_assignment(self, identifier, folder, section, workspace, ids, body):
         if 'profileRevision' in body:
@@ -660,10 +662,10 @@ class ProjectStore:
             changes, registration_only = self._synchronizer_changes(folder, project, changes, ids)
             category = 'devices'
             profile_kind = 'profiles'
-            assigned = changes['registrations']
-            previous = project['synchronizer']['registrations']
+            assigned = changes.registrations
+            previous = project['synchronizer'].registrations
         else:
-            validate_cameras(changes, ids)
+            changes = read_camera_assignments(changes, ids)
             category = 'cameraDevices'
             profile_kind = 'cameraProfiles'
             assigned = changes
@@ -686,15 +688,15 @@ class ProjectStore:
 
             workspace['opensync'][category] = fresh['opensync'][category]
 
-        retained = {(row['deviceId'], row['profileId']) for row in previous}
+        retained = {(row.device_id, row.profile_id) for row in previous}
         archived = {
             profile['id']
             for profile in workspace['opensync'][profile_kind]
             if profile.get('archived')
         }
         for row in assigned:
-            assignment = (row['deviceId'], row['profileId'])
-            if row['profileId'] in archived and assignment not in retained:
+            assignment = (row.device_id, row.profile_id)
+            if row.profile_id in archived and assignment not in retained:
                 raise ProjectError('Choose a current shared profile for a new assignment.')
 
         project[section] = changes
@@ -716,10 +718,10 @@ class ProjectStore:
         if registration_only:
             current = project['synchronizer']
             requested = changes['deviceId']
-            if requested is not None and requested != current['deviceId']:
+            if requested is not None and requested != current.device_id:
                 raise ProjectError('Select a synchronizer with a complete assignment.')
 
-            changes = {**current, **changes}
+            changes = {**current.as_record(), **changes}
 
             stored = self._definitions(folder, project)
             frozen = with_saved_records(stored, project)
@@ -727,6 +729,7 @@ class ProjectStore:
                 if profile['id'] == changes['profileId']:
                     ids['profiles'][profile['id']] = profile
 
-        validate_synchronizer(changes, ids, allow_legacy_inputs=registration_only)
-
-        return changes, registration_only
+        assignment = read_synchronizer_assignment(
+            changes, ids, allow_legacy_inputs=registration_only,
+        )
+        return assignment, registration_only

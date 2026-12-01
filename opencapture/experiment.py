@@ -3,14 +3,25 @@ import os
 import re
 import stat
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import yaml
 
-from .acquisition.sequence import SEQUENCE_PROFILE, plan_sequence, synchronizer_config
-from .profiles.definitions import PROFILE_CATEGORIES, validate_profile
-from .projects.assignments import DEVICE_TYPES, with_saved_records
+from .acquisition.camera import ResolvedCamera
+from .acquisition.sequence import (
+    SEQUENCE_PROFILE,
+    plan_sequence,
+    synchronizer_config,
+)
+from .profiles.definitions import PROFILE_CATEGORIES, parse_profile
+from .profiles.records import DiodeLaserProfile
+from .projects.assignments import (
+    DEVICE_TYPES,
+    read_camera_assignments,
+    read_synchronizer_assignment,
+    with_saved_records,
+)
 from .projects.folders import (
     app_data_root,
     capture_destination,
@@ -31,13 +42,11 @@ from .validation import (
     CAMERA_SLOTS,
     SETTINGS,
     ProjectError,
-    acquisition_settings,
     camera_identity,
     catalog_index,
     object_fields,
+    read_acquisition_settings,
     settings_changes,
-    validate_cameras,
-    validate_synchronizer,
 )
 
 _SURROGATE = re.compile(r'[\ud800-\udfff]')
@@ -291,8 +300,8 @@ def _profile(source, kind, files):
         raise ProjectError(f'Expected a {kind} profile.')
     identifier = _text(record.pop('id', None), 'profile ID')
 
-    profile = validate_profile(PROFILE_CATEGORIES[kind], record, identifier)
-    if _SURROGATE.search(profile['name']):
+    profile = parse_profile(PROFILE_CATEGORIES[kind], record, identifier)
+    if _SURROGATE.search(profile.name):
         raise ProjectError('The profile name contains an unpaired surrogate.')
 
     return profile
@@ -313,25 +322,23 @@ def _capture(value):
         if field in value:
             settings[key] = value[field]
     settings['triggerMode'] = 'free' if timing == 'free_run' else 'triggered'
-    acquisition_settings(settings)
+    capture = read_acquisition_settings(settings)
+    if capture.mode == 'single_exposure':
+        capture = replace(capture, interframe_us=None)
 
-    capture = {field: settings[key] for field, key in CAPTURE_SETTINGS.items()}
-    if capture['mode'] == 'single_exposure':
-        capture['interframe_us'] = None
     if timing == 'free_run':
-        trigger_fields = ('trigger_delay_us', 'trigger_skips')
-        if any(capture[key] is not None for key in trigger_fields):
+        if (
+            capture.trigger_delay_us is not None
+            or capture.trigger_skips is not None
+        ):
             raise ProjectError('Trigger delay and skips require hardware timing.')
-        if capture['repetition_frequency_hz'] is None:
-            capture['repetition_frequency_hz'] = 1
-    elif capture['repetition_frequency_hz'] is not None:
+        if capture.repetition_frequency_hz is None:
+            capture = replace(capture, repetition_frequency_hz=1)
+
+    elif capture.repetition_frequency_hz is not None:
         raise ProjectError('Repetition frequency requires free-run timing.')
 
-    return {
-        **capture,
-        'timing': timing,
-        'start': start,
-    }
+    return capture, start
 
 
 def _channels(value, count, choices):
@@ -356,16 +363,16 @@ def _opensync(value, capture, files):
     profile = _profile(value['profile'], 'synchronizer', files)
     trigger = _channels(
         value['trigger'],
-        profile['triggerChannels'],
+        profile.trigger_channels,
         ('disabled', 'rising', 'falling'),
     )
     gate = _channels(
         value['gate'],
-        profile['gateChannels'],
+        profile.gate_channels,
         ('disabled', 'active-high', 'active-low'),
     )
     active = sum(edge != 'disabled' for edge in trigger)
-    if active != int(capture['timing'] == 'hardware'):
+    if active != int(capture.trigger_mode == 'triggered'):
         message = (
             'Enable one trigger input for hardware timing '
             'and zero for free run.'
@@ -422,9 +429,8 @@ def _cameras(rows, files):
                     raise ProjectError('The GenTL ID conflicts with the saved camera identity.')
 
             devices.add(selector)
-            row = {**row, 'device_id': selector}
 
-        identity = (profile['adapter'], serial)
+        identity = (profile.adapter, serial)
         if identity in serials and (selector is None or serials[identity] is None):
             raise ProjectError('Provide distinct device IDs for cameras sharing a serial.')
         serials[identity] = selector
@@ -440,15 +446,19 @@ def _cameras(rows, files):
         if row['trigger_edge'] not in ('rising', 'falling'):
             raise ProjectError('Choose a rising or falling camera trigger edge.')
 
-        camera = {
-            **row,
-            'serial': serial,
-            'trigger_input': line,
-            'profile': profile,
-        }
+        camera = ResolvedCamera(
+            alias=alias,
+            serial=serial,
+            profile=profile,
+            device_id=selector,
+            pixel_format=row['pixel_format'],
+            exposure_us=exposure,
+            trigger_input=line,
+            trigger_edge=row['trigger_edge'],
+        )
         cameras.append(camera)
 
-    return sorted(cameras, key=lambda camera: camera['alias'])
+    return sorted(cameras, key=lambda camera: camera.alias)
 
 
 def resolve_experiment(document, roots, directory=None):
@@ -484,31 +494,34 @@ def resolve_experiment(document, roots, directory=None):
         destination['folder'],
     )
 
-    capture = _capture(document['capture'])
+    capture, start = _capture(document['capture'])
     with _ProfileFiles(directory) as files:
         opensync = _opensync(document['opensync'], capture, files)
         cameras = _cameras(document['cameras'], files)
         files.verify_references()
 
-    if opensync['laser_profile']['kind'] == 'diode':
-        if 'pulse_energy_percent' in document['capture']:
-            message = (
-                'Diode profiles use a fixed pulse width. Remove '
-                'pulse_energy_percent or select a flashlamp profile.'
-            )
-            raise ProjectError(message)
-        del capture['pulse_energy_percent']
+    laser = opensync['laser_profile']
+    diode = isinstance(laser, DiodeLaserProfile)
+    if diode and 'pulse_energy_percent' in document['capture']:
+        message = (
+            'Diode profiles use a fixed pulse width. Remove '
+            'pulse_energy_percent or select a flashlamp profile.'
+        )
+        raise ProjectError(message)
 
-    sequence = plan_sequence(capture, cameras, opensync)
-
+    sequence, cameras = plan_sequence(capture, cameras, opensync)
     snapshot = {
         'schema_version': version,
         'name': settings['name'],
         'image_layout': settings['imageLayout'],
         'destination': {**destination, 'path': str(folder)},
-        'capture': capture,
-        'opensync': opensync,
-        'cameras': cameras,
+        'capture': capture.as_capture(start, include_energy=not diode),
+        'opensync': {
+            **opensync,
+            'profile': opensync['profile'].as_record(),
+            'laser_profile': laser.as_record(),
+        },
+        'cameras': [camera.as_record() for camera in cameras],
         'sequence': sequence,
     }
     canonical = _canonical_numbers(snapshot)
@@ -630,54 +643,49 @@ def saved_synchronizer_selector(device, adapter):
 
 
 def _project_document(project, ids, destination, start, on_overtrigger):
-    assignments = project['cameras']
-    sync = project['synchronizer']
-    validate_cameras(assignments, ids)
-    validate_synchronizer(sync, ids, allow_legacy_inputs=True)
-    if sync['deviceId'] is None or sync['laserProfileId'] is None:
+    assignments = read_camera_assignments(project['cameras'], ids)
+    sync = read_synchronizer_assignment(
+        project['synchronizer'], ids, allow_legacy_inputs=True,
+    )
+    if sync.device_id is None or sync.laser_profile_id is None:
         raise ProjectError('Assign a synchronizer and a laser profile.')
 
-    saved_settings = project.get('acquisition', ACQUISITION_DEFAULTS)
-    settings = {**ACQUISITION_DEFAULTS, **acquisition_settings(saved_settings)}
-    capture = {field: settings[key] for field, key in CAPTURE_SETTINGS.items()}
-    laser = ids['laserProfiles'][sync['laserProfileId']]
-    if laser['kind'] == 'diode':
-        del capture['pulse_energy_percent']
-
-    if settings['triggerMode'] == 'free':
-        capture.update(
-            timing='free_run',
-            trigger_skips=None,
-            trigger_delay_us=None,
-        )
+    saved = project.get('acquisition', ACQUISITION_DEFAULTS)
+    settings = read_acquisition_settings(saved)
+    if settings.trigger_mode == 'free':
+        settings = replace(settings, trigger_skips=None, trigger_delay_us=None)
     else:
-        capture.update(timing='hardware', repetition_frequency_hz=None)
-    capture['start'] = start
+        settings = replace(settings, repetition_frequency_hz=None)
+
     if on_overtrigger is not None:
-        capture['on_overtrigger'] = on_overtrigger
+        settings = replace(settings, on_overtrigger=on_overtrigger)
+
+    laser = ids['laserProfiles'][sync.laser_profile_id]
+    capture = settings.as_capture(
+        start, include_energy=laser['kind'] != 'diode',
+    )
 
     cameras = []
     for assignment in assignments:
-        device = ids['cameraDevices'][assignment['deviceId']]
-        profile = ids['cameraProfiles'][assignment['profileId']]
+        device = ids['cameraDevices'][assignment.device_id]
+        profile = ids['cameraProfiles'][assignment.profile_id]
         # Legacy projects used Line1 in the simulator. Physical browser
         # capture requires an explicit input in the assigned profile.
         trigger_input = profile.get('triggerInput', 1)
         cameras.append(
             {
-                **camera_assignment(assignment['slot'], device, profile),
+                **camera_assignment(assignment.slot, device, profile),
                 'pixel_format': 'Mono8',
-                'exposure_us': settings['exposureUs'],
+                'exposure_us': settings.exposure_us,
                 'trigger_input': f'Line{trigger_input}',
                 'trigger_edge': 'rising',
             }
         )
 
-    sync_device = ids['devices'][sync['deviceId']]
-    profile = ids['profiles'][sync['profileId']]
+    sync_device = ids['devices'][sync.device_id]
+    profile = ids['profiles'][sync.profile_id]
     inputs = {}
-    for kind in ('trigger', 'gate'):
-        selection = sync[kind]
+    for kind, selection in (('trigger', sync.trigger), ('gate', sync.gate)):
         if isinstance(selection, str):
             count = profile[f'{kind}Channels']
             channels = ['disabled'] * count
@@ -687,7 +695,7 @@ def _project_document(project, ids, destination, start, on_overtrigger):
                 message = f'The synchronizer profile has no {kind} input.'
                 raise ProjectError(message)
             selection = channels
-        inputs[kind] = selection
+        inputs[kind] = list(selection)
 
     return {
         'schema_version': 1,
@@ -700,7 +708,7 @@ def _project_document(project, ids, destination, start, on_overtrigger):
             'device': saved_synchronizer_selector(sync_device, profile['adapter']),
             'profile': profile,
             'laser_profile': laser,
-            'outputs': sync['outputs'],
+            'outputs': list(sync.outputs),
             **inputs,
         },
     }
