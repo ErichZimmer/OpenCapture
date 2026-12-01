@@ -3,6 +3,7 @@
   "id": "camera-aca2500-60um",
   "name": "acA2500-60um",
   "adapter": "genicam",
+  "triggerInput": 1,
   "triggerDelayUs": 17,
   "triggerJitterUs": null,
   "exposureJitterUs": null,

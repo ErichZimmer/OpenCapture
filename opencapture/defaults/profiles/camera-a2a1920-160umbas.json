@@ -3,6 +3,7 @@
   "id": "camera-a2a1920-160umbas",
   "name": "a2a1920-160umBAS",
   "adapter": "genicam",
+  "triggerInput": 1,
   "triggerDelayUs": 17,
   "triggerJitterUs": null,
   "exposureJitterUs": null,
