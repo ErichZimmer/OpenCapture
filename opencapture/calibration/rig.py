@@ -280,26 +280,26 @@ class HardwareCaptureRig:
         for packet in self.camera_devices.drain_trigger_groups():
             yield self._observe(packet)
 
-        while self.software_wait:
-            packet = self._observe(self.camera_devices.poll_trigger_group())
-            if packet:
-                yield packet
-            else:
-                time.sleep(0.002)
+        if self.software_wait:
+            message = 'An acknowledged software trigger produced no group.'
+            raise SynchronizationLost(message)
 
     def _close_cameras(self):
         if not self.cameras_open:
             return
 
-        self.camera_devices.disarm_and_drain()
         restores_settings = getattr(
-            self.camera_devices, 'restores_camera_settings_on_close', False,
+            self.camera_devices,
+            'restores_camera_settings_on_close',
+            False,
         )
-        if self.original and restores_settings is not True:
-            self.camera_devices.set_exposures(self.original)
-            if self.camera_devices.exposures() != self.original:
-                message = 'The prior camera exposures could not be confirmed.'
-                raise RuntimeError(message)
+        if restores_settings is not True:
+            self.camera_devices.disarm_and_drain()
+            if self.original:
+                self.camera_devices.set_exposures(self.original)
+                if self.camera_devices.exposures() != self.original:
+                    message = 'The prior camera exposures could not be confirmed.'
+                    raise RuntimeError(message)
 
         self.camera_devices.close()
         self.original = {}

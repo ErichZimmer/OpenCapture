@@ -12,6 +12,7 @@ from uuid import uuid4
 import yaml
 
 from opencapture.__main__ import main
+from opencapture.acquisition.hardware import HardwareDevices
 from opencapture.adapters.discovery import DeviceInventory
 from opencapture.adapters.opensync import OpenSyncAdapter
 from opencapture.adapters.registry import AdapterRegistry
@@ -51,6 +52,7 @@ class SynchronizerContractTests(unittest.TestCase):
         app = create_app(
             self.root / 'projects',
             inventory=self.inventory,
+            profile_root=state.root / 'profiles',
             user_state=state,
             capture_lock=lock,
         )
@@ -208,6 +210,21 @@ class SynchronizerContractTests(unittest.TestCase):
         self.assertEqual(len(loads), 3)
         self.assertEqual(loads[0], loads[2])
         self.assertEqual(loads[1][1]['bcounter'], 60)
+
+    def test_repeated_stop_and_close_do_not_repeat_vendor_commands(self):
+        devices = HardwareDevices('bench-unit-A', adapter_class=self.vendor)
+        self.addCleanup(devices.close)
+        devices.arm_sequence()
+        devices.start()
+
+        self.assertEqual(devices.stop(), 'IDLE')
+        self.assertEqual(devices.stop(), 'IDLE')
+        devices.disarm_sequence()
+        self.assertEqual(devices.close(), 'IDLE')
+        self.assertEqual(devices.close(), 'IDLE')
+        self.assertEqual(devices.stop(), 'IDLE')
+        self.assertEqual(self.vendor.events.count(('stop',)), 1)
+        self.assertEqual(self.vendor.events.count(('close',)), 1)
 
     def test_abstract_interface_and_cleanup_after_an_exception(self):
         with self.assertRaises(TypeError):

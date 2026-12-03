@@ -10,6 +10,7 @@ class HardwareDevices:
         self.connection.__enter__()
         self.diagnostics = {}
         self.stopped = False
+        self.closed = False
 
     def program(self, plan):
         self.program_until_stopped(plan, None)
@@ -47,6 +48,7 @@ class HardwareDevices:
         return stream
 
     def arm_sequence(self):
+        self.stopped = False
         self.synchronizer.arm()
 
     def status(self):
@@ -56,9 +58,14 @@ class HardwareDevices:
         self.synchronizer.start()
 
     def stop(self):
-        status = self.synchronizer.stop()
-        self.stopped = True
-        return status
+        if self.closed:
+            return self.synchronizer.closed_status
+
+        if not self.stopped:
+            self.stop_status = self.synchronizer.stop()
+            self.stopped = True
+
+        return self.stop_status
 
     def disarm_sequence(self):
         if not self.stopped:
@@ -66,9 +73,15 @@ class HardwareDevices:
             return disarm()
 
     def close(self):
-        if self.connection is None:
-            return self.synchronizer.close()
+        if self.closed:
+            return self.synchronizer.closed_status
 
-        connection, self.connection = self.connection, None
-        connection.__exit__(None, None, None)
+        if self.connection is None:
+            # A failed context exit consumes the generator.
+            self.synchronizer.closed_status = self.synchronizer.close()
+        else:
+            connection, self.connection = self.connection, None
+            connection.__exit__(None, None, None)
+
+        self.closed = True
         return self.synchronizer.closed_status

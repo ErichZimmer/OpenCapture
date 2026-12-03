@@ -20,6 +20,9 @@ class ProjectAPITests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name) / "projects"
+        self.enterContext(mock.patch.dict(os.environ))
+        os.environ.pop('OPENCAPTURE_PROFILE_ROOT', None)
+
         self.app = create_app(self.root)
         self.client = self.app.test_client()
         self.url = "/api/projects/jet-experiment"

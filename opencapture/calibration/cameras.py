@@ -226,7 +226,11 @@ class CalibrationCameras:
         del self.adapters[device]
 
     def close(self):
-        self.disarm_and_drain()
-        with ExitStack() as cleanup:
-            for device in self.adapters:
-                cleanup.callback(self._close_session, device)
+        try:
+            self.disarm_and_drain()
+        finally:
+            # A failed stream may still own callbacks on its borrowed camera.
+            with ExitStack() as cleanup:
+                for device in self.adapters:
+                    if device not in self.streams:
+                        cleanup.callback(self._close_session, device)

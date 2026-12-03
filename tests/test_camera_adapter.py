@@ -13,6 +13,7 @@ import imageio.v3 as iio
 import yaml
 from PIL import Image
 
+from fixtures.camera_bench import PatternStream
 from opencapture.__main__ import main
 from opencapture.adapters.camera import CameraAdapter
 from opencapture.adapters.discovery import DeviceInventory
@@ -54,8 +55,11 @@ class CameraAdapterTests(unittest.TestCase):
         self.lock = self.root / 'host.lock'
         inventory = DeviceInventory(self.lock, self.registry)
         self.client = create_app(
-            self.root / 'projects', user_state=self.state,
-            inventory=inventory, capture_lock=self.lock,
+            self.root / 'projects',
+            profile_root=self.state.root / 'profiles',
+            user_state=self.state,
+            inventory=inventory,
+            capture_lock=self.lock,
         ).test_client()
 
     def install(self, name, source):
@@ -379,6 +383,44 @@ class CameraAdapterTests(unittest.TestCase):
         self.assertFalse(clock.events)
         self.json(self.client.post(cal + '/start', json=start))
         self.json(self.client.post(cal + '/stop', json={}))
+
+    def test_failed_stream_retains_only_its_borrowed_camera(self):
+        url, _ = self.project()
+        cal = url + '/calibration/' + str(uuid4())
+        self.json(self.client.post(cal, json={}))
+        self.addCleanup(self.client.post, cal + '/close', json={})
+
+        north = self.drivers['north']
+        south = self.drivers['south']
+        close = PatternStream.close
+
+        def fail_north(stream):
+            if stream.slot == 'cam0':
+                raise OSError('busy')
+            close(stream)
+
+        start = {'mode': 'triggered', 'rate': 1}
+        self.json(self.client.post(cal + '/start', json=start))
+        north.events.clear()
+        south.events.clear()
+        with patch.object(PatternStream, 'close', fail_north):
+            reply = self.client.post(cal + '/stop', json={})
+            self.assertEqual(reply.status_code, 503)
+            self.assertIn('busy', reply.get_json()['error'])
+
+        self.assertFalse(north.events)
+        self.assertEqual(south.events, [
+            ('close stream', 'cam1'),
+            ('close session', 300),
+        ])
+        south.events.clear()
+        stopped = self.json(self.client.post(cal + '/stop', json={}))
+        self.assertEqual(stopped['state'], 'idle')
+        self.assertFalse(south.events)
+        self.assertEqual(north.events, [
+            ('close stream', 'cam0'),
+            ('close session', 300),
+        ])
 
     def test_previously_deployed_adapters_load_from_the_registry(self):
         self.install('old-genicam', (

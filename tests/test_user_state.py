@@ -341,6 +341,7 @@ class UserStateTests(unittest.TestCase):
         catalog = registry.save('bench', 'Bench adapter', 1, source)
         client = create_app(
             self.home / 'projects',
+            profile_root=state.root / 'profiles',
             user_state=state,
             inventory=Mock(),
         ).test_client()
