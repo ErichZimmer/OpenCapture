@@ -9,6 +9,7 @@ class HardwareDevices:
         self.connection = self.synchronizer.open(selector)
         self.connection.__enter__()
         self.diagnostics = {}
+        self.stopped = False
 
     def program(self, plan):
         self.program_until_stopped(plan, None)
@@ -29,6 +30,7 @@ class HardwareDevices:
         self.load_timing(plan['sequence'], stop_requested)
 
     def load_timing(self, sequence, stop_requested=None):
+        self.stopped = False
         self.synchronizer.cancelled = stop_requested
         self.synchronizer.load(sequence['clock_params'], sequence['pulse_params'])
 
@@ -54,10 +56,14 @@ class HardwareDevices:
         self.synchronizer.start()
 
     def stop(self):
-        return self.synchronizer.stop()
+        status = self.synchronizer.stop()
+        self.stopped = True
+        return status
 
     def disarm_sequence(self):
-        return self.synchronizer.stop()
+        if not self.stopped:
+            disarm = getattr(self.synchronizer, 'disarm_sequence', self.stop)
+            return disarm()
 
     def close(self):
         if self.connection is None:

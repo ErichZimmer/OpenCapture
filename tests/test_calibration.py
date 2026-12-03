@@ -334,7 +334,8 @@ class CalibrationTests(unittest.TestCase):
                     'port': 'COM5',
                 }
                 scan.return_value = ([initial], [])
-                connect = Mock(side_effect=[first, returned])
+                readback = SerialFixture()
+                connect = Mock(side_effect=[readback, first, returned])
                 self.enterContext(patch('opencapture.adapters.opensync.Serial', connect))
                 sync = CalibrationSynchronizer(wiring, catalog)
                 basler = Mock()
@@ -355,6 +356,9 @@ class CalibrationTests(unittest.TestCase):
                 url = self.prefix + str(uuid4())
                 try:
                     self.assertEqual(client.post(url, json={}).status_code, 200)
+                    self.assertFalse(readback.is_open)
+                    basler.close.assert_called_once()
+                    basler.reset_mock()
                     start = {'mode': 'triggered', 'rate': 1}
                     opened = client.post(url + '/start', json=start)
                     self.assertEqual(opened.status_code, 200, opened.get_json())
@@ -380,8 +384,8 @@ class CalibrationTests(unittest.TestCase):
                         self.assertEqual(stopped.status_code, 503, stopped.get_json())
                         state = client.get(url).get_json()
                         self.assertEqual(state['state'], 'fault')
-                        self.assertEqual(connect.call_count, 1)
-                        basler.close.assert_not_called()
+                        self.assertEqual(connect.call_count, 2)
+                        basler.close.assert_called_once()
                         with self.assertRaises(Timeout):
                             capture_host_lock(self.host_lock).acquire()
 
@@ -394,7 +398,7 @@ class CalibrationTests(unittest.TestCase):
                         self.assertFalse(returned.is_open)
 
                     opened_ports = [call.args[0] for call in connect.call_args_list]
-                    self.assertEqual(opened_ports, ['COM5', 'COM23'])
+                    self.assertEqual(opened_ports, ['COM5', 'COM5', 'COM23'])
                     self.assertEqual(returned.history[0], '*IDN?')
                     self.assertEqual(returned.history.count(':DEV:STOP'), 1)
                     self.assertNotIn(':DEV:START', returned.history)
@@ -410,12 +414,17 @@ class CalibrationTests(unittest.TestCase):
         rig = HardwareCaptureRig(workspace, basler, sync)
         original = {"camera-device-01": 115.0, "camera-device-02": 275.0}
         changed = dict.fromkeys(original, 300.0)
-        basler.exposures.side_effect = [original, changed, original]
+        current = original.copy()
+        basler.exposures.side_effect = current.copy
+        basler.set_exposures.side_effect = current.update
         basler.exposure_limits.return_value = dict.fromkeys(original, (10, 1000))
         sync.supports_trigger = True
         sync.rate_limits.return_value = (.1, 30)
         rig.open()
         rig.set_exposures(changed)
+        self.assertEqual(current, original)
+        self.assertEqual(rig.exposures, changed)
+        basler.reset_mock()
         rig.start("triggered", 1)
         sync.prepare_camera_triggers.assert_called_once_with(rig.cameras, "triggered", 1)
         basler.arm.assert_called_once_with(rig.cameras)

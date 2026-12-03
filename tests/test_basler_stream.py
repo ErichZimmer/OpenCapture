@@ -38,6 +38,10 @@ class BaslerStreamTests(unittest.TestCase):
     def setUp(self):
         self.sdk = Mock()
         self.camera = Mock()
+        self.camera.IsGrabbing.side_effect = lambda: (
+            self.camera.StartGrabbing.call_count
+            > self.camera.StopGrabbing.call_count
+        )
         self.sdk.InstantCamera.return_value = self.camera
         factory = self.sdk.TlFactory.GetInstance.return_value
         other = Mock()
@@ -278,7 +282,6 @@ class BaslerStreamTests(unittest.TestCase):
         calls[operation].side_effect = stall
         if operation == 'restore':
             self.camera.ExposureMode.SetValue = Mock(side_effect=OSError('feature failed'))
-        self.camera.IsGrabbing.side_effect = lambda: self.camera.StartGrabbing.called
         self.camera.GetGrabResultWaitObject.return_value.Wait.return_value = False
         if operation == 'retrieve':
             result = Mock()
@@ -413,6 +416,58 @@ class BaslerStreamTests(unittest.TestCase):
         self.assertTrue(stream.requires_complete_sequence)
         self.assertTrue(stream.diagnostics['overtrigger_supported'])
 
+    def test_callback_cleanup_retries_before_releasing_camera(self):
+        self.sdk.CameraEventHandler = object
+        self.camera.EventSelector = Feature('FrameStartOvertrigger')
+        self.camera.EventSelector.Symbolics = ['FrameStartOvertrigger']
+        self.camera.GetNodeMap.return_value.GetNode.side_effect = {
+            'EventSelector': self.camera.EventSelector,
+        }.get
+
+        for borrowed in (False, True):
+            with self.subTest(borrowed=borrowed):
+                self.camera.reset_mock()
+                self.sdk.FeaturePersistence.Load.reset_mock()
+                self.camera.EventNotification = Feature('Off')
+                stream = BaslerStream(
+                    self.assignment,
+                    ('A', 'B'),
+                    self.sdk,
+                    camera=self.camera if borrowed else None,
+                )
+                self.addCleanup(stream.close)
+                if borrowed:
+                    # Fail after registration but before StartGrabbing.
+                    self.camera.EventNotification.Symbolics = ['Off']
+                    with self.assertRaisesRegex(RuntimeError, 'EventNotification'):
+                        stream.arm()
+                else:
+                    stream.arm()
+                    reading = stream.begin_read()
+
+                register = self.camera.RegisterCameraEventHandler
+                handler, node = register.call_args.args[:2]
+                unregister = self.camera.DeregisterCameraEventHandler
+                unregister.side_effect = [False, True]
+                with self.assertRaisesRegex(RuntimeError, 'handler removal'):
+                    stream.close()
+
+                if not borrowed:
+                    self.assertTrue(reading.done())
+                    self.camera.StopGrabbing.assert_called_once()
+                self.assertIs(stream.handler, handler)
+                self.assertIs(stream.camera, self.camera)
+                unregister.assert_called_once_with(handler, node)
+                self.sdk.FeaturePersistence.Load.assert_not_called()
+                self.camera.Close.assert_not_called()
+
+                stream.close()
+                stream.close()
+                self.assertEqual(unregister.call_count, 2)
+                self.assertIsNone(stream.handler)
+                self.assertIsNone(stream.camera)
+                self.assertEqual(self.camera.Close.call_count, int(not borrowed))
+
     def test_calibration_uses_assigned_frame_start_stream_and_drains(self):
         self.sdk.CameraEventHandler = object
         self.camera.CounterEventSource = Feature('FrameStart', ['FrameStart'])
@@ -426,9 +481,6 @@ class BaslerStreamTests(unittest.TestCase):
         self.camera.ExposureTime.Value = 300
         self.camera.ExposureTime.Min = 10
         self.camera.ExposureTime.Max = 1000
-        self.camera.IsGrabbing.side_effect = lambda: (
-            self.camera.StartGrabbing.call_count > self.camera.StopGrabbing.call_count
-        )
         del self.camera.CounterValue
         del self.camera.CounterEventActivation
 
@@ -460,13 +512,24 @@ class BaslerStreamTests(unittest.TestCase):
             self.camera.ExposureTime.SetValue(300)
 
         self.sdk.FeaturePersistence.Load.side_effect = restore
-        with (
-            patch.dict(sys.modules, pypylon=SimpleNamespace(pylon=self.sdk)),
-            patch('opencapture.adapters.opensync.Serial', return_value=port),
-            patch('opencapture.adapters.opensync.scan_opensync', return_value=([detected], [])),
-        ):
-            rig = hardware_rig_factory()(workspace)
-            rig.open()
+
+        def connect(*args, **kwargs):
+            port.is_open = True
+            return port
+
+        self.enterContext(
+            patch.dict(sys.modules, pypylon=SimpleNamespace(pylon=self.sdk))
+        )
+        self.enterContext(
+            patch('opencapture.adapters.opensync.Serial', side_effect=connect)
+        )
+        self.enterContext(patch(
+            'opencapture.adapters.opensync.scan_opensync',
+            return_value=([detected], []),
+        ))
+        rig = hardware_rig_factory()(workspace)
+        rig.open()
+        self.assertFalse(port.is_open)
 
         self.addCleanup(rig.close)
         rig.set_exposures({device: 400})
@@ -501,7 +564,14 @@ class BaslerStreamTests(unittest.TestCase):
         self.assertEqual(frames[device]['image'].getpixel((0, 0)), 500)
 
         rig.stop()
+        rig.stop()
+        self.assertFalse(port.is_open)
+        self.assertEqual(self.camera.ExposureTime.Value, 300)
+        self.camera.AcquisitionStop.Execute.assert_called_once()
+        self.camera.DeregisterCameraEventHandler.assert_called_once()
+
         rig.start('triggered', 1)
+        self.assertEqual(self.camera.ExposureTime.Value, 400)
         self.assertEqual(port.values[':PULS0:TRIG:MOD'], 'TRIG')
         result.ChunkCounterValue.SetValue(90)
         result.Array[0, 0] = 1200

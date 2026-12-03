@@ -806,7 +806,11 @@ class _Run:
                 and monotonic() >= self.terminal_drain_deadline
             )
             cutoff = getattr(camera.stream, 'stop_accepting_triggers', None)
-            stop_input = not self.source_quiet or grace_elapsed
+            stop_input = (
+                self.stop_requested.is_set()
+                or not self.source_quiet
+                or grace_elapsed
+            )
             if cutoff is not None and stop_input and not camera.cutoff_started:
                 camera.cutoff_started = True
                 camera.cutoff = start_device_operation(

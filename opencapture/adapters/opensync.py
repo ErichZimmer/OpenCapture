@@ -407,13 +407,18 @@ class OpenSyncAdapter(SynchronizerAdapter):
                 return self.cleanup_status
 
     def _close_serial_port(self):
-        self.port = None
         self.session.close()
+        # ExitStack consumes its callback even when port.close() raises.
+        if self.port is not None and self.port.is_open:
+            self.port.close()
+        self.port = None
 
     def _stop_connected_sequence(self):
         status = self.status()
-        if status not in (*QUIESCENT, 'ABORT_REQUESTED', 'ABORTING'):
+        armed_idle = self.armed and status == 'IDLE'
+        if armed_idle or status not in (*QUIESCENT, 'ABORT_REQUESTED', 'ABORTING'):
             self._request_stop()
+            status = self.status()
 
         deadline = time.monotonic() + 4
         while status not in QUIESCENT:

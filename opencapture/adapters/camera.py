@@ -46,8 +46,9 @@ class CameraStream(Protocol):
 
     Optional hooks include verify_ready() just before synchronizer arm,
     begin_read() for one outstanding asynchronous SDK read, and
-    finish_by(deadline) for bounded transfer. A stream that can confirm
-    frame identity only after comparing final counts sets
+    stop_accepting_triggers() to stop exposures without dropping queued
+    frames. finish_by(deadline) allows bounded transfer. A stream that
+    can confirm frame identity only after comparing final counts sets
     requires_complete_sequence. Multi-camera calibration streams set
     identifies_trigger_edges when they can identify each common trigger.
     """

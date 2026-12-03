@@ -128,6 +128,50 @@ class FiniteHardwareTests(unittest.TestCase):
                 self.assertNotIn(':DEV:STOP', port.history)
                 self.assertFalse(port.is_open)
 
+    def test_stop_aborts_armed_or_running_sequence_once(self):
+        for running in (False, True):
+            with self.subTest(running=running):
+                port = FirmwarePort()
+                with patch(
+                    'opencapture.adapters.opensync.Serial',
+                    return_value=port,
+                ):
+                    devices = HardwareDevices(
+                        'opensync:XYZ',
+                        adapter_class=OpenSyncAdapter,
+                    )
+                    self.addCleanup(devices.close)
+                    devices.program(self.plan())
+                    devices.arm_sequence()
+                    if running:
+                        devices.start()
+
+                    devices.stop()
+                    devices.stop()
+                    devices.disarm_sequence()
+                    devices.close()
+                    devices.close()
+
+                self.assertEqual(port.history.count(':DEV:STOP'), 1)
+                self.assertEqual(port.history[-1], ':PULS0:STAT 0')
+                self.assertFalse(port.is_open)
+
+    def test_failed_port_close_keeps_the_handle_for_retry(self):
+        port = FirmwarePort()
+        with patch('opencapture.adapters.opensync.Serial', return_value=port):
+            devices = HardwareDevices(
+                'opensync:XYZ',
+                adapter_class=OpenSyncAdapter,
+            )
+            self.addCleanup(devices.close)
+            with patch.object(port, 'close', side_effect=OSError('busy')):
+                with self.assertRaisesRegex(OSError, 'busy'):
+                    devices.close()
+
+            self.assertTrue(port.is_open)
+            devices.close()
+            self.assertFalse(port.is_open)
+
     def test_unterminated_scpi_replies_preserve_partial_bytes_and_release_port(self):
         for slow in (False, True):
             with self.subTest(slow=slow):

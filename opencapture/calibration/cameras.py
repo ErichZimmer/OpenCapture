@@ -195,6 +195,11 @@ class CalibrationCameras:
         deadline = time.monotonic() + self.transfer_timeout
         self.finishing = True
         for stream in self.streams.values():
+            cutoff = getattr(stream, 'stop_accepting_triggers', None)
+            if cutoff is not None:
+                cutoff()
+
+        for stream in self.streams.values():
             finish_by = getattr(stream, 'finish_by', None)
             if finish_by is None:
                 stream.finish()
@@ -202,11 +207,12 @@ class CalibrationCameras:
                 finish_by(deadline)
 
         while len(self.drained) < len(self.streams):
+            expired = time.monotonic() >= deadline
             packet = self.poll_trigger_group()
             if packet is not None:
                 yield packet
             elif len(self.drained) < len(self.streams):
-                if time.monotonic() >= deadline:
+                if expired:
                     raise SynchronizationLost('Timed out draining the calibration cameras.')
                 time.sleep(0.002)
 

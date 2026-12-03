@@ -261,8 +261,8 @@ class CalibrationService:
             self._report(error)
 
     def _release(self):
-        self.owner = None
         self.host.release()
+        self.owner = None
 
     def _close(self):
         if self.ready and self.state in ('timed', 'triggered'):
@@ -272,8 +272,6 @@ class CalibrationService:
         self._release()
 
     def _finish(self):
-        previous_error = self.error_id
-
         try:
             if self.state in ('timed', 'triggered'):
                 for packet in self.rig.finish_groups():
@@ -283,9 +281,6 @@ class CalibrationService:
 
         self.state = 'idle'
         self.last_frames = {}
-
-        if self.error_id > previous_error:
-            raise ProjectError(self.error, 409)
 
     def action(self, project_id, token, action, data):
         with self.guard:
@@ -304,8 +299,6 @@ class CalibrationService:
                         self._close()
                         return {'state': 'closed'}
                     self._finish()
-                except ProjectError:
-                    raise
                 except Exception as error:
                     self.state = 'fault'
                     self._report(error)
@@ -364,7 +357,12 @@ class CalibrationService:
         if exposure_changed:
             if self.state != 'idle':
                 raise ProjectError('Stop acquisition to change a camera exposure.', 409)
-            self.rig.set_exposures(exposures)
+            try:
+                self.rig.set_exposures(exposures)
+            except Exception as error:
+                self.state = 'fault'
+                self._report(error)
+                raise ProjectError(self.error, 503) from error
 
         self.requested_exposures = exposures.copy()
         self.z = z
@@ -405,7 +403,12 @@ class CalibrationService:
 
             device = camera['deviceId']
             if self.state == 'idle':
-                return self.rig.preview(device)
+                try:
+                    return self.rig.preview(device)
+                except Exception as error:
+                    self.state = 'fault'
+                    self._report(error)
+                    raise ProjectError(self.error, 503) from error
 
             frame = self.last_frames.get(device)
             return frame['image'] if frame else None
