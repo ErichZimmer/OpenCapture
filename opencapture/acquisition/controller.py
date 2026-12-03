@@ -24,6 +24,7 @@ from uuid import uuid4
 from filelock import Timeout
 
 from ..adapters.camera import DEFAULT_DRAIN_TIMEOUT, CameraStream, Frame, StreamEvent
+from ..adapters.synchronizer import SynchronizerOpenError
 from ..dataset import RunDataset
 from ..host import capture_host_lock, start_device_operation
 from ..validation import ProjectError, settings_changes
@@ -1820,13 +1821,16 @@ class AcquisitionController:
 
         try:
             run.acquire(image_layout)
+        except SynchronizerOpenError as error:
+            run.unclosed_devices.append(error.adapter)
+            run.fault(str(error))
         except Exception as error:
             run.fault(str(error) or type(error).__name__)
         finally:
             if run.state != 'Draining':
                 run.transition('Draining')
 
-            if not run.drain_deferred:
+            if not run.drain_deferred and not run.unclosed_devices:
                 run.close_capture_devices()
             elif any(camera.arming or camera.cutoff or camera.reading for camera in run.cameras):
                 drained = [camera for camera in run.cameras if camera.drained and camera.stream]
@@ -1973,6 +1977,8 @@ class AcquisitionController:
                 try:
                     run.devices = opening.result()
                 except Exception as error:
+                    if isinstance(error, SynchronizerOpenError):
+                        run.unclosed_devices.append(error.adapter)
                     run.fault(f'Synchronizer connection failed: {error}')
                     run.outcome = 'failure'
                 else:

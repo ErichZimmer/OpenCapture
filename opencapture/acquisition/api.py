@@ -19,6 +19,7 @@ from flask import Blueprint, jsonify, send_file
 from PIL import Image
 
 from ..adapters.registry import selected_synchronizer
+from ..adapters.synchronizer import SynchronizerOpenError
 from ..dataset import open_dataset_input
 from ..experiment import load_project_plan
 from ..host import capture_host_lock, start_device_operation
@@ -64,6 +65,9 @@ class IdleApply:
                 self.devices.program(plan)
             else:
                 self.devices.load_timing(plan['sequence'], self.cancelled)
+        except SynchronizerOpenError as error:
+            self.devices = error.adapter
+            self.error = str(error)
         except Exception as error:
             self.error = str(error) or type(error).__name__
         finally:
