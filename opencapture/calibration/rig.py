@@ -214,8 +214,9 @@ class HardwareCaptureRig:
         self.camera_devices.set_exposures(self.exposures)
         self.exposures = self.camera_devices.exposures().copy()
 
-        self.sequence_pending = True
+        # The adapter owns cleanup of a partially loaded sequence.
         self.synchronizer.prepare_camera_triggers(self.cameras, mode, rate)
+        self.sequence_pending = True
         self.camera_devices.arm(self.cameras)
         self.synchronizer.start()
 

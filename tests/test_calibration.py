@@ -289,8 +289,7 @@ class CalibrationTests(unittest.TestCase):
             metadata = db.execute("SELECT metadata FROM captures WHERE state='saved'").fetchone()[0]
         self.assertEqual(json.loads(metadata), group)
 
-    @patch('opencapture.adapters.opensync.scan_opensync')
-    def test_stop_and_exit_recover_a_stale_pico_handle(self, scan):
+    def pico_client(self):
         project_url = '/api/projects/jet-experiment'
         workspace = self.client.get(project_url).get_json()
         project = workspace['project']
@@ -316,6 +315,78 @@ class CalibrationTests(unittest.TestCase):
             'profiles': [{'id': assignment['profileId'], 'adapter': 'opensync'}],
         }
 
+        sync = CalibrationSynchronizer(wiring, catalog)
+        basler = Mock()
+        basler.exposures.return_value = {camera_id: 300.0}
+        basler.exposure_limits.return_value = {camera_id: (10, 1000)}
+        basler.poll_trigger_group.return_value = None
+        basler.drain_trigger_groups.return_value = ()
+
+        def rig_factory(records):
+            return HardwareCaptureRig(records, basler, sync)
+
+        app = create_app(
+            self.root / 'projects',
+            capture_rig=rig_factory,
+            capture_lock=self.host_lock,
+        )
+        return app.test_client(), basler, sync
+
+    @patch('opencapture.adapters.opensync.scan_opensync')
+    def test_failed_load_releases_stale_port_and_allows_restart(self, scan):
+        self.client, basler, _ = self.pico_client()
+        camera_id = self.cameras[0]['deviceId']
+        readback, stale, returned = [SerialFixture() for _ in range(3)]
+        connect = Mock(side_effect=[readback, stale, returned])
+        self.enterContext(patch('opencapture.adapters.opensync.Serial', connect))
+        device = {
+            'id': 'opensync:S123',
+            'serial': 'S123',
+            'identity': stale.values['*IDN'],
+            'port': 'COM5',
+        }
+        scan.return_value = ([device], [])
+        self.good('', {'saveTiffs': True})
+        basler.reset_mock()
+
+        read = stale.read
+
+        def disconnect_during_load(size):
+            # Open checks idle first. Load checks again before programming.
+            if stale.history.count(':DEV:STAT?') >= 2:
+                return b''
+            return read(size)
+
+        start = {'mode': 'triggered', 'rate': 1}
+        with patch.object(stale, 'read', disconnect_during_load):
+            failed = self.post('start', start)
+            self.assertEqual(failed.status_code, 503, failed.json)
+            self.assertEqual(self.client.get(self.url).json['state'], 'fault')
+            self.assertEqual(stale.history.count(':DEV:STAT?'), 2)
+            self.assertFalse(stale.is_open)
+            basler.close.assert_called_once()
+            self.assertEqual(self.good('stop')['state'], 'idle')
+
+        scan.return_value = ([{**device, 'port': 'COM23'}], [])
+        self.good('start', start)
+        self.assertEqual(connect.call_args.args[0], 'COM23')
+        frame = {
+            'triggerId': 1,
+            'exposureUs': 300.0,
+            'image': Image.new('L', (8, 8), 1),
+        }
+        basler.drain_trigger_groups.return_value = [(1, {camera_id: frame})]
+        stopped = self.good('stop')
+        self.assertEqual(stopped['state'], 'idle')
+        self.assertEqual(len(stopped['groups']), 1)
+        self.assertEqual(returned.history.count(':DEV:STOP'), 1)
+        self.assertFalse(returned.is_open)
+        self.good('close')
+        with capture_host_lock(self.host_lock):
+            self.assertEqual(basler.close.call_count, 2)
+
+    @patch('opencapture.adapters.opensync.scan_opensync')
+    def test_stop_and_exit_recover_a_stale_pico_handle(self, scan):
         for returns_on_stop in (True, False):
             with self.subTest(returns_on_stop=returns_on_stop):
                 first, returned = SerialFixture(), SerialFixture()
@@ -337,22 +408,7 @@ class CalibrationTests(unittest.TestCase):
                 readback = SerialFixture()
                 connect = Mock(side_effect=[readback, first, returned])
                 self.enterContext(patch('opencapture.adapters.opensync.Serial', connect))
-                sync = CalibrationSynchronizer(wiring, catalog)
-                basler = Mock()
-                basler.exposures.return_value = {camera_id: 300.0}
-                basler.exposure_limits.return_value = {camera_id: (10, 1000)}
-                basler.poll_trigger_group.return_value = None
-                basler.drain_trigger_groups.return_value = ()
-
-                def rig_factory(records):
-                    return HardwareCaptureRig(records, basler, sync)
-
-                app = create_app(
-                    self.root / 'projects',
-                    capture_rig=rig_factory,
-                    capture_lock=self.host_lock,
-                )
-                client = app.test_client()
+                client, basler, sync = self.pico_client()
                 url = self.prefix + str(uuid4())
                 try:
                     self.assertEqual(client.post(url, json={}).status_code, 200)
