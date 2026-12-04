@@ -271,7 +271,7 @@ export function mountWorkspace(element, actions) {
     const saveTiffs = controls.namedItem('save-tiffs');
     const sendLive = controls.namedItem('send-live');
     const sampleCountLabel = form.querySelector('#samples-label');
-    const submit = form.querySelector('#sample-result-button');
+    const primary = form.querySelector('#sample-result-button');
     const save = form.querySelector('#capture-save');
     const apply = form.querySelector('#capture-apply');
     const startMode = form.querySelector('#capture-start-mode');
@@ -279,7 +279,8 @@ export function mountWorkspace(element, actions) {
     const keepIncomplete = nav.querySelector('[data-command="keep-incomplete-capture"]');
     const capture = bindCapture(
         element,
-        submit,
+        primary,
+        saveAcquisition,
         function refreshSavedImages() {
             return folders?.images();
         }
@@ -408,6 +409,19 @@ export function mountWorkspace(element, actions) {
         return draft;
     }
 
+    function setSavingAcquisition(saving) {
+        savingAcquisition = saving;
+        // Stop must stay reachable even if a settings or Start response stalls.
+        for (const control of form.elements) {
+            if (control !== primary) {
+                control.inert = saving;
+            }
+        }
+
+        continueOnFault.disabled = !snapshot || saving;
+        keepIncomplete.disabled = !snapshot || saving;
+    }
+
     async function saveAcquisition(trigger) {
         if (!acquisitionProject || savingAcquisition || !form.reportValidity()) {
             return;
@@ -416,10 +430,7 @@ export function mountWorkspace(element, actions) {
         const draft = readAcquisition();
         const previousStatus = status.textContent;
 
-        savingAcquisition = true;
-        form.inert = true;
-        continueOnFault.disabled = true;
-        keepIncomplete.disabled = true;
+        setSavingAcquisition(true);
         status.textContent = 'Saving acquisition settings…';
 
         let saved;
@@ -436,7 +447,7 @@ export function mountWorkspace(element, actions) {
                 status.textContent = 'Project saved. Sending to synchronizer…';
                 const ready = await showApply(saved, draft.start, trigger);
                 status.textContent = ready ? 'Project saved. Settings accepted.' : 'Project saved. Send failed.';
-            } else if (trigger === submit) {
+            } else if (trigger === primary) {
                 if (draft.saveTiffs) {
                     await capture.start(saved, draft.start);
                 } else {
@@ -454,10 +465,7 @@ export function mountWorkspace(element, actions) {
                 await showError('Capture setup failed', error, trigger);
             }
         } finally {
-            savingAcquisition = false;
-            form.inert = !snapshot;
-            continueOnFault.disabled = !snapshot;
-            keepIncomplete.disabled = !snapshot;
+            setSavingAcquisition(false);
         }
     }
 
@@ -561,18 +569,11 @@ export function mountWorkspace(element, actions) {
         return saveAcquisition(apply);
     });
 
-    submit.addEventListener('click', function startCapture(event) {
-        // Keyboard activation synthesizes a click with no pointer click count.
-        if (event.detail > 0) {
-            return saveAcquisition(submit);
-        }
-    });
-
     syncCaptureControls();
 
     return function renderWorkspace(next, reloadAcquisition = false) {
         layout.inert = false;
-        form.inert = !next || savingAcquisition;
+        form.inert = !next;
         continueOnFault.disabled = !next || savingAcquisition;
         keepIncomplete.disabled = !next || savingAcquisition;
         element.querySelector('.ws-sample-label').hidden = !next?.demo;
@@ -628,7 +629,6 @@ export function mountWorkspace(element, actions) {
         renderDeviceFiles(tree.querySelector('.ws-device-files'), next.project.cameras, synchronizer);
 
         const hasCamera = next.project.cameras.length > 0 && next.demo;
-        submit.title = 'Save project settings and start a finite capture with Save TIFFs selected';
         resultItem.setAttribute('aria-disabled', String(!hasCamera));
         resultItem.title = hasCamera ? 'View an illustrative capture result' : 'Assign a sample camera to preview a capture.';
 

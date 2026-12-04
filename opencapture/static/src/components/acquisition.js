@@ -59,7 +59,7 @@ export async function showPiv(trigger) {
     }
 }
 
-export function bindCapture(element, start, refreshSavedImages) {
+export function bindCapture(element, primary, saveAcquisition, refreshSavedImages) {
     const panel = element.querySelector('#capture-progress');
     const repairs = document.createElement('div');
     panel.after(repairs);
@@ -72,23 +72,40 @@ export function bindCapture(element, start, refreshSavedImages) {
     let active;
     let timer;
     let generation = 0;
+    let pressedStop = false;
+    let stopError = '';
 
-    function draw(run) {
+    function draw(run, requestingStop = false) {
+        if (active?.run_id !== run?.run_id) {
+            stopError = '';
+        }
+
         panel.hidden = !run;
         active = run;
+        const running = run && run.state !== 'Finalized';
         const needsCleanup = run?.cleanup_required || run?.report_pending;
-        start.disabled = Boolean(
-            run && (run.state !== 'Finalized' || run.cleanup_required || run.review_pending)
-        );
+        const draining = running && (run.stop_requested || run.state === 'Draining');
+        const stopping = requestingStop || draining;
+
+        stop.hidden = !running && !needsCleanup;
+        stop.disabled = Boolean(stopping);
+        stop.textContent = needsCleanup ? 'Retry cleanup' : 'Stop Capture';
+        if (stopping) {
+            stop.textContent = 'Stopping…';
+        }
+
+        primary.textContent = stop.hidden ? 'Start Capture' : stop.textContent;
+        primary.title = stop.hidden
+            ? 'Save project settings and start a finite capture with Save TIFFs selected'
+            : stop.textContent;
+        primary.disabled = stop.hidden ? Boolean(run?.review_pending) : stop.disabled;
         if (!run) {
             return;
         }
 
-        state.textContent = progressText(run);
+        state.textContent = [stopping && 'Stopping', progressText(run), stopError]
+            .filter(Boolean).join(' · ');
         folder.textContent = run.output_directory ?? '';
-        stop.hidden = run.state === 'Finalized' && !needsCleanup;
-        stop.disabled = false;
-        stop.textContent = needsCleanup ? 'Retry cleanup' : 'Stop Capture';
         review.hidden = !run.review_pending || needsCleanup;
         image.hidden = !run.image_folder;
         if (run.image_folder) {
@@ -201,38 +218,71 @@ export function bindCapture(element, start, refreshSavedImages) {
             if (version === generation) {
                 panel.hidden = false;
                 const awaiting = token && error.status === 404;
-                state.textContent = awaiting ? 'Awaiting capture host' : error.message;
-                if (awaiting && active?.run_id === token) {
-                    stop.disabled = false;
+                if (active) {
+                    draw(active);
                 }
+
+                if (!awaiting) {
+                    state.textContent = [active && state.textContent, error.message]
+                        .filter(Boolean).join(' · ');
+                }
+
                 timer = setTimeout(restore, 500);
             }
         }
     }
 
-    stop.addEventListener(
-        'click',
-        async function stopCapture() {
-            if (!active) {
+    async function stopCapture(event) {
+        if (stop.hidden || stop.disabled) {
+            return;
+        }
+
+        const trigger = event.currentTarget;
+        const token = active.run_id;
+        const version = ++generation;
+        clearTimeout(timer);
+        stopError = '';
+        draw(active, true);
+
+        try {
+            const run = await request(capturePath(project) + '/' + token + '/stop', 'POST', {});
+            if (version !== generation) {
                 return;
             }
 
-            const token = active.run_id;
-            const version = ++generation;
-            clearTimeout(timer);
-            try {
-                await request(capturePath(project) + '/' + token + '/stop', 'POST', {});
-                if (version === generation) {
-                    await restore();
-                }
-            } catch (error) {
-                if (version === generation) {
-                    void restore();
-                    await showError('Capture stop could not be confirmed', error, stop);
-                }
+            if (run?.run_id !== token) {
+                throw new Error('The capture host did not confirm the run ID.');
+            }
+
+            draw(run);
+            await restore();
+        } catch (error) {
+            if (version === generation) {
+                stopError = error.message;
+                draw(active);
+                void restore();
+                await showError('Capture stop could not be confirmed', error, trigger);
             }
         }
-    );
+    }
+
+    stop.addEventListener('click', stopCapture);
+
+    // A run may finish between pressing Stop and releasing the pointer.
+    primary.addEventListener('pointerdown', function rememberAction() {
+        pressedStop = !stop.hidden;
+    });
+
+    primary.addEventListener('click', function actOnCapture(event) {
+        if (!stop.hidden) {
+            return stopCapture(event);
+        }
+
+        // Keyboard activation synthesizes a click with no pointer click count.
+        if (event.detail === 1 && !pressedStop && !primary.disabled) {
+            return saveAcquisition(primary);
+        }
+    });
 
     review.addEventListener('click', async function openReview() {
         const version = generation;
@@ -259,6 +309,7 @@ export function bindCapture(element, start, refreshSavedImages) {
             const token = sessionStorage.getItem(capturePath(next));
             draw(token ? {run_id: token, state: 'Awaiting capture host'} : null);
             // On reload the remembered UUID may belong to a delayed POST.
+            primary.disabled = true;
             stop.disabled = Boolean(token);
             void restore();
         },

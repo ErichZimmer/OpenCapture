@@ -277,6 +277,132 @@ async function verifyCompetingSharpnessStart(page, focus, projectUrl, deliverSub
     }
 }
 
+async function verifyActiveCaptureStop(page, start) {
+    const submitted = page.waitForRequest(function captureSubmitted(request) {
+        return request.method() === 'POST' && request.url().includes('/capture/');
+    });
+    await start.click();
+    const submission = await submitted;
+    await page.waitForFunction(function receivedSample() {
+        const value = document.querySelector('#capture-state').textContent;
+        return value.includes('/100 samples') && !value.includes(' 0/100');
+    });
+
+    const stop = page.getByRole('button', {name: 'Stop Capture'});
+    assert.equal(await stop.getAttribute('id'), 'sample-result-button');
+    await closePiv(page);
+    assert.equal(await stop.getAttribute('id'), 'capture-stop');
+    await page.reload();
+    await stop.waitFor();
+    await openPiv(page);
+    assert.equal(await stop.getAttribute('id'), 'sample-result-button');
+
+    const mutations = [];
+    function recordMutation(request) {
+        if (request.method() !== 'GET') {
+            mutations.push(request.method() + ' ' + request.url());
+        }
+    }
+
+    page.on('request', recordMutation);
+    await page.getByRole('spinbutton', {name: 'Pair count'}).fill('0');
+    await page.getByRole('checkbox', {name: 'Save TIFFs'}).uncheck();
+    await stop.click();
+    await page.waitForFunction(function aborted() {
+        return document.querySelector('#capture-state').textContent.startsWith('abort');
+    });
+    assert.match(await page.locator('#capture-state').innerText(), /ABORTED/);
+    assert.ok(await start.isEnabled());
+    assert.deepEqual(mutations, ['POST ' + submission.url() + '/stop']);
+    page.off('request', recordMutation);
+    await closePiv(page);
+}
+
+async function verifyStopRecovery(page, projectUrl) {
+    const run = {
+        run_id: randomUUID(),
+        state: 'Armed',
+        device_status: 'IDLE',
+        samples: 100,
+        completed_samples: 0,
+        cameras: [],
+        faults: []
+    };
+    const currentUrl = projectUrl + '/capture/current';
+    const stopUrl = projectUrl + '/capture/' + run.run_id + '/stop';
+    const primary = page.locator('#sample-result-button');
+    const progress = page.locator('#capture-state');
+    let requests = 0;
+    let releaseStop;
+    const delayed = new Promise(function holdStop(resolve) {
+        releaseStop = resolve;
+    });
+
+    async function reportRun(route) {
+        await route.fulfill({json: {run}});
+    }
+
+    async function respondToStop(route) {
+        requests++;
+        if (requests === 1) {
+            await route.fulfill({
+                status: 503,
+                json: {error: 'Stop unavailable'}
+            });
+            return;
+        }
+
+        await delayed;
+        run.stop_requested = true;
+        run.cleanup_required = false;
+        await route.fulfill({json: run});
+    }
+
+    await page.route(currentUrl, reportRun);
+    await page.route(stopUrl, respondToStop);
+    await page.reload();
+    await openPiv(page);
+    await page.getByRole('button', {name: 'Stop Capture'}).click();
+    await page.locator('html-import.oc-error').getByRole('button', {name: 'OK'}).click();
+    assert.match(await progress.innerText(), /Stop unavailable/);
+    assert.equal(await primary.innerText(), 'Stop Capture');
+
+    const accepted = page.waitForResponse(stopUrl);
+    try {
+        await primary.click();
+        assert.equal(await primary.innerText(), 'Stopping…');
+        assert.ok(await primary.isDisabled());
+        await primary.dispatchEvent('click', {detail: 1});
+    } finally {
+        releaseStop();
+    }
+    await accepted;
+
+    await page.reload();
+    await page.getByRole('button', {name: 'Stopping…'}).waitFor();
+    await openPiv(page);
+    assert.ok(await primary.isDisabled());
+    assert.match(await progress.innerText(), /Stopping/);
+
+    run.state = 'Finalized';
+    run.outcome = 'failure';
+    run.cleanup_required = true;
+    run.faults = ['Camera close failed'];
+    await page.getByRole('button', {name: 'Retry cleanup'}).waitFor();
+    assert.match(await progress.innerText(), /Camera close failed/);
+
+    await primary.click();
+    await page.getByRole('button', {name: 'Start Capture'}).waitFor();
+    assert.ok(await primary.isEnabled());
+    assert.match(await progress.innerText(), /failure.*IDLE.*Camera close failed/);
+    assert.doesNotMatch(await progress.innerText(), /ABORTED/);
+    assert.equal(requests, 3);
+    await closePiv(page);
+    await page.unroute(stopUrl, respondToStop);
+    await page.unroute(currentUrl, reportRun);
+    await page.reload();
+}
+
 async function verifyLostCaptureStart(page, start) {
     let submission;
 
@@ -293,7 +419,7 @@ async function verifyLostCaptureStart(page, start) {
     try {
         await start.click();
         await page.locator('html-import.oc-error').getByRole('button', {name: 'OK'}).click();
-        assert.ok(await start.isDisabled());
+        assert.equal(await page.locator('#sample-result-button').innerText(), 'Stop Capture');
         await page.reload();
         await page.getByRole('button', {name: 'Stop Capture'}).click();
         await page.waitForFunction(function cancelled() {
@@ -672,20 +798,8 @@ async function verifyInstalledWorkspace(url) {
         await openPiv(page);
         await verifyCompetingCapture(page, start, projectUrl, false);
         await openPiv(page);
-        await start.click();
-        await page.waitForFunction(function receivedSample() {
-            const value = document.querySelector('#capture-state').textContent;
-            return value.includes('/100 samples') && !value.includes(' 0/100');
-        });
-        await closePiv(page);
-        await page.getByRole('button', {name: 'Stop Capture'}).waitFor();
-        await openPiv(page);
-        assert.ok(await start.isDisabled());
-        await page.getByRole('button', {name: 'Stop Capture'}).click();
-        await page.waitForFunction(function aborted() {
-            return document.querySelector('#capture-state').textContent.startsWith('abort');
-        });
-        await closePiv(page);
+        await verifyActiveCaptureStop(page, start);
+        await verifyStopRecovery(page, projectUrl);
 
         await page.getByRole('button', {name: 'Utilities', exact: true}).click();
         await page.getByRole('menuitem', {name: 'Sharpness', exact: true}).click();
