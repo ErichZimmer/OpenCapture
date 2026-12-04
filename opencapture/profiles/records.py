@@ -47,6 +47,10 @@ class SynchronizerProfile:
     output_channels: int
     trigger_channels: int
     gate_channels: int
+    min_internal_rate_hz: TimingValue = None
+    max_internal_rate_hz: TimingValue = None
+    min_external_rate_hz: TimingValue = None
+    max_external_rate_hz: TimingValue = None
 
     def as_record(self):
         return {
@@ -56,6 +60,10 @@ class SynchronizerProfile:
             'outputChannels': self.output_channels,
             'triggerChannels': self.trigger_channels,
             'gateChannels': self.gate_channels,
+            'minInternalRateHz': self.min_internal_rate_hz,
+            'maxInternalRateHz': self.max_internal_rate_hz,
+            'minExternalRateHz': self.min_external_rate_hz,
+            'maxExternalRateHz': self.max_external_rate_hz,
         }
 
 

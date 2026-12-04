@@ -5,5 +5,9 @@
   "adapter": "opensync",
   "outputChannels": 8,
   "triggerChannels": 1,
-  "gateChannels": 1
+  "gateChannels": 1,
+  "minInternalRateHz": 0.0004,
+  "maxInternalRateHz": 3125000,
+  "minExternalRateHz": 0.0004,
+  "maxExternalRateHz": 3125000
 }

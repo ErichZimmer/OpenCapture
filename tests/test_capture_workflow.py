@@ -79,6 +79,97 @@ class CaptureWorkflowTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.data)
         return response.get_json()
 
+    def test_single_internal_bound_leaves_other_endpoint_open(self):
+        for low, high, allowed, rejected, permitted in (
+            (None, 6, 0.0001, 7, 'at most 6 Hz'),
+            (6, None, 3125001, 5, 'at least 6 Hz'),
+        ):
+            library = self.client.get('/api/profiles').json
+            profile = library['profiles'][0]
+            identifier = profile.pop('id')
+            profile.update(minInternalRateHz=low, maxInternalRateHz=high)
+            response = self.client.put(
+                f'/api/profiles/profiles/{identifier}',
+                json={'revision': library['revision'], 'profile': profile},
+            )
+            self.assertEqual(response.status_code, 200, response.data)
+
+            self.settings['repetitionFrequencyHz'] = allowed
+            self.save()
+            self.settings['repetitionFrequencyHz'] = rejected
+            response = self.client.put(
+                self.project + '/acquisition',
+                json={'revision': self.revision, 'acquisition': self.settings},
+            )
+            self.assertEqual(response.status_code, 422, response.data)
+            self.assertIn(permitted, response.json['error'])
+
+    def test_current_trigger_limits_guard_save_send_and_start(self):
+        library = self.client.get('/api/profiles').json
+        profile = library['profiles'][0]
+        identifier = profile.pop('id')
+        for source in ('Internal', 'External'):
+            self.assertEqual(profile[f'min{source}RateHz'], 0.0004)
+            self.assertEqual(profile[f'max{source}RateHz'], 3125000)
+
+        for rate in (0.0004, 3125000, 5):
+            self.settings['repetitionFrequencyHz'] = rate
+            self.save()
+
+        profile.update(
+            name='Bench timer',
+            minInternalRateHz=6,
+            maxInternalRateHz=9,
+            minExternalRateHz=None,
+            maxExternalRateHz=20,
+        )
+        response = self.client.put(
+            f'/api/profiles/profiles/{identifier}',
+            json={'revision': library['revision'], 'profile': profile},
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        reopened = self.client.get(self.project).json
+        self.assertEqual(reopened['project']['revision'], self.revision)
+        self.assertIn(
+            {'id': identifier, **profile},
+            reopened['opensync']['profiles'],
+        )
+
+        path = self.folder / 'project.json'
+        original = path.read_bytes()
+        with patch('opencapture.acquisition.api.SimulatedDevices') as devices:
+            responses = [
+                self.client.put(
+                    self.project + '/acquisition',
+                    json={
+                        'revision': self.revision,
+                        'acquisition': self.settings,
+                    },
+                ),
+            ]
+            for action in ('apply', str(uuid4())):
+                response = self.client.post(
+                    self.project + '/capture/' + action,
+                    json={'revision': self.revision, 'start': 'physical'},
+                )
+                responses.append(response)
+
+            for response in responses:
+                self.assertEqual(response.status_code, 422, response.data)
+                for detail in ('Bench timer', '5 Hz', '6 to 9 Hz'):
+                    self.assertIn(detail, response.json['error'])
+            devices.assert_not_called()
+
+        self.assertEqual(path.read_bytes(), original)
+        self.assertFalse((self.folder / 'synchronizer-timing.json').exists())
+
+        for rate in (6, 9, None):
+            self.settings['repetitionFrequencyHz'] = rate
+            self.save()
+
+        self.settings.update(triggerMode='triggered', repetitionFrequencyHz=42)
+        self.save()
+
     def test_open_indexed_image_and_replay_effective_yaml(self):
         self.settings['onOvertrigger'] = 'continue'
         self.save()
@@ -234,7 +325,7 @@ class CaptureWorkflowTests(unittest.TestCase):
         manifest.write_text(json.dumps(project), encoding='utf-8')
         self.settings.update(
             triggerMode='triggered',
-            repetitionFrequencyHz=None,
+            repetitionFrequencyHz=3125001,
             triggerDelayUs=1000,
             triggerSkips=0,
         )

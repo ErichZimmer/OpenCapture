@@ -16,9 +16,13 @@ from ..validation import ProjectError
 from .sequence import camera_recovery_us
 
 
-def focus_plan(folder, roots, slot):
+def focus_plan(folder, roots, slot, synchronizer_profiles=()):
     destination = {'root': 'projects', 'folder': ''}
-    document = project_experiment(folder, destination)
+    document = project_experiment(
+        folder,
+        destination,
+        synchronizer_profiles=synchronizer_profiles,
+    )
     cameras = [row for row in document['cameras'] if row['alias'] == slot]
     if len(cameras) != 1:
         raise ProjectError('Choose an assigned camera for Sharpness.')
@@ -52,7 +56,14 @@ def focus_plan(folder, roots, slot):
     if Fraction(str(rate_limit)) > maximum_rate:
         rate_limit = nextafter(rate_limit, 0)
 
-    frequency = max(2, laser.min_frequency_hz or 0)
+    synchronizer = parse_profile_record('profiles', sync['profile'])
+    frequency = max(
+        2,
+        laser.min_frequency_hz or 0,
+        synchronizer.min_internal_rate_hz or 0,
+    )
+    if synchronizer.max_internal_rate_hz is not None:
+        frequency = min(frequency, synchronizer.max_internal_rate_hz)
     frequency = min(frequency, rate_limit)
     if laser.max_frequency_hz is not None:
         frequency = min(frequency, laser.max_frequency_hz)

@@ -86,7 +86,51 @@ def settings_changes(value):
     return changes
 
 
-def acquisition_settings(value):
+def check_trigger_limits(profile):
+    for source in ('Internal', 'External'):
+        low = profile.get(f'min{source}RateHz')
+        high = profile.get(f'max{source}RateHz')
+        for value in (low, high):
+            if value is not None and (
+                type(value) not in (int, float)
+                or not 0 < value <= float_info.max
+            ):
+                message = (
+                    f'{source} Trigger limits must be positive finite '
+                    'numbers in Hz or blank.'
+                )
+                raise ProjectError(message)
+
+        if low is not None and high is not None and low > high:
+            message = f'{source} Trigger minimum cannot exceed its maximum.'
+            raise ProjectError(message)
+
+
+def check_internal_rate(profile, rate):
+    if profile is None or rate is None:
+        return
+
+    low = profile.get('minInternalRateHz')
+    high = profile.get('maxInternalRateHz')
+    if (low is None or low <= rate) and (high is None or rate <= high):
+        return
+
+    if low is None:
+        permitted = f'at most {high} Hz'
+    elif high is None:
+        permitted = f'at least {low} Hz'
+    else:
+        permitted = f'{low} to {high} Hz'
+
+    name = profile['name']
+    message = (
+        f'{rate} Hz is outside the Internal Trigger rate limits for '
+        f'{name} ({permitted}).'
+    )
+    raise ProjectError(message)
+
+
+def acquisition_settings(value, profile=None):
     optional = {'start', 'onOvertrigger', 'keepIncompleteCapture'}
     required = ACQUISITION_DEFAULTS.keys() - optional
     allowed = ACQUISITION_DEFAULTS.keys() | {'bufferInRam'}
@@ -124,16 +168,20 @@ def acquisition_settings(value):
             message = f'{label} must be a whole number from {minimum:,} to {maximum:,}.'
             raise ProjectError(message)
 
-    for key, label, minimum in (
-        ('repetitionFrequencyHz', 'Rep. frequency (Hz)', 0.001),
-        ('triggerDelayUs', 'Trigger delay (µs)', 0),
-    ):
-        number = value[key]
-        if number is not None and (
-            type(number) not in (int, float) or not minimum <= number <= float_info.max
-        ):
-            message = f'{label} must be blank or a finite number of at least {minimum:g}.'
+    rate = value['repetitionFrequencyHz']
+    if rate is not None:
+        if type(rate) in (int, float) and value['triggerMode'] == 'free':
+            check_internal_rate(profile, rate)
+        if type(rate) not in (int, float) or not 0 < rate <= float_info.max:
+            message = 'Rep. frequency must be positive and finite or blank.'
             raise ProjectError(message)
+
+    delay = value['triggerDelayUs']
+    if delay is not None and (
+        type(delay) not in (int, float) or not 0 <= delay <= float_info.max
+    ):
+        message = 'Trigger delay (µs) must be blank or finite and nonnegative.'
+        raise ProjectError(message)
 
     for key, label in (('saveTiffs', 'Save TIFFs'), ('sendLive', 'Send live')):
         if type(value[key]) is not bool:
@@ -175,6 +223,7 @@ def catalog_index(definitions):
         ids[category] = values
 
     for profile in definitions['profiles']:
+        check_trigger_limits(profile)
         channels = ('outputChannels', 'triggerChannels', 'gateChannels')
         counts = [profile.get(key) for key in channels]
 

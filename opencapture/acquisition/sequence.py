@@ -442,6 +442,8 @@ def synchronizer_config(plan):
 
     if frequency:
         period_us = 1_000_000 / frequency
+        if not math.isfinite(period_us):
+            raise ProjectError('The sample period is too long to program.')
     else:
         period_us = max(
             math.ceil(waveform.end_us + 1),

@@ -52,7 +52,7 @@ class CalibrationSynchronizer:
         if self.features.max_rate_hz is not None:
             maximum = min(maximum, self.features.max_rate_hz)
 
-        return self.features.min_rate_hz or 0.001, maximum
+        return self.features.min_rate_hz or 0, maximum
 
     def prepare_camera_triggers(self, cameras, mode, rate):
         if 'software' not in self.features.start_modes:

@@ -54,7 +54,6 @@ export async function showCalibration(projectId, trigger) {
     let snapshot;
     let savedGroups = [];
     let timing = 'timed';
-    let frequency = Number(rate.value);
 
     let liveSlot;
     let selected = null;
@@ -373,7 +372,7 @@ export async function showCalibration(projectId, trigger) {
                 return;
             }
 
-            nextFrame = now + 1000 / (snapshot.state === 'idle' ? frequency : 4);
+            nextFrame = now + 250;
 
             if (blob) {
                 URL.revokeObjectURL(imageUrl);
@@ -426,18 +425,6 @@ export async function showCalibration(projectId, trigger) {
             }, radio);
         });
     }
-
-    rate.addEventListener('change', function changeRate() {
-        if (!rate.checkValidity() || !Number.isFinite(rate.valueAsNumber)) {
-            run(async function invalidRate() {
-                throw new Error('Choose a rate within the displayed range.');
-            }, rate);
-            return;
-        }
-
-        frequency = rate.valueAsNumber;
-        nextFrame = 0;
-    });
 
     camera.addEventListener('change', function selectCamera() {
         if (selected === null) {
@@ -566,12 +553,19 @@ export async function showCalibration(projectId, trigger) {
 
     const start = button('Start', function startCapture() {
         run(async function begin() {
-            if (timing === 'timed' && (!rate.checkValidity() || !Number.isFinite(rate.valueAsNumber))) {
-                throw new Error('Choose a valid acquisition rate.');
+            const frequency = timing === 'timed' ? rate.valueAsNumber : null;
+            if (timing === 'timed' && (!Number.isFinite(frequency) || frequency <= 0)) {
+                throw new Error('Choose a positive, finite acquisition rate.');
             }
 
             await applySettings();
-            snapshot = await post('start', {mode: timing, rate: frequency});
+            snapshot = await post(
+                'start',
+                {
+                    mode: timing,
+                    rate: frequency
+                }
+            );
 
             returnLive();
         }, start);
@@ -654,7 +648,8 @@ export async function showCalibration(projectId, trigger) {
 
         liveSlot = snapshot.cameras[0]?.slot;
 
-        [rate.min, rate.max] = snapshot.rateLimits;
+        rate.min = snapshot.rateLimits[0] ?? '';
+        rate.max = snapshot.rateLimits[1] ?? '';
         reviewSaved(snapshot.savedGroups);
     }, exit);
 

@@ -321,8 +321,6 @@ class OpenSyncAdapter(SynchronizerAdapter):
         return SynchronizerCapabilities(
             software_trigger=self.software_trigger,
             start_modes=('software', 'physical'),
-            min_rate_hz=0.001,
-            max_rate_hz=100,
         )
 
     def load(self, clock_params, pulse_params):

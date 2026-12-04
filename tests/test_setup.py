@@ -38,6 +38,40 @@ class SetupTests(unittest.TestCase):
         revision = self.ok(self.client.get("/api/profiles"))["revision"]
         return self.ok(self.client.put(f"/api/profiles/{category}/{identifier}", json={"revision": revision, "profile": record}))
 
+    def test_trigger_limits_belong_to_each_profile(self):
+        timer = {
+            'name': 'Second timer',
+            'adapter': 'opensync',
+            'outputChannels': 8,
+            'triggerChannels': 1,
+            'gateChannels': 1,
+            'minInternalRateHz': 7,
+            'maxExternalRateHz': 4,
+        }
+        self.profile('profiles', 'timer', timer)
+        reopened = self.ok(self.application().get('/api/profiles'))
+        profiles = {row['id']: row for row in reopened['profiles']}
+        self.assertEqual(profiles['sync-standard']['minInternalRateHz'], 0.0004)
+        self.assertEqual(profiles['timer']['minInternalRateHz'], 7)
+        self.assertEqual(profiles['timer']['maxExternalRateHz'], 4)
+        self.assertIsNone(profiles['timer']['maxInternalRateHz'])
+        self.assertIsNone(profiles['timer']['minExternalRateHz'])
+
+    def test_unassigned_rate_save_needs_no_discovery(self):
+        project = self.create()['project']
+        settings = project['acquisition']
+        settings['repetitionFrequencyHz'] = 0.0001
+        self.inventory.snapshot.reset_mock()
+        identifier = project['id']
+        response = self.client.put(
+            f'/api/projects/{identifier}/acquisition',
+            json={'revision': project['revision'], 'acquisition': settings},
+        )
+        saved = self.ok(response)
+
+        self.inventory.snapshot.assert_not_called()
+        self.assertEqual(saved['project']['acquisition'], settings)
+
     def test_default_state_uses_the_home_directory(self):
         home = self.base / "operator"
         launch = self.base / "launch directory"

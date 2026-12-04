@@ -13,7 +13,7 @@ class SynchronizationLost(Exception):
 class FixtureRig:
     source = 'Fixture cameras'
     supports_trigger = True
-    min_rate = 0.001
+    min_rate = 0
     max_rate = 30.0
 
     def __init__(self, workspace):
@@ -74,8 +74,9 @@ class FixtureRig:
     def start(self, mode, rate):
         self.pending.clear()
         self.mode = mode
-        self.period = round(1_000_000_000 / rate)
-        self.due = time.perf_counter_ns() + self.period
+        if mode == 'timed':
+            self.period = round(1_000_000_000 / rate)
+            self.due = time.perf_counter_ns() + self.period
 
     def external_trigger(self):
         if self.mode == 'triggered':
@@ -167,7 +168,7 @@ class HardwareCaptureRig:
 
     def _open_sync(self):
         self.supports_trigger = False
-        self.min_rate, self.max_rate = 0.001, 100
+        self.min_rate, self.max_rate = 0, None
 
         assignment = self.workspace['project']['synchronizer']
         if assignment['deviceId'] is not None:

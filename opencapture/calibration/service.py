@@ -8,7 +8,8 @@ from uuid import UUID
 from filelock import Timeout
 
 from ..host import capture_host_lock
-from ..validation import ProjectError, object_fields
+from ..profiles.definitions import current_trigger_profile
+from ..validation import ProjectError, check_internal_rate, object_fields
 from .dataset import CalibrationDataset
 from .rig import FixtureRig, SynchronizationLost
 
@@ -86,7 +87,13 @@ class CalibrationService:
             self.retain = retain
             self.pending = {}
             self.next_id = 1
-            self.sync_assigned = workspace['project']['synchronizer']['deviceId'] is not None
+            sync = workspace['project']['synchronizer']
+            self.sync_assigned = sync['deviceId'] is not None
+            self.profile = next(
+                (row for row in workspace['opensync']['profiles']
+                 if row['id'] == sync['profileId']),
+                None,
+            )
             self.heartbeat = time.monotonic()
 
             try:
@@ -419,7 +426,22 @@ class CalibrationService:
         if not self.rig.cameras or not self.sync_assigned:
             raise ProjectError('Assign cameras and a synchronizer before acquisition.', 409)
 
-        self.rate = number(data['rate'], 'Rate (Hz)', self.rig.min_rate, self.rig.max_rate)
+        self.rate = None
+        if mode == 'timed':
+            rate = number(
+                data['rate'],
+                'Rate (Hz)',
+                self.rig.min_rate,
+                self.rig.max_rate,
+            )
+            if rate <= 0 or not math.isfinite(1_000_000_000 / rate):
+                raise ProjectError('Choose a positive, usable timed rate.')
+
+            profiles = self.projects.library.read()['profiles']
+            profile = current_trigger_profile(self.profile, profiles)
+            check_internal_rate(profile, rate)
+            self.rate = rate
+
         self.capture_history = [(0, self._retained_pose())]
 
         try:

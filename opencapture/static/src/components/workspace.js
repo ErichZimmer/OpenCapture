@@ -360,6 +360,7 @@ export function mountWorkspace(element, actions) {
         acquisitionNumbers.repetitionFrequencyHz.disabled = triggered;
         acquisitionNumbers.triggerSkips.disabled = !triggered;
         acquisitionNumbers.triggerDelayUs.disabled = !triggered;
+        form.querySelector('#external-trigger-rate').hidden = !triggered;
     }
 
     function restoreAcquisition(acquisition) {
@@ -399,7 +400,8 @@ export function mountWorkspace(element, actions) {
 
         for (const [key, input] of Object.entries(acquisitionNumbers)) {
             const invalid = input.validity.badInput || (input.value !== '' && !input.validity.valid);
-            if (input.disabled && invalid) {
+            const inactiveRate = key === 'repetitionFrequencyHz' && input.valueAsNumber <= 0;
+            if (input.disabled && (invalid || inactiveRate)) {
                 draft[key] = acquisitionProject.acquisition?.[key] ?? null;
             } else {
                 draft[key] = input.value === '' ? null : input.valueAsNumber;
@@ -594,6 +596,20 @@ export function mountWorkspace(element, actions) {
         const changed = snapshot?.project.id !== next.project.id || snapshot?.projectPath !== next.projectPath;
         const renamed = snapshot?.project.name !== next.project.name;
         snapshot = next;
+
+        const profile = findDevice(next.opensync.profiles, next.project.synchronizer.profileId);
+        const minimum = profile?.minExternalRateHz;
+        const maximum = profile?.maxExternalRateHz;
+        let range = 'unspecified (Hz)';
+        if (minimum && maximum) {
+            range = `${minimum} to ${maximum} Hz`;
+        } else if (minimum) {
+            range = `at least ${minimum} Hz`;
+        } else if (maximum) {
+            range = `at most ${maximum} Hz`;
+        }
+
+        form.querySelector('#external-trigger-rate').textContent = `External Trigger rate — ${range}`;
 
         const fixedPulse = next.assignedLaser?.kind === 'diode';
         acquisitionNumbers.pulseEnergyPercent.disabled = fixedPulse;

@@ -271,6 +271,7 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
                 {'projects': folder},
                 {'root': 'projects', 'folder': 'images'},
                 start=body.get('start', 'software'),
+                synchronizer_profiles=projects.library.read()['profiles'],
             ).as_dict()
 
             sync = plan['opensync']
@@ -385,10 +386,16 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
         scratch = None
         with projects.capture_project(project, body['revision']) as folder:
             try:
+                profiles = projects.library.read()['profiles']
                 if focusing:
                     scratch = tempfile.TemporaryDirectory(prefix='opencapture-focus-')
                     roots = {'projects': Path(scratch.name)}
-                    plan = focus_plan(folder, roots, body['focus_camera'])
+                    plan = focus_plan(
+                        folder,
+                        roots,
+                        body['focus_camera'],
+                        profiles,
+                    )
                 else:
                     roots = {'projects': folder}
                     destination = {'root': 'projects', 'folder': 'images'}
@@ -397,6 +404,7 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
                         roots,
                         destination,
                         start=body.get('start', 'software'),
+                        synchronizer_profiles=profiles,
                     )
 
                 if not demo:

@@ -14,7 +14,11 @@ from .acquisition.sequence import (
     plan_sequence,
     synchronizer_config,
 )
-from .profiles.definitions import PROFILE_CATEGORIES, parse_profile
+from .profiles.definitions import (
+    PROFILE_CATEGORIES,
+    current_trigger_profile,
+    parse_profile,
+)
 from .profiles.records import DiodeLaserProfile
 from .projects.assignments import (
     DEVICE_TYPES,
@@ -45,6 +49,7 @@ from .validation import (
     camera_identity,
     catalog_index,
     object_fields,
+    check_internal_rate,
     read_acquisition_settings,
     settings_changes,
 )
@@ -361,6 +366,8 @@ def _opensync(value, capture, files):
         raise ProjectError('The synchronizer device selector is missing its ID.')
 
     profile = _profile(value['profile'], 'synchronizer', files)
+    check_internal_rate(profile.as_record(), capture.repetition_frequency_hz)
+
     trigger = _channels(
         value['trigger'],
         profile.trigger_channels,
@@ -761,6 +768,7 @@ def load_project_plan(
     *,
     start='software',
     on_overtrigger=None,
+    synchronizer_profiles=(),
 ):
     """
     Resolve a saved project using its project-owned equipment definitions.
@@ -769,13 +777,27 @@ def load_project_plan(
     selection (root ID and relative folder). The frame fault policy comes
     from the project unless explicitly overridden. Returns a frozen CapturePlan.
     Invalid settings raise ProjectError. File access may raise OSError.
-    This reads saved records without opening devices or a profile library.
+    Host callers supply current synchronizer profiles for rate validation.
+    Standalone plans use the saved limits without opening a profile library.
     """
-    document = project_experiment(folder, destination, start, on_overtrigger)
+    document = project_experiment(
+        folder,
+        destination,
+        start,
+        on_overtrigger,
+        synchronizer_profiles=synchronizer_profiles,
+    )
     return resolve_experiment(document, roots)
 
 
-def project_experiment(folder, destination, start='software', on_overtrigger=None):
+def project_experiment(
+    folder,
+    destination,
+    start='software',
+    on_overtrigger=None,
+    *,
+    synchronizer_profiles=(),
+):
     folder = outside_state(folder, app_data_root())
     project = _saved_record(contained_path(folder, 'project.json'))
     try:
@@ -830,4 +852,9 @@ def project_experiment(folder, destination, start='software', on_overtrigger=Non
     except (AttributeError, KeyError, TypeError, IndexError) as error:
         raise ProjectError(f'Invalid saved project setup: {error}') from error
 
+    sync = document['opensync']
+    sync['profile'] = current_trigger_profile(
+        sync['profile'],
+        synchronizer_profiles,
+    )
     return document
