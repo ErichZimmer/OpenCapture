@@ -109,8 +109,12 @@ offsets must preserve the programmed spacing between light pulses.
 - `samples` is an integer from 1 to 1,000,000. Double Exposure uses **Pair
   count**. Each camera exposure is 1–1,000,000 whole µs. Two-pulse spacing
   uses the same range and defaults to 60 µs. Single exposure ignores spacing.
-- `timing: free_run` uses the OpenSync repetition frequency in Hz. A blank
-  or omitted frequency resolves to 1 Hz. The minimum is 0.001 Hz. The
+- `timing: free_run` uses the OpenSync repetition frequency in Hz.
+  The Free Run limits are **Minimum (Hz)** and **Maximum (Hz)** under
+  **Internal Trigger** in the assigned synchronizer profile. Each
+  configured bound is inclusive. Omitted bounds are unspecified.
+  A blank or omitted repetition frequency defaults to 1 Hz when the
+  plan is built. This default must also satisfy the profile limits. The
   exposure must fit in the sample period, including the offset of B.
   Each trigger must allow the preceding exposure and camera recovery to
   finish. The camera frame-rate limit applies to the shortest interval
