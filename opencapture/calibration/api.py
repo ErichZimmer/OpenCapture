@@ -9,29 +9,29 @@ def calibration_routes(service, payload):
     api = Blueprint(
         'calibration',
         __name__,
-        url_prefix='/api/projects/<project>/calibration/<token>',
+        url_prefix='/api/projects/<project>/calibration',
     )
 
-    @api.post('')
+    @api.get('/saved')
+    def saved(project):
+        return jsonify(groups=service.dataset_for(project).groups())
+
+    @api.post('/<token>')
     def open_utility(project, token):
         data = payload()
-        object_fields(data, ('saveTiffs',))
+        object_fields(data, ('retain',))
+        retain = data.get('retain', True)
+        return jsonify(service.open(project, token, retain=retain))
 
-        # Clients from the original acquisition UI always saved on Start.
-        save_tiffs = data.get('saveTiffs', True)
-        session = service.open(project, token, save_tiffs=save_tiffs)
-
-        return jsonify(session)
-
-    @api.get('')
+    @api.get('/<token>')
     def status(project, token):
         return jsonify(service.status(project, token))
 
-    @api.post('/<action>')
+    @api.post('/<token>/<action>')
     def apply(project, token, action):
         return jsonify(service.action(project, token, action, payload()))
 
-    @api.get('/frame/<slot>')
+    @api.get('/<token>/frame/<slot>')
     def frame(project, token, slot):
         group = request.args.get('group')
         if group is not None:
@@ -39,7 +39,11 @@ def calibration_routes(service, payload):
                 raise ProjectError('Invalid capture number.')
             group = int(group)
 
-        image = service.image(project, token, slot, group)
+        if token == 'saved':
+            image = service.dataset_for(project).frame(group, slot)
+        else:
+            image = service.image(project, token, slot, group)
+
         if image is None:
             return '', 204
 

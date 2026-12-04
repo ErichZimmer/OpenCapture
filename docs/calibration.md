@@ -1,24 +1,53 @@
 # Capture Calibration Images
 
-Open **Utilities → Capture Calibration Images**. Position the plate by hand or with the stage's own controls. OpenCapture records the optional **Z position** and **Units** entered by the operator.
+Open **Utilities → Capture Calibration Images**. If the project has saved
+groups, the window shows the most recent one. Choose **Live Preview**
+to position the plate and adjust a camera's temporary **Exposure (µs)**.
+Leave **Z position** blank for freehand capture, or enter a number and
+select **Units**. Zero, negative and fractional positions are valid.
 
-The window opens with **Live Preview** at 1 Hz and **Save TIFFs** unchecked. Select a camera to adjust its temporary **Exposure (µs)**. The camera selector changes the displayed frame. Each saved group includes all cameras assigned when the window opened.
+Choose **Timed** and **Start** to acquire at the selected **Rate (Hz)**,
+or **On trigger** and **Start** to arm the cameras. **Trigger** requests a
+fresh trigger when the assigned synchronizer supports it. Each complete
+group includes all participating cameras.
 
-Choose **Timed** and **Start** to acquire at the selected **Rate (Hz)**, or **On trigger** and **Start** to arm the cameras. The **Trigger** button requests a fresh trigger when the assigned synchronizer supports it. The fixture supports this button. With **Save TIFFs** unchecked, acquired frames appear in the live image. Check it to write subsequent complete groups to the project and add them to **Saved groups**. You can toggle saving during a run.
+**Retain in RAM** is on by default. Uncheck it during acquisition to
+preview new groups without keeping them. Watch memory use on long runs.
+**Stop** drains acquisition and keeps unsaved groups for review. Selecting
+a group or changing timing also stops acquisition. Use the camera selector
+to inspect each frame. **Remove…** discards one unsaved group across all
+cameras. **Clear…** discards all unsaved groups.
 
-**Stop** ends acquisition and returns to the idle live view. Selecting a saved group, changing between **Timed** and **On trigger**, or choosing **Exit** also waits for acquisition to stop. Select a group and use the camera selector to review its frames. **Live Preview** returns to the current camera image. **Remove…** asks for confirmation across all cameras. The next saved group receives a new number. **Exit** restores the previous exposures and releases the capture host.
+After stopping, choose **Save** and confirm to replace the project's
+current set with all remaining unsaved groups. Canceling leaves both sets
+as they were. **Exit** discards unsaved groups, restores temporary
+exposures and releases the capture host. Closing the browser or losing
+the session can also discard unsaved images.
 
 ## Dataset
 
-Each project stores its calibration dataset under `calibration/`. A group directory contains files such as `capture_00005/cam0_cal_00005.tiff` and `capture_00005/cam1_cal_00005.tiff`. The original grayscale pixels are stored as uncompressed 8-bit or 16-bit TIFFs. The browser receives a PNG rendition.
+Save numbers the retained groups from 1 in capture order. Review numbers
+are temporary. Each camera shares its group's number. For example,
+`calibration/cam0_cal_00005.tiff` has no Z position.
+`calibration/cam1_cal_00006_z-1.5mm.tiff` records a position of −1.5 mm.
+The files contain uncompressed 8-bit or 16-bit grayscale pixels.
+The browser displays a PNG rendition.
 
-`calibration/index.sqlite3` indexes captures. Each saved row contains a JSON record with the common trigger identity, time, source, acquisition mode, Z value and units. Each frame records the stable camera ID, serial, slot, measured exposure in microseconds, and file path relative to the project. Query the dataset with
+Save writes a temporary set in the project and reads back every TIFF
+before publishing it. The first save fills `calibration/`. Each
+replacement moves the entire previous folder unchanged to
+`calibration_history/calibration_0/`, then `calibration_1/`, and so on.
+History is never automatically deleted. If publication fails, OpenCapture
+restores the old folder and keeps the unsaved groups available for retry.
+Crash and power-loss recovery are outside this workflow.
 
-```sql
-SELECT number, metadata FROM captures WHERE state = 'saved' ORDER BY number;
-```
-
-A group enters the index as saved after every participating camera’s TIFF passes a pixel readback. Interrupted writes and pending removals are recovered on the next open. The host reserves each number once.
+The utility reads the current groups from TIFF filenames alone. Slot,
+group number and optional Z and units survive a restart. Exposure and
+device details are available during RAM review only. Saved groups are
+read-only. With hardware disconnected, dismiss the acquisition error to
+review saved groups. You can also open current and archived TIFFs directly
+in the project tree. Older datasets remain browsable there without
+migration.
 
 ## Physical capture host
 
@@ -66,7 +95,7 @@ re-arms the cameras. [Basler counters](https://docs.baslerweb.com/counter) · [B
 
 An existing capture service can supply its shared adapters through `--calibration-adapters module:factory`. The factory accepts the loaded workspace and returns the camera and calibration control objects used by the rig. To add a synchronizer vendor, import a SynchronizerAdapter implementation through Manage Adapters and select it in the assigned profile. Point other acquisition processes at the same `OPENCAPTURE_HOST_LOCK` path to share ownership. The default lock is `opencapture-acquisition.lock` in the host user's temporary directory.
 
-The physical utility records the Save TIFFs and Z settings in effect
+The physical utility uses the Retain in RAM and Z settings in effect
 when it receives the complete group. For a new Z position, set the value
 before triggering the next group.
 
@@ -74,4 +103,9 @@ Timed acquisition and acknowledged software triggers have host-side deadlines. W
 
 ## Verification
 
-Run the Python and browser checks from the README with two fixture cameras to exercise timed capture, external-trigger events, firmware gating, frame loss and overtrigger recovery, 16-bit TIFFs, exposure restoration, grouped deletion, reopen, and stop failures. For physical qualification, verify the input counter and common edge on the wired cameras, then acquire a freehand group and a group at a stage position. Inspect each TIFF and its indexed camera, exposure and Z values. Verify stop and exposure readback before returning the bench to the experiment.
+Run the Python and browser checks from the README with fixture cameras.
+Check grouped removal, numbering, optional positions, TIFF readback,
+archive order, failed saves and reopening with disconnected cameras.
+Fixture tests also cover trigger loss, stop failures and restoration of
+temporary exposures. Physical synchronized capture requires a separate
+bench test with trigger wiring.

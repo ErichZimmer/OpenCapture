@@ -50,7 +50,7 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     const exposure = dialog.getByLabel('Exposure (µs)');
     const timed = dialog.getByRole('radio', {name: 'Timed', exact: true});
     const onTrigger = dialog.getByRole('radio', {name: 'On trigger'});
-    const saveTiffs = dialog.getByRole('checkbox', {name: 'Save TIFFs', exact: true});
+    const retain = dialog.getByRole('checkbox', {name: 'Retain in RAM', exact: true});
     const start = dialog.getByRole('button', {name: 'Start', exact: true});
     const stop = dialog.getByRole('button', {name: 'Stop', exact: true});
     const error = page.locator('html-import.oc-error');
@@ -63,7 +63,8 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     await assertControlsFit();
     assert.equal(await dialog.getByRole('button', {name: /^(Preview|Acquisition)$/}).count(), 0);
     assert.ok(await timed.isChecked());
-    assert.equal(await saveTiffs.isChecked(), false);
+    assert.ok(await retain.isChecked());
+    await retain.uncheck();
     assert.equal(await rate.inputValue(), '1');
     assert.equal(await groupRows.count(), 0);
     await camera.selectOption('cam1');
@@ -79,13 +80,13 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     await page.setViewportSize({width: 844, height: 390});
     await assertControlsFit();
     await page.setViewportSize({width: 1280, height: 720});
-    await page.route('**/calibration/*/save-tiffs', function failToggle(route) {
+    await page.route('**/calibration/*/retain', function failToggle(route) {
         return route.fulfill({status: 503, json: {error: 'Recording setting unavailable'}});
     }, {times: 1});
-    await saveTiffs.click();
+    await retain.click();
     await error.getByText('Recording setting unavailable').waitFor();
     await error.getByRole('button', {name: 'OK'}).click();
-    assert.equal(await saveTiffs.isChecked(), false);
+    assert.equal(await retain.isChecked(), false);
     assert.equal(await camera.inputValue(), 'cam1');
     assert.equal(await rate.inputValue(), '3');
     await dialog.getByLabel('Z position (optional)').fill('-1.5');
@@ -94,9 +95,9 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     await dialog.getByText('Acquiring', {exact: true}).waitFor();
     await image.waitFor();
     assert.equal(await groupRows.count(), 0);
-    await saveTiffs.check();
+    await retain.check();
     await groupRows.first().waitFor();
-    await saveTiffs.uncheck();
+    await retain.uncheck();
     await stop.click();
     await dialog.getByText('Ready', {exact: true}).waitFor();
     assert.equal(await rate.inputValue(), '3');
@@ -112,7 +113,7 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     await fire.click();
     await image.waitFor();
     assert.equal(await groupRows.count(), count);
-    await saveTiffs.check();
+    await retain.check();
     await fire.click();
     await groupRows.nth(count).waitFor();
     await stop.click();
@@ -143,6 +144,18 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     await dialog.locator('[data-role="frame-title"]').getByText('Live Preview').waitFor();
     assert.equal(await groupRows.count(), count);
 
+    const save = dialog.getByRole('button', {name: 'Save', exact: true});
+    await save.click();
+    await confirm.getByRole('button', {name: 'Cancel'}).click();
+    const files = await page.request.get(projectUrl + '/files?path=calibration');
+    assert.deepEqual((await files.json()).entries, []);
+    await save.click();
+    await confirm.getByRole('button', {name: 'Save', exact: true}).click();
+    await dialog.getByText(/^cam1_cal_\d+_z-1\.5mm\.tiff$/).waitFor();
+    assert.ok(await remove.isDisabled());
+    assert.ok(await save.isDisabled());
+    assert.equal(await groupRows.count(), count);
+
     await start.click();
     await dialog.getByText('Armed', {exact: true}).waitFor();
     let rejectStop = true;
@@ -159,11 +172,12 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     await error.getByRole('button', {name: 'OK'}).click();
     assert.equal(await camera.inputValue(), 'cam1');
     assert.ok(await onTrigger.isChecked());
-    assert.ok(await saveTiffs.isChecked());
+    assert.ok(await retain.isChecked());
     await timed.check();
     await dialog.getByText('Ready', {exact: true}).waitFor();
     assert.equal(await rate.inputValue(), '3');
     await onTrigger.check();
+    await retain.uncheck();
     await start.click();
     await dialog.getByText('Armed', {exact: true}).waitFor();
     await page.route('**/calibration/*/close', async function failExit(route) {
@@ -174,16 +188,35 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     await error.getByRole('button', {name: 'OK'}).click();
     await dialog.getByRole('button', {name: 'Exit'}).click();
     await dialog.waitFor({state: 'detached'});
-    await tree.getByText(/^capture_\d+$/).first().click();
-    const savedFrame = tree.getByRole('button', {name: /^cam0_cal_\d+\.tiff$/}).first();
+    const savedFrame = tree.getByRole('button', {name: /^cam0_cal_\d+_z-1\.5mm\.tiff$/}).first();
     await savedFrame.click();
     const viewer = page.getByRole('region', {name: 'Image Viewer'});
     await viewer.getByRole('img', {name: await savedFrame.innerText()}).waitFor();
 
-    await open();
-    assert.equal(await saveTiffs.isChecked(), false);
+    await openMenuCommand(page, 'Utilities', 'Capture Calibration Images');
+    await dialog.getByText(/^cam0_cal_\d+_z-1\.5mm\.tiff$/).waitFor();
+    await dialog.getByRole('button', {name: 'Live Preview'}).click();
+    assert.ok(await retain.isChecked());
     assert.equal(await groupRows.count(), count);
     assert.equal(await exposure.inputValue(), '300');
+    await dialog.getByRole('button', {name: 'Exit'}).click();
+    await dialog.waitFor({state: 'detached'});
+    await page.route('**/calibration/*', function disconnect(route) {
+        return route.fulfill({
+            status: 503,
+            json: {error: 'Cameras disconnected'}
+        });
+    }, {times: 1});
+    await openMenuCommand(page, 'Utilities', 'Capture Calibration Images');
+    await error.getByText('Cameras disconnected').waitFor();
+    await error.getByRole('button', {name: 'OK'}).click();
+    await dialog.getByText('Saved images only').waitFor();
+    await image.waitFor();
+    assert.equal(await groupRows.count(), count);
+    assert.ok(await start.isDisabled());
+    await camera.selectOption('cam1');
+    await image.waitFor();
+    await dialog.getByText(/^cam1_cal_\d+_z-1\.5mm\.tiff$/).waitFor();
     await dialog.getByRole('button', {name: 'Exit'}).click();
     await dialog.waitFor({state: 'detached'});
     assert.deepEqual(errors, []);

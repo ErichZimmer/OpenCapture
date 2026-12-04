@@ -186,7 +186,7 @@ async function openDialog(name, trigger, summary) {
         } else if (name === 'sharpness') {
             await showSharpness(current, trigger);
         } else if (name === 'calibration') {
-            await showCalibration(current.project.id, trigger);
+            return await showCalibration(current.project.id, trigger);
         } else if (name === 'cameras') {
             await showCameras(current, save, trigger, refreshDevices);
         } else if (name === 'synchronizer') {

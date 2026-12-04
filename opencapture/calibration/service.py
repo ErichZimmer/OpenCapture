@@ -24,9 +24,9 @@ def number(value, label, low, high):
     return value
 
 
-def save_tiffs_flag(value):
+def retain_flag(value):
     if type(value) is not bool:
-        raise ProjectError('Save TIFFs must be true or false.')
+        raise ProjectError('Retain must be true or false.')
 
     return value
 
@@ -41,8 +41,12 @@ class CalibrationService:
         self.guard = threading.RLock()
         self.owner = None
 
-    def open(self, project_id, token, *, save_tiffs=True):
-        save_tiffs_flag(save_tiffs)
+    def dataset_for(self, project_id):
+        folder = self.projects.data_path(project_id, 'calibration')
+        return CalibrationDataset(folder)
+
+    def open(self, project_id, token, *, retain=True):
+        retain_flag(retain)
 
         try:
             if str(UUID(token)) != token:
@@ -64,8 +68,8 @@ class CalibrationService:
                 raise ProjectError(message, 409) from None
 
             try:
-                calibration_folder = self.projects.calibration_folder(project_id)
-                self.dataset = CalibrationDataset(calibration_folder)
+                self.dataset = self.dataset_for(project_id)
+                self.saved_groups = self.dataset.groups()
                 self.rig = self.rig_factory(workspace)
             except Exception:
                 self.host.release()
@@ -79,13 +83,14 @@ class CalibrationService:
             self.last_trigger = None
             self.last_frames = {}
             self.z, self.units = None, 'mm'
-            self.save_tiffs = save_tiffs
+            self.retain = retain
+            self.pending = {}
+            self.next_id = 1
             self.sync_assigned = workspace['project']['synchronizer']['deviceId'] is not None
             self.heartbeat = time.monotonic()
 
             try:
                 self.rig.open()
-                self.groups = self.dataset.groups()
                 self.requested_exposures = self.rig.exposures.copy()
                 self.ready = True
             except Exception:
@@ -137,8 +142,9 @@ class CalibrationService:
             'rateLimits': [self.rig.min_rate, self.rig.max_rate],
             'source': self.rig.source,
             'canAcquire': bool(self.rig.cameras and self.sync_assigned),
-            'saveTiffs': self.save_tiffs,
-            'groups': self.groups,
+            'retain': self.retain,
+            'groups': [group for group, _ in reversed(self.pending.values())],
+            'savedGroups': self.saved_groups,
             'error': self.error,
             'errorId': self.error_id,
         }
@@ -226,26 +232,40 @@ class CalibrationService:
 
         self.capture_history = self.capture_history[index:]
         _, pose = self.capture_history[0]
-        if pose is not None:
-            position, units = pose
-            group = self.dataset.save(
-                self.rig.cameras,
-                frames,
-                identity,
-                position,
-                units,
-                self.rig.source,
-                self.state,
-            )
-            self.groups = [group, *self.groups]
+        if pose is None:
+            return
 
-    def _saved_pose(self):
+        position, units = pose
+        group = {
+            'number': self.next_id,
+            'triggerId': identity,
+            'z': position,
+            'units': units if position is not None else None,
+            'frames': [],
+        }
+        images = {}
+        for camera in self.rig.cameras:
+            frame = frames[camera['deviceId']]
+            image = frame['image']
+            if image.mode not in ('L', 'I;16', 'I;16L'):
+                raise ProjectError('Expected a monochrome calibration image.')
+
+            images[camera['slot']] = image.copy()
+            group['frames'].append({
+                **camera,
+                'exposureUs': frame['exposureUs'],
+            })
+
+        self.pending[self.next_id] = (group, images)
+        self.next_id += 1
+
+    def _retained_pose(self):
         # None means display only. A recorded capture can itself have an unspecified Z.
-        return (self.z, self.units) if self.save_tiffs else None
+        return (self.z, self.units) if self.retain else None
 
     def _remember_capture_settings(self):
         if self.state in ('timed', 'triggered'):
-            pose = self._saved_pose()
+            pose = self._retained_pose()
             if pose != self.capture_history[-1][1]:
                 self.capture_history.append((time.perf_counter_ns(), pose))
 
@@ -261,6 +281,8 @@ class CalibrationService:
             self._report(error)
 
     def _release(self):
+        self.pending.clear()
+        self.last_frames = {}
         self.host.release()
         self.owner = None
 
@@ -304,9 +326,9 @@ class CalibrationService:
                     self._report(error)
                     raise ProjectError(self.error, 503) from error
 
-            elif action == 'save-tiffs':
-                object_fields(data, ('saveTiffs',), ('saveTiffs',))
-                self.save_tiffs = save_tiffs_flag(data['saveTiffs'])
+            elif action == 'retain':
+                object_fields(data, ('retain',), ('retain',))
+                self.retain = retain_flag(data['retain'])
                 self._remember_capture_settings()
 
             elif action == 'settings':
@@ -322,17 +344,35 @@ class CalibrationService:
                     raise ProjectError(message, 409)
                 self.rig.software_trigger()
 
-            elif action == 'remove':
-                object_fields(data, ('number',), ('number',))
-                if type(data['number']) is not int or not 1 <= data['number'] < 2**63:
-                    raise ProjectError('Select a saved capture group.')
-                self.dataset.remove(data['number'])
-                self.groups = self.dataset.groups()
+            elif action in ('remove', 'clear', 'save'):
+                self._edit_set(action, data)
 
             else:
                 raise ProjectError('Unknown calibration action.', 404)
 
             return self.snapshot()
+
+    def _edit_set(self, action, data):
+        if self.state != 'idle':
+            raise ProjectError('Stop acquisition to edit or save.', 409)
+
+        if action == 'remove':
+            object_fields(data, ('number',), ('number',))
+            selected = data['number']
+            if type(selected) is not int or selected not in self.pending:
+                raise ProjectError('Select an unsaved capture group.')
+
+            del self.pending[selected]
+            return
+
+        object_fields(data, ())
+        if action == 'save':
+            try:
+                self.saved_groups = self.dataset.save(self.pending.values())
+            finally:
+                self.heartbeat = time.monotonic()
+
+        self.pending.clear()
 
     def _apply_settings(self, data):
         fields = ('exposures', 'z', 'units')
@@ -380,7 +420,7 @@ class CalibrationService:
             raise ProjectError('Assign cameras and a synchronizer before acquisition.', 409)
 
         self.rate = number(data['rate'], 'Rate (Hz)', self.rig.min_rate, self.rig.max_rate)
-        self.capture_history = [(0, self._saved_pose())]
+        self.capture_history = [(0, self._retained_pose())]
 
         try:
             self.rig.start(mode, self.rate)
@@ -395,7 +435,11 @@ class CalibrationService:
         with self.guard:
             self._check(project_id, token)
             if group is not None:
-                return self.dataset.frame(group, slot)
+                if group in self.pending:
+                    _, images = self.pending[group]
+                    if slot in images:
+                        return images[slot]
+                raise ProjectError('This unsaved frame is unavailable.', 404)
 
             camera = next((item for item in self.rig.cameras if item['slot'] == slot), None)
             if not camera:

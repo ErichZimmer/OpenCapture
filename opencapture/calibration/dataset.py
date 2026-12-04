@@ -1,221 +1,161 @@
-import json
+import math
 import re
-import sqlite3
-from contextlib import closing
-from datetime import datetime, timezone
+from pathlib import Path
+from shutil import rmtree
+from tempfile import mkdtemp
 
 from PIL import Image
 
 from ..projects.store import contained_path
 from ..validation import ProjectError
 
+FRAME_NAME = re.compile(
+    r'(cam(?:[0-9]|1[01]))_cal_([0-9]{5,18})'
+    r'(?:_z(-?[0-9]+(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?)(mm|µm|cm|m|in))?'
+    r'\.tiff'
+)
+
+
+def _groups(folder):
+    groups = {}
+    if not folder.exists():
+        return []
+
+    for path in folder.iterdir():
+        match = FRAME_NAME.fullmatch(path.name)
+        if not match or not contained_path(folder, path.name).is_file():
+            continue
+
+        slot, digits, position, units = match.groups()
+        number = int(digits)
+        z = None
+        if position is not None:
+            z = float(position)
+            if not math.isfinite(z):
+                continue
+
+        if number not in groups:
+            groups[number] = {
+                'number': number,
+                'z': z,
+                'units': units,
+                'frames': [],
+            }
+
+        group = groups[number]
+        if (group['z'], group['units']) != (z, units) or any(
+            frame['slot'] == slot for frame in group['frames']
+        ):
+            message = f'Conflicting calibration TIFFs for capture {number}.'
+            raise ProjectError(message)
+
+        group['frames'].append({
+            'slot': slot,
+            'path': f'calibration/{path.name}',
+        })
+
+    for group in groups.values():
+        group['frames'].sort(key=lambda frame: int(frame['slot'][3:]))
+
+    return [groups[number] for number in sorted(groups, reverse=True)]
+
+
+def _write_frame(path, image):
+    # MaxSampleValue preserves the preview scale for sub-16-bit sensors.
+    bits = image.info.get('sensorBits', 8 if image.mode == 'L' else 16)
+    tags = {281: 2**bits - 1}
+    image.save(path, format='TIFF', compression='raw', tiffinfo=tags)
+
+    with path.open('rb') as stream, Image.open(stream) as stored:
+        if (
+            stored.format != 'TIFF'
+            or stored.mode not in ('L', 'I;16', 'I;16L')
+            or stored.size != image.size
+            or stored.tobytes() != image.tobytes()
+        ):
+            raise OSError(f'TIFF verification failed for {path.name}.')
+
 
 class CalibrationDataset:
     def __init__(self, folder):
         self.folder = folder
-        self.index = contained_path(folder, 'index.sqlite3')
-
-        with closing(self.connect()) as db, db:
-            db.execute(
-                'CREATE TABLE IF NOT EXISTS captures ('
-                'number INTEGER PRIMARY KEY AUTOINCREMENT, '
-                'state TEXT NOT NULL, '
-                'metadata TEXT)'
-            )
-
-            for parked in folder.glob('.removing_*'):
-                suffix = parked.name.removeprefix('.removing_')
-                if not suffix.isascii() or not suffix.isdecimal() or len(suffix) > 18:
-                    continue
-
-                capture = int(suffix)
-                state = db.execute(
-                    'SELECT state FROM captures WHERE number=?',
-                    (capture,),
-                ).fetchone()
-
-                if state == ('saved',):
-                    destination = self._directory(capture)
-                    if not destination.exists():
-                        contained_path(folder, parked.name).rename(destination)
-
-            # The capture-host lock protects recovery of partial groups.
-            incomplete_groups = db.execute(
-                "SELECT number, state FROM captures WHERE state IN ('writing', 'removing')"
-            )
-            for number, state in incomplete_groups:
-                self._discard(number, parked=state == 'removing')
-                db.execute("UPDATE captures SET state='removed' WHERE number=?", (number,))
-
-    def connect(self):
-        for suffix in ('-journal', '-wal', '-shm'):
-            contained_path(self.folder, self.index.name + suffix)
-
-        database_path = contained_path(self.folder, self.index.name)
-        return sqlite3.connect(database_path, timeout=5)
-
-    def _directory(self, number):
-        return contained_path(self.folder, f'capture_{number:05d}')
-
-    def _discard(self, number, parked=False):
-        if parked:
-            folder = contained_path(self.folder, f'.removing_{number:05d}')
-        else:
-            folder = self._directory(number)
-
-        if not folder.exists():
-            return
-
-        capture_file = rf'cam(?:[0-9]|1[01])_cal_{number:05d}\.tiff'
-        for file in folder.iterdir():
-            if re.fullmatch(capture_file, file.name):
-                contained_path(folder, file.name).unlink()
-
-        if not any(folder.iterdir()):
-            folder.rmdir()
 
     def groups(self):
-        with closing(self.connect()) as db:
-            rows = db.execute(
-                "SELECT metadata FROM captures WHERE state='saved' ORDER BY number DESC"
-            )
-            return [json.loads(row[0]) for row in rows]
-
-    def save(
-        self,
-        cameras,
-        frames,
-        trigger_id,
-        z,
-        units,
-        source,
-        mode,
-    ):
-        camera_ids = {camera['deviceId'] for camera in cameras}
-        if set(frames) != camera_ids:
-            raise ProjectError('A camera missed the trigger. The capture group was discarded.', 409)
-
-        with closing(self.connect()) as db:
-            with db:
-                while True:
-                    reservation = db.execute("INSERT INTO captures(state) VALUES ('writing')")
-                    number = reservation.lastrowid
-                    folder = self._directory(number)
-
-                    try:
-                        folder.mkdir()
-                        break
-                    except FileExistsError:
-                        db.execute(
-                            "UPDATE captures SET state='removed' WHERE number=?",
-                            (number,),
-                        )
-
-            try:
-                group = {
-                    'number': number,
-                    'triggerId': trigger_id,
-                    'mode': mode,
-                    'source': source,
-                    'capturedAt': datetime.now(timezone.utc).isoformat(),
-                    'z': z,
-                    'units': units if z is not None else None,
-                    'frames': [],
-                }
-
-                for camera in cameras:
-                    frame = frames[camera['deviceId']]
-                    frame_record = self._save_frame(folder, number, camera, frame, trigger_id)
-                    group['frames'].append(frame_record)
-
-                with db:
-                    db.execute(
-                        "UPDATE captures SET state='saved', metadata=? WHERE number=?",
-                        (json.dumps(group, allow_nan=False), number),
-                    )
-
-                return group
-            except Exception:
-                self._discard(number)
-                with db:
-                    db.execute("UPDATE captures SET state='removed' WHERE number=?", (number,))
-                raise
-
-    def _save_frame(self, folder, number, camera, frame, trigger_id):
-        image = frame['image']
-        if frame['triggerId'] != trigger_id or image.mode not in ('L', 'I;16', 'I;16L'):
-            message = 'The camera frames do not form a verified monochrome trigger group.'
-            raise ProjectError(message, 409)
-
-        slot = camera['slot']
-        filename = f'{slot}_cal_{number:05d}.tiff'
-        path = contained_path(folder, filename)
-        image.save(path, format='TIFF', compression='raw')
-
-        with path.open('rb') as source_file, Image.open(source_file) as stored:
-            if stored.size != image.size or stored.tobytes() != image.tobytes():
-                message = f'TIFF verification failed for {filename}.'
-                raise OSError(message)
-
-        return {
-            **camera,
-            'exposureUs': frame['exposureUs'],
-            'bitDepth': image.info.get('sensorBits', 8 if image.mode == 'L' else 16),
-            'path': path.relative_to(self.folder.parent).as_posix(),
-        }
-
-    def remove(self, number):
-        with closing(self.connect()) as db:
-            row = db.execute(
-                'SELECT state FROM captures WHERE number=?',
-                (number,),
-            ).fetchone()
-
-            if row is None or row[0] == 'writing':
-                raise ProjectError('Unknown calibration capture.', 404)
-            if row[0] == 'removed':
-                return
-
-            if row[0] == 'saved':
-                folder = self._directory(number)
-                parked = contained_path(self.folder, f'.removing_{number:05d}')
-                folder.rename(parked)
-
-                try:
-                    with db:
-                        db.execute(
-                            "UPDATE captures SET state='removing' WHERE number=?",
-                            (number,),
-                        )
-                except Exception:
-                    parked.rename(folder)
-                    raise
-
-            self._discard(number, parked=True)
-            with db:
-                db.execute("UPDATE captures SET state='removed' WHERE number=?", (number,))
+        return _groups(self.folder)
 
     def frame(self, number, slot):
-        if not re.fullmatch(r'cam(?:[0-9]|1[01])', slot):
-            raise ProjectError('Unknown calibration camera.', 404)
+        for group in self.groups():
+            if group['number'] != number:
+                continue
 
-        with closing(self.connect()) as db:
-            row = db.execute(
-                "SELECT metadata FROM captures WHERE number=? AND state='saved'",
-                (number,),
-            ).fetchone()
+            for frame in group['frames']:
+                if frame['slot'] != slot:
+                    continue
 
-        if row is None:
-            raise ProjectError('This frame is unavailable.', 404)
+                path = contained_path(self.folder, Path(frame['path']).name)
+                with path.open('rb') as stream, Image.open(stream) as image:
+                    original = image.copy()
+                    maximum = image.tag_v2.get(281)
+                    if maximum and maximum[0] > 0:
+                        original.info['sensorBits'] = maximum[0].bit_length()
+                    return original
 
-        group = json.loads(row[0])
-        entry = next((frame for frame in group['frames'] if frame['slot'] == slot), None)
-        if entry is None:
-            raise ProjectError('This frame is unavailable.', 404)
+        raise ProjectError('This frame is unavailable.', 404)
 
-        path = contained_path(self._directory(number), f'{slot}_cal_{number:05d}.tiff')
-        with path.open('rb') as source_file, Image.open(source_file) as image:
-            original = image.copy()
+    def save(self, retained):
+        if not retained:
+            raise ProjectError('Retain at least one group before saving.')
 
-        original.info['sensorBits'] = entry.get('bitDepth', 8 if original.mode == 'L' else 16)
-        return original
+        stage = Path(mkdtemp(dir=self.folder.parent, prefix='.cal-'))
+        try:
+            for number, (group, images) in enumerate(retained, start=1):
+                if not images:
+                    raise ProjectError('Cannot save an empty capture group.')
+
+                z = group['z']
+                suffix = '' if z is None else f"_z{z}{group['units']}"
+                for slot, image in images.items():
+                    name = f'{slot}_cal_{number:05d}{suffix}.tiff'
+                    if not FRAME_NAME.fullmatch(name):
+                        raise ProjectError('Invalid calibration frame name.')
+                    _write_frame(stage / name, image)
+
+            saved = _groups(stage)
+            self._replace(stage)
+        except Exception:
+            rmtree(stage)
+            raise
+
+        return saved
+
+    def _replace(self, stage):
+        current = contained_path(self.folder.parent, 'calibration')
+        if not current.exists():
+            stage.rename(current)
+            return
+
+        if not any(current.iterdir()):
+            # New projects already have an empty calibration directory.
+            current.rmdir()
+            try:
+                stage.rename(current)
+            except OSError:
+                current.mkdir()
+                raise
+            return
+
+        history = contained_path(self.folder.parent, 'calibration_history')
+        history.mkdir(exist_ok=True)
+        next_number = 0
+        for entry in history.iterdir():
+            match = re.fullmatch(r'calibration_([0-9]+)', entry.name)
+            if match:
+                next_number = max(next_number, int(match[1]) + 1)
+
+        archive = contained_path(history, f'calibration_{next_number}')
+        current.rename(archive)
+        try:
+            stage.rename(current)
+        except OSError:
+            archive.rename(current)
+            raise

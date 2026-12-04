@@ -48,6 +48,7 @@ from .folders import (
 SAMPLES = Path(__file__).resolve().parents[1] / 'samples'
 ROOT = {'id': 'projects', 'name': 'Capture projects'}
 DEFAULT_PROJECT = 'jet-experiment'
+DATA_FOLDERS = ('images', 'calibration', 'calibration_history')
 MAX_RECORD_BYTES = 1024 * 1024
 STATE_TEMP_PREFIX = '.opencapture-temporary-'
 CREATION_UUID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
@@ -445,8 +446,8 @@ class ProjectStore:
 
     def data_path(self, identifier, relative):
         parts = relative.split('/')
-        if parts[0] not in ('images', 'calibration'):
-            raise ProjectError("Choose the project's images or calibration folder.")
+        if parts[0] not in DATA_FOLDERS:
+            raise ProjectError('Choose a project image or calibration folder.')
 
         with self.lock:
             path = self._folder(identifier)
@@ -457,7 +458,7 @@ class ProjectStore:
 
     def files(self, identifier, relative):
         folder = self.data_path(identifier, relative)
-        if not folder.exists() and relative in ('images', 'calibration'):
+        if not folder.exists() and relative in DATA_FOLDERS:
             return []
         if not folder.is_dir():
             raise ProjectError('Unknown project folder.', 404)
@@ -483,13 +484,6 @@ class ProjectStore:
 
             safe_child(folder, 'images').mkdir(exist_ok=True)
             yield folder
-
-    def calibration_folder(self, identifier):
-        with self.lock:
-            folder = contained_path(self._folder(identifier), 'calibration')
-            folder.mkdir(exist_ok=True)
-
-            return folder
 
     def _publish(self, stage, destination, identifier):
         if browsable_project_path(self.root, destination) is not None:
