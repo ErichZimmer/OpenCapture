@@ -2,7 +2,7 @@
 
 Open **Acquisition → PIV Images** to configure the current project.
 **Save** stores the settings, including the Start selector, in
-`project.json` and works without assigned devices. **Save/Send** also
+`project.json` and works without assigned devices. **Send** also
 sends settings to the assigned synchronizer. With **Save TIFFs** selected,
 click **Start Capture** to submit a run. Closing the window leaves the
 run active. Progress, Stop and buffered review remain available in the

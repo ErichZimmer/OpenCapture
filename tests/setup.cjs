@@ -35,7 +35,7 @@ async function verifyAcquisition(page, projectFile) {
     const send = page.getByRole(
         'button',
         {
-            name: 'Save/Send',
+            name: 'Send',
             exact: true
         }
     );
@@ -52,6 +52,13 @@ async function verifyAcquisition(page, projectFile) {
     assert.ok(await sendLive.isVisible());
     assert.ok(await sendLive.isDisabled());
     assert.equal(await sendLive.isChecked(), false);
+
+    assert.equal(await send.innerText(), 'Send');
+    assert.equal(
+        await send.getAttribute('title'),
+        'Saves settings to project.json and sends timing to the synchronizer without starting acquisition. ' +
+        'Shows which commands were accepted or rejected.'
+    );
 
     // Simulate an older project that enabled live sending before v2 disabled it.
     const legacy = JSON.parse(await readFile(projectFile, 'utf8'));

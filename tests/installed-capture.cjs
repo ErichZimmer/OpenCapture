@@ -633,12 +633,15 @@ async function verifyInstalledWorkspace(url) {
         }
 
         await openPiv(page);
-        await page.getByRole('button', {name: 'Save/Send'}).click();
+        await page.getByRole('button', {name: /^Send$/}).click();
         const apply = page.locator('html-import.oc-message').filter({
             hasText: 'Synchronizer settings'
         });
         await apply.getByText('Simulated sequence ready').waitFor();
         await apply.getByRole('button', {name: 'Close', exact: true}).last().click();
+
+        const current = await page.request.get(projectUrl + '/capture/current');
+        assert.deepEqual(await current.json(), {});
 
         const saved = await page.request.get(projectUrl);
         const project = (await saved.json()).project;
