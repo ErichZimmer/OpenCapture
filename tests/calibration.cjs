@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const {randomUUID} = require('node:crypto');
 const {mkdtemp, mkdir, rm} = require('node:fs/promises');
 const {tmpdir} = require('node:os');
 const path = require('node:path');
@@ -29,7 +30,30 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     const updated = await page.request.put(projectUrl + '/cameras', {data: {revision: current.revision, cameras}});
     assert.ok(updated.ok());
 
+    await page.clock.install();
     await page.goto(host.url);
+
+    async function waitPastSessionTimeout(modal, retained) {
+        const decision = modal.getByRole('button').first();
+        await decision.waitFor();
+
+        // Advance past 150 seconds in steps so every heartbeat reaches Flask.
+        for (let step = 0; step < 4; step++) {
+            const heartbeat = page.waitForResponse(
+                function isSessionStatus(reply) {
+                    return reply.request().method() === 'GET' &&
+                        /\/calibration\/[0-9a-f-]{36}$/.test(reply.url());
+                }
+            );
+            await page.clock.fastForward(40000);
+            const status = await heartbeat;
+            assert.ok(status.ok());
+            assert.equal((await status.json()).groups.length, retained);
+        }
+
+        assert.ok(await decision.isVisible());
+    }
+
     async function open() {
         await openMenuCommand(page, 'Utilities', 'Capture Calibration Images');
         await dialog.getByText('Fixture cameras', {exact: true}).waitFor();
@@ -146,10 +170,30 @@ test('calibration preview, timed and triggered groups, review, removal and confi
 
     const save = dialog.getByRole('button', {name: 'Save', exact: true});
     await save.click();
+    await waitPastSessionTimeout(confirm, count);
     await confirm.getByRole('button', {name: 'Cancel'}).click();
+    assert.equal(await groupRows.count(), count);
     const files = await page.request.get(projectUrl + '/files?path=calibration');
     assert.deepEqual((await files.json()).entries, []);
+
+    await page.route(
+        '**/calibration/*/save',
+        function rejectSave(route) {
+            return route.fulfill({
+                status: 503,
+                json: {error: 'Save unavailable'}
+            });
+        },
+        {times: 1}
+    );
     await save.click();
+    await confirm.getByRole('button', {name: 'Save', exact: true}).click();
+    await error.getByText('Save unavailable').waitFor();
+    await waitPastSessionTimeout(error, count);
+    await error.getByRole('button', {name: 'OK'}).click();
+
+    await save.click();
+    await waitPastSessionTimeout(confirm, count);
     await confirm.getByRole('button', {name: 'Save', exact: true}).click();
     await dialog.getByText(/^cam1_cal_\d+_z-1\.5mm\.tiff$/).waitFor();
     assert.ok(await remove.isDisabled());
@@ -214,9 +258,37 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     await image.waitFor();
     assert.equal(await groupRows.count(), count);
     assert.ok(await start.isDisabled());
+    await dialog.getByText(/^cam0_cal_\d+_z-1\.5mm\.tiff$/).waitFor();
+
+    const writer = projectUrl + '/calibration/' + randomUUID();
+    async function captureAction(action, data = {}) {
+        const reply = await page.request.post(writer + action, {data});
+        assert.ok(reply.ok());
+        return reply.json();
+    }
+
+    const session = await captureAction('');
+    await captureAction('/settings', {
+        exposures: session.exposures,
+        z: 2,
+        units: 'mm'
+    });
+    await captureAction('/start', {
+        mode: 'triggered',
+        rate: 1
+    });
+    for (let index = 0; index < count; index++) {
+        await captureAction('/trigger');
+    }
+
+    await captureAction('/stop');
+    await captureAction('/save');
+    await captureAction('/close');
+
     await camera.selectOption('cam1');
+    await dialog.getByText(/^cam1_cal_\d+_z2mm\.tiff$/).waitFor();
     await image.waitFor();
-    await dialog.getByText(/^cam1_cal_\d+_z-1\.5mm\.tiff$/).waitFor();
+    assert.match(await groupRows.first().innerText(), /Z 2 mm/);
     await dialog.getByRole('button', {name: 'Exit'}).click();
     await dialog.waitFor({state: 'detached'});
     assert.deepEqual(errors, []);

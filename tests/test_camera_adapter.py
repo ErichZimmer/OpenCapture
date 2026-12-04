@@ -348,8 +348,13 @@ class CameraAdapterTests(unittest.TestCase):
             self.assertEqual(int(iio.imread(file)[0, 0]), driver.marker)
 
         with patch.object(CameraAdapter, 'open', side_effect=AssertionError):
-            frame_url = url + '/calibration/saved/frame/cam1?group=1'
-            reply = self.client.get(frame_url)
+            frame_url = url + '/calibration/saved/frame/cam1'
+            query = {
+                'group': 1,
+                'path': group['frames'][1]['path'],
+                'setId': group['setId'],
+            }
+            reply = self.client.get(frame_url, query_string=query)
             self.assertEqual(reply.status_code, 200)
 
         restarted = self.json(self.client.post(cal + '/start', json=start))

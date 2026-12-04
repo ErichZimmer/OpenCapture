@@ -14,7 +14,10 @@ def calibration_routes(service, payload):
 
     @api.get('/saved')
     def saved(project):
-        return jsonify(groups=service.dataset_for(project).groups())
+        with service.guard:
+            groups = service.dataset_for(project).groups()
+
+        return jsonify(groups=groups)
 
     @api.post('/<token>')
     def open_utility(project, token):
@@ -40,7 +43,15 @@ def calibration_routes(service, payload):
             group = int(group)
 
         if token == 'saved':
-            image = service.dataset_for(project).frame(group, slot)
+            set_id = request.args.get('setId')
+            path = request.args.get('path')
+            if group is None or not set_id or not path:
+                raise ProjectError('Select a frame from the saved set.')
+
+            # Serialize the identity check and TIFF read with publication.
+            with service.guard:
+                dataset = service.dataset_for(project)
+                image = dataset.frame(group, slot, set_id, path)
         else:
             image = service.image(project, token, slot, group)
 

@@ -181,7 +181,11 @@ class CalibrationTests(unittest.TestCase):
                     self.assertEqual(image.tobytes(), expected[path.name])
 
                 url = self.prefix + 'saved/frame/' + frame['slot']
-                query = {'group': group['number']}
+                query = {
+                    'group': group['number'],
+                    'path': frame['path'],
+                    'setId': group['setId'],
+                }
                 reply = client.get(url, query_string=query)
                 with Image.open(io.BytesIO(reply.data)) as view:
                     self.assertEqual(view.tobytes(), expected[path.name])
@@ -192,6 +196,52 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(updated['frames'][0]['slot'], 'cam7')
         self.assertEqual((updated['z'], updated['units']), (0, 'in'))
         disconnected.assert_not_called()
+
+    def test_second_client_cannot_mix_saved_sets(self):
+        self.good('')
+        self.acquire([-1])
+        self.good('save')
+
+        reader = self.client.application.test_client()
+        busy = reader.post(self.prefix + str(uuid4()), json={})
+        self.assertEqual(busy.status_code, 409)
+        url = self.prefix + 'saved/frame/cam1'
+
+        def selection():
+            group = reader.get(self.prefix + 'saved').json['groups'][0]
+            return {
+                'setId': group['setId'],
+                'path': group['frames'][1]['path'],
+                'group': group['number'],
+            }
+
+        def pixels(query):
+            response = reader.get(url, query_string=query)
+            self.assertEqual(response.status_code, 200)
+            with Image.open(io.BytesIO(response.data)) as image:
+                return image.tobytes()
+
+        old = selection()
+        before = pixels(old)
+        self.acquire([2])
+        self.good('save')
+        current = selection()
+        self.assertEqual(
+            current['path'],
+            'calibration/cam1_cal_00001_z2mm.tiff',
+        )
+        self.assertNotEqual(pixels(current), before)
+        self.assertEqual(reader.get(url, query_string=old).status_code, 409)
+        wrong_name = dict(current, path=old['path'])
+        response = reader.get(url, query_string=wrong_name)
+        self.assertEqual(response.status_code, 409)
+
+        self.acquire([2])
+        self.good('save')
+        self.assertEqual(selection()['path'], current['path'])
+        stale = reader.get(url, query_string=current)
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(reader.get(url + '?group=1').status_code, 422)
 
     def test_replacements_archive_whole_sets_and_discard_changes_nothing(self):
         self.good('')
@@ -418,9 +468,14 @@ class CalibrationTests(unittest.TestCase):
         dataset = CalibrationDataset(self.folder / 'calibration')
         image = Image.new('I;16', (12, 8), 4095)
         image.info['sensorBits'] = 12
-        dataset.save([({'z': None}, {'cam0': image})])
-        self.assertEqual(dataset.frame(1, 'cam0').getpixel((0, 0)), 4095)
-        response = self.client.get(self.prefix + 'saved/frame/cam0?group=1')
+        group = dataset.save([({'z': None}, {'cam0': image})])[0]
+        path = group['frames'][0]['path']
+        original = dataset.frame(1, 'cam0', group['setId'], path)
+        self.assertEqual(original.getpixel((0, 0)), 4095)
+
+        query = {'group': 1, 'path': path, 'setId': group['setId']}
+        url = self.prefix + 'saved/frame/cam0'
+        response = self.client.get(url, query_string=query)
         with Image.open(io.BytesIO(response.data)) as view:
             self.assertEqual(view.getpixel((0, 0)), 255)
 

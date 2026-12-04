@@ -19,10 +19,12 @@ to inspect each frame. **Remove…** discards one unsaved group across all
 cameras. **Clear…** discards all unsaved groups.
 
 After stopping, choose **Save** and confirm to replace the project's
-current set with all remaining unsaved groups. Canceling leaves both sets
-as they were. **Exit** discards unsaved groups, restores temporary
-exposures and releases the capture host. Closing the browser or losing
-the session can also discard unsaved images.
+current set with all remaining unsaved groups. While a confirmation or
+error dialog is open, the browser keeps the session active. Canceling
+Save leaves the TIFFs unchanged and the groups in RAM. **Exit** discards
+unsaved groups, restores temporary exposures and releases the capture
+host. Closing the browser or losing the session can also discard unsaved
+images.
 
 ## Dataset
 
@@ -45,9 +47,12 @@ The utility reads the current groups from TIFF filenames alone. Slot,
 group number and optional Z and units survive a restart. Exposure and
 device details are available during RAM review only. Saved groups are
 read-only. With hardware disconnected, dismiss the acquisition error to
-review saved groups. You can also open current and archived TIFFs directly
-in the project tree. Older datasets remain browsable there without
-migration.
+review saved groups. If another window replaces the set, requesting a
+frame refreshes the list before displaying the replacement. The utility
+checks the folder identity and TIFF filename without writing an index.
+
+You can also open current and archived TIFFs directly in the project
+tree. Older datasets remain browsable there without migration.
 
 ## Physical capture host
 

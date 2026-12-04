@@ -52,6 +52,7 @@ export async function showCalibration(projectId, trigger) {
     status.setAttribute('role', 'status');
 
     let snapshot;
+    let savedGroups = [];
     let timing = 'timed';
     let frequency = Number(rate.value);
 
@@ -94,7 +95,7 @@ export async function showCalibration(projectId, trigger) {
     }
 
     function currentGroup() {
-        const list = reviewingSaved ? snapshot.savedGroups : snapshot.groups;
+        const list = reviewingSaved ? savedGroups : snapshot.groups;
         return list.find(function matches(group) {
             return group.number === selected;
         });
@@ -142,7 +143,7 @@ export async function showCalibration(projectId, trigger) {
     }
 
     function drawGroups() {
-        const key = JSON.stringify([snapshot.groups.length, snapshot.savedGroups.length, selected, reviewingSaved]);
+        const key = JSON.stringify([snapshot.groups.length, savedGroups.length, selected, reviewingSaved]);
         if (signature === key) {
             return;
         }
@@ -150,7 +151,7 @@ export async function showCalibration(projectId, trigger) {
         signature = key;
         const list = document.createDocumentFragment();
         appendGroups(list, snapshot.groups, false);
-        appendGroups(list, snapshot.savedGroups, true);
+        appendGroups(list, savedGroups, true);
         groups.replaceChildren(list);
     }
 
@@ -252,6 +253,24 @@ export async function showCalibration(projectId, trigger) {
         dialog.body.inert = true;
         dialog.footer.inert = true;
 
+        // Keep RAM captures alive while a modal suspends normal polling.
+        const heartbeat = setInterval(
+            async function keepSessionOpen() {
+                if (!snapshot || offline || closed) {
+                    return;
+                }
+
+                try {
+                    await request(base);
+                } catch (error) {
+                    if (busy && !closed) {
+                        status.textContent = error.message;
+                    }
+                }
+            },
+            30000
+        );
+
         try {
             await action();
         } catch (error) {
@@ -272,6 +291,7 @@ export async function showCalibration(projectId, trigger) {
 
             await showError('Calibration action failed', error, focus);
         } finally {
+            clearInterval(heartbeat);
             busy = false;
 
             if (!closed) {
@@ -317,8 +337,32 @@ export async function showCalibration(projectId, trigger) {
             }
 
             const endpoint = reviewingSaved ? saved : base;
-            const url = endpoint + '/frame/' + encodeURIComponent(slot) + (group ? '?group=' + group.number : '');
+            const url = new URL(endpoint + '/frame/' + encodeURIComponent(slot), location.origin);
+            if (group) {
+                url.searchParams.set('group', group.number);
+            }
+
+            if (reviewingSaved) {
+                const frame = group.frames.find(function matchesSlot(entry) {
+                    return entry.slot === slot;
+                });
+                url.searchParams.set('path', frame.path);
+                url.searchParams.set('setId', group.setId);
+            }
+
             const response = await fetch(url, {cache: 'no-store'});
+            if (revision !== version || closed) {
+                return;
+            }
+
+            if (reviewingSaved && response.status === 409) {
+                const files = await request(saved);
+                if (revision === version && !closed) {
+                    reviewSaved(files.groups, selected);
+                }
+                return;
+            }
+
             if (!response.ok) {
                 const result = await response.json();
                 throw new Error(result.error ?? 'Could not load the camera frame.');
@@ -460,9 +504,20 @@ export async function showCalibration(projectId, trigger) {
         render();
     }
 
-    function reviewSaved() {
+    function reviewSaved(entries, previous = null) {
+        savedGroups = entries;
+        signature = null;
+        if (!savedGroups.length) {
+            returnLive();
+            return;
+        }
+
         reviewingSaved = true;
-        selected = snapshot.savedGroups[0].number;
+        selected = previous;
+        if (!currentGroup()) {
+            selected = savedGroups[0].number;
+        }
+
         setCameraList();
         render();
     }
@@ -491,7 +546,7 @@ export async function showCalibration(projectId, trigger) {
         if (await confirmAction('Save', prompt, save)) {
             snapshot = await post('save');
             replaced = true;
-            reviewSaved();
+            reviewSaved(snapshot.savedGroups);
         }
     }
 
@@ -586,12 +641,11 @@ export async function showCalibration(projectId, trigger) {
             snapshot = {
                 state: 'idle',
                 groups: [],
-                savedGroups: files.groups,
                 limits: {},
                 cameras: []
             };
             dialog.body.querySelector('.cal-settings').inert = true;
-            reviewSaved();
+            reviewSaved(files.groups);
             await showError('Acquisition unavailable', error, exit);
             return;
         }
@@ -601,11 +655,7 @@ export async function showCalibration(projectId, trigger) {
         liveSlot = snapshot.cameras[0]?.slot;
 
         [rate.min, rate.max] = snapshot.rateLimits;
-        if (snapshot.savedGroups.length) {
-            reviewSaved();
-        } else {
-            returnLive();
-        }
+        reviewSaved(snapshot.savedGroups);
     }, exit);
 
     if (!snapshot) {

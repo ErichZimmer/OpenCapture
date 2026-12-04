@@ -21,6 +21,9 @@ def _groups(folder):
     if not folder.exists():
         return []
 
+    # A saved set keeps its directory identity when moved into history.
+    directory = folder.stat()
+    set_id = f'{directory.st_dev}:{directory.st_ino}'
     for path in folder.iterdir():
         match = FRAME_NAME.fullmatch(path.name)
         if not match or not contained_path(folder, path.name).is_file():
@@ -36,6 +39,7 @@ def _groups(folder):
 
         if number not in groups:
             groups[number] = {
+                'setId': set_id,
                 'number': number,
                 'z': z,
                 'units': units,
@@ -83,13 +87,13 @@ class CalibrationDataset:
     def groups(self):
         return _groups(self.folder)
 
-    def frame(self, number, slot):
+    def frame(self, number, slot, set_id, selected_path):
         for group in self.groups():
-            if group['number'] != number:
+            if group['setId'] != set_id or group['number'] != number:
                 continue
 
             for frame in group['frames']:
-                if frame['slot'] != slot:
+                if frame['slot'] != slot or frame['path'] != selected_path:
                     continue
 
                 path = contained_path(self.folder, Path(frame['path']).name)
@@ -100,7 +104,7 @@ class CalibrationDataset:
                         original.info['sensorBits'] = maximum[0].bit_length()
                     return original
 
-        raise ProjectError('This frame is unavailable.', 404)
+        raise ProjectError('The saved calibration set has changed.', 409)
 
     def save(self, retained):
         if not retained:
