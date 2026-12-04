@@ -281,14 +281,38 @@ async function verifyActiveCaptureStop(page, start) {
     const submitted = page.waitForRequest(function captureSubmitted(request) {
         return request.method() === 'POST' && request.url().includes('/capture/');
     });
-    await start.click();
+    let releaseSave;
+    const saving = new Promise(function holdSave(resolve) {
+        releaseSave = resolve;
+    });
+
+    async function delaySettings(route) {
+        await saving;
+        await route.fallback();
+    }
+
+    await page.route('**/acquisition', delaySettings, {times: 1});
+    try {
+        const settings = page.waitForRequest('**/acquisition');
+        await start.click();
+        await settings;
+        await start.hover();
+        await page.mouse.down();
+    } finally {
+        releaseSave();
+    }
+
     const submission = await submitted;
+    const stop = page.getByRole('button', {name: 'Stop Capture'});
+    await stop.hover();
+    await page.mouse.up();
+    assert.equal(await page.locator('#sample-result-button').innerText(), 'Stop Capture');
+
     await page.waitForFunction(function receivedSample() {
         const value = document.querySelector('#capture-state').textContent;
         return value.includes('/100 samples') && !value.includes(' 0/100');
     });
 
-    const stop = page.getByRole('button', {name: 'Stop Capture'});
     assert.equal(await stop.getAttribute('id'), 'sample-result-button');
     await closePiv(page);
     assert.equal(await stop.getAttribute('id'), 'capture-stop');
@@ -338,8 +362,14 @@ async function verifyStopRecovery(page, projectUrl) {
         releaseStop = resolve;
     });
 
+    let current = {
+        ...run,
+        run_id: randomUUID(),
+        state: 'Preparing'
+    };
+
     async function reportRun(route) {
-        await route.fulfill({json: {run}});
+        await route.fulfill({json: {run: current}});
     }
 
     async function respondToStop(route) {
@@ -362,7 +392,17 @@ async function verifyStopRecovery(page, projectUrl) {
     await page.route(stopUrl, respondToStop);
     await page.reload();
     await openPiv(page);
-    await page.getByRole('button', {name: 'Stop Capture'}).click();
+    await progress.filter({hasText: 'Preparing'}).waitFor();
+    await primary.hover();
+    await page.mouse.down();
+    current = run;
+    await progress.filter({hasText: 'Armed'}).waitFor();
+    await primary.hover();
+    await page.mouse.up();
+    assert.equal(await primary.innerText(), 'Stop Capture');
+    assert.equal(requests, 0);
+
+    await primary.press('Enter');
     await page.locator('html-import.oc-error').getByRole('button', {name: 'OK'}).click();
     assert.match(await progress.innerText(), /Stop unavailable/);
     assert.equal(await primary.innerText(), 'Stop Capture');

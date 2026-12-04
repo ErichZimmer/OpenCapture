@@ -72,7 +72,6 @@ export function bindCapture(element, primary, saveAcquisition, refreshSavedImage
     let active;
     let timer;
     let generation = 0;
-    let pressedStop = false;
     let stopError = '';
 
     function draw(run, requestingStop = false) {
@@ -266,23 +265,41 @@ export function bindCapture(element, primary, saveAcquisition, refreshSavedImage
         }
     }
 
-    stop.addEventListener('click', stopCapture);
+    // A save or status poll can change the action or run before pointer release.
+    for (const control of [primary, stop]) {
+        let press;
+        control.addEventListener('pointerdown', function rememberAction(event) {
+            press = {
+                pointerId: event.pointerId,
+                action: control.textContent,
+                runId: active?.run_id
+            };
+        });
 
-    // A run may finish between pressing Stop and releasing the pointer.
-    primary.addEventListener('pointerdown', function rememberAction() {
-        pressedStop = !stop.hidden;
-    });
+        control.addEventListener('click', function actOnCapture(event) {
+            if (event.detail > 0 || event.pointerType) {
+                const selected = press;
+                press = null;
+                if (
+                    !selected
+                    || (event.pointerId !== undefined && event.pointerId !== selected.pointerId)
+                    || selected.action !== control.textContent
+                    || selected.runId !== active?.run_id
+                ) {
+                    return;
+                }
+            }
 
-    primary.addEventListener('click', function actOnCapture(event) {
-        if (!stop.hidden) {
-            return stopCapture(event);
-        }
+            if (!stop.hidden) {
+                return stopCapture(event);
+            }
 
-        // Keyboard activation synthesizes a click with no pointer click count.
-        if (event.detail === 1 && !pressedStop && !primary.disabled) {
-            return saveAcquisition(primary);
-        }
-    });
+            // Keyboard activation can stop a run but must never start one.
+            if (control === primary && event.detail === 1 && !primary.disabled) {
+                return saveAcquisition(primary);
+            }
+        });
+    }
 
     review.addEventListener('click', async function openReview() {
         const version = generation;
