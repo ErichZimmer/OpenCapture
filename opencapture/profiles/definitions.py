@@ -2,6 +2,7 @@ from ..validation import (
     ADAPTER_ID,
     MAX_PROFILE_CHANNELS,
     ProjectError,
+    check_trigger_limits,
     object_fields,
 )
 from .records import (
@@ -23,6 +24,12 @@ CAMERA_VALUES = (
     'maxFrameRateHz',
 )
 CHANNEL_COUNTS = ('outputChannels', 'triggerChannels', 'gateChannels')
+TRIGGER_RATES = (
+    'minInternalRateHz',
+    'maxInternalRateHz',
+    'minExternalRateHz',
+    'maxExternalRateHz',
+)
 OSCILLATOR_VALUES = (
     'flashlampWidthUs',
     'qSwitchWidthUs',
@@ -98,9 +105,19 @@ def parse_profile(category, payload, identifier):
     return _camera_profile(payload, identifier, name, adapter_id)
 
 
+def current_trigger_profile(saved, profiles):
+    # Refresh rate policy without replacing project-owned hardware routing.
+    for profile in profiles:
+        if profile['id'] == saved['id']:
+            rates = {key: profile.get(key) for key in TRIGGER_RATES}
+            return {**saved, 'name': profile['name'], **rates}
+
+    return saved
+
+
 def _synchronizer_profile(payload, identifier, name, adapter):
     required = ('adapter', *CHANNEL_COUNTS)
-    object_fields(payload, ('name', *required), required)
+    object_fields(payload, ('name', *required, *TRIGGER_RATES), required)
 
     for key in CHANNEL_COUNTS:
         low = 1 if key == 'outputChannels' else 0
@@ -112,6 +129,8 @@ def _synchronizer_profile(payload, identifier, name, adapter):
             )
             raise ProjectError(message)
 
+    check_trigger_limits(payload)
+
     return SynchronizerProfile(
         id=identifier,
         name=name,
@@ -119,6 +138,10 @@ def _synchronizer_profile(payload, identifier, name, adapter):
         output_channels=payload['outputChannels'],
         trigger_channels=payload['triggerChannels'],
         gate_channels=payload['gateChannels'],
+        min_internal_rate_hz=payload.get('minInternalRateHz'),
+        max_internal_rate_hz=payload.get('maxInternalRateHz'),
+        min_external_rate_hz=payload.get('minExternalRateHz'),
+        max_external_rate_hz=payload.get('maxExternalRateHz'),
     )
 
 

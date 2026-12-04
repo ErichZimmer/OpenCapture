@@ -54,6 +54,30 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.json)
         return response.json
 
+    def test_only_timed_capture_checks_current_internal_limits(self):
+        self.good('')
+        library = self.client.get('/api/profiles').json
+        profile = library['profiles'][0]
+        identifier = profile.pop('id')
+        profile.update(minInternalRateHz=0.0004, maxInternalRateHz=2)
+        response = self.client.put(
+            f'/api/profiles/profiles/{identifier}',
+            json={'revision': library['revision'], 'profile': profile},
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+
+        for rate in (0.0003, 3):
+            response = self.post('start', {'mode': 'timed', 'rate': rate})
+            self.assertEqual(response.status_code, 422)
+            self.assertIn('OpenSync', response.json['error'])
+            self.assertIsNone(self.rig.mode)
+
+        for rate in (0.0004, 2):
+            self.good('start', {'mode': 'timed', 'rate': rate})
+            self.good('stop')
+        self.good('start', {'mode': 'triggered', 'rate': 99})
+        self.good('stop')
+
     def test_calibration_excludes_cli_run_until_close(self):
         destination = self.root / 'runs'
         destination.mkdir()
@@ -536,7 +560,12 @@ class CalibrationTests(unittest.TestCase):
             'port': 'COM5',
         }
         scan.return_value = ([device], [])
-        self.good('', {'retain': True})
+        opened = self.good('', {'retain': True})
+        minimum, maximum = opened['rateLimits']
+        self.assertLessEqual(minimum, 0.0004)
+        self.assertGreater(maximum, 100)
+        # The configured 8 µs pulse still has to fit.
+        self.assertLess(maximum, 1_000_000 / 8)
         basler.reset_mock()
 
         read = stale.read

@@ -628,7 +628,9 @@ class ProjectStore:
                     raise ProjectError('Image layout can only be set when creating a project.')
                 project.update(settings)
             elif section == 'acquisition':
-                acquisition = acquisition_settings(changes)
+                profile_id = project['synchronizer'].profile_id
+                profile = ids['profiles'].get(profile_id)
+                acquisition = acquisition_settings(changes, profile)
                 project['acquisition'] = {
                     **project.get('acquisition', {}),
                     **acquisition,

@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from ..profiles.definitions import PROFILE_TYPES
+from ..profiles.definitions import PROFILE_TYPES, current_trigger_profile
 from ..validation import (
     camera_identity,
     is_out_of_range_camera_output,
@@ -217,6 +217,11 @@ def workspace_catalog(saved, project, library, inventory, demo):
 
     for key in PROFILE_TYPES:
         if demo and project['sampleFrames'] and library['revision'] == 1:
+            if key == 'profiles':
+                result[key] = [
+                    current_trigger_profile(row, library[key])
+                    for row in saved[key]
+                ]
             continue
 
         records = {row['id']: row for row in library[key]}

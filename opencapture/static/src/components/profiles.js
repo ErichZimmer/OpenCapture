@@ -243,6 +243,40 @@ function laserDetails(profile = {}) {
     return [laserType(profile.kind, showKind), fields];
 }
 
+function triggerRateLimits(profile) {
+    const block = region('Trigger rate limits');
+    const scroller = element('div', 'oc-profile-table-scroll');
+    const table = element('table', 'oc-oscillators oc-trigger-rates');
+    const header = table.createTHead().insertRow();
+    header.insertCell();
+
+    const bounds = [['min', 'Minimum (Hz)'], ['max', 'Maximum (Hz)']];
+    for (const [, label] of bounds) {
+        const heading = element('th', '', label);
+        heading.scope = 'col';
+        header.append(heading);
+    }
+
+    const rows = table.createTBody();
+    for (const source of ['Internal', 'External']) {
+        const row = rows.insertRow();
+        const heading = element('th', '', `${source} Trigger`);
+        heading.scope = 'row';
+        row.append(heading);
+
+        for (const [bound, label] of bounds) {
+            const key = `${bound}${source}RateHz`;
+            const control = numericControl(profile[key], key);
+            control.setAttribute('aria-label', `${source} Trigger, ${label}`);
+            row.insertCell().append(control);
+        }
+    }
+
+    scroller.append(table);
+    block.append(scroller);
+    return block;
+}
+
 function syncDetails(profile, adapters) {
     return [
         adapterField(adapters, profile.adapter),
@@ -254,7 +288,8 @@ function syncDetails(profile, adapters) {
             ],
             profile,
             'oc-two-columns'
-        )
+        ),
+        triggerRateLimits(profile)
     ];
 }
 
@@ -325,7 +360,8 @@ export async function showProfiles(kind, library, project, commit, trigger) {
     }
 
     function markEdited() {
-        save.disabled = JSON.stringify(draft()) === baseline;
+        const invalidRate = form.querySelector('.oc-trigger-rates input:invalid');
+        save.disabled = !invalidRate && JSON.stringify(draft()) === baseline;
     }
 
     function display(record) {

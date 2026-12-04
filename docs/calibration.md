@@ -11,6 +11,15 @@ or **On trigger** and **Start** to arm the cameras. **Trigger** requests a
 fresh trigger when the assigned synchronizer supports it. Each complete
 group includes all participating cameras.
 
+In **Profiles → Synchronizer Profiles**, set the minimum and maximum
+**Trigger rate limits** in Hz. Each blank bound is unspecified. Both
+endpoints are inclusive. The Internal Trigger limits apply to Timed
+calibration and PIV Free Run. PIV Triggered shows the External Trigger
+limits for the incoming signal regardless of the selected start button.
+OpenCapture does not measure the incoming rate. Live Preview refreshes
+independently. Camera, laser, pulse timing and adapter constraints can
+further restrict usable rates.
+
 **Retain in RAM** is on by default. Uncheck it during acquisition to
 preview new groups without keeping them. Watch memory use on long runs.
 **Stop** drains acquisition and keeps unsaved groups for review. Selecting

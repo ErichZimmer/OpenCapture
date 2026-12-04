@@ -129,6 +129,74 @@ async function verifyAssignedIllumination(page) {
     await focus.waitFor({state: 'detached'});
 }
 
+async function verifyTriggerLimits(page, projectFile) {
+    await openMenuCommand(page, 'Profiles', 'Synchronizer Profiles…');
+    const dialog = page.locator('html-import.oc-profiles');
+    const minimum = dialog.getByLabel('Internal Trigger, Minimum (Hz)');
+    const maximum = dialog.getByLabel('Internal Trigger, Maximum (Hz)');
+    const save = dialog.getByRole('button', {name: 'Save Changes'});
+    const error = page.locator('html-import.oc-error');
+
+    async function dismissError() {
+        await error.locator('.oc-message').waitFor();
+        const message = await error.locator('.oc-message').innerText();
+        await error.getByRole('button', {name: 'OK'}).click();
+        await error.waitFor({state: 'detached'});
+        return message;
+    }
+
+    assert.equal(await minimum.inputValue(), '0.0004');
+    assert.equal(await maximum.inputValue(), '3125000');
+    await minimum.fill('0');
+    await save.click();
+    assert.match(await dismissError(), /positive/);
+    assert.equal(await minimum.inputValue(), '0');
+
+    await minimum.fill('13');
+    await maximum.fill('12');
+    await save.click();
+    assert.match(await dismissError(), /Internal Trigger/);
+    assert.equal(await minimum.inputValue(), '13');
+
+    await minimum.fill('3');
+    await dialog.getByLabel('External Trigger, Minimum (Hz)').fill('');
+    await dialog.getByLabel('External Trigger, Maximum (Hz)').fill('41');
+    await save.click();
+    await dialog.waitFor({state: 'detached'});
+
+    await openMenuCommand(page, 'Acquisition', 'PIV Images');
+    await page.getByRole('radio', {name: 'Free Run'}).check();
+    const frequency = page.getByLabel('Rep. frequency (Hz)');
+    await frequency.fill('19');
+    const original = await readFile(projectFile, 'utf8');
+    for (const action of ['Save', 'Send', 'Start Capture']) {
+        const button = page.getByRole(
+            'button',
+            {
+                name: action,
+                exact: true
+            }
+        );
+        await button.click();
+        const message = await dismissError();
+        for (const detail of ['OpenSync', '19 Hz', '3 to 12 Hz']) {
+            assert.ok(message.includes(detail), message);
+        }
+
+        assert.equal(await frequency.inputValue(), '19');
+        assert.equal(await readFile(projectFile, 'utf8'), original);
+    }
+
+    await page.getByRole('radio', {name: 'Triggered'}).check();
+    await page.getByText(/External Trigger rate.*at most 41 Hz/).waitFor();
+    assert.ok(await frequency.isDisabled());
+    await page.locator('#capture-save').click();
+    await page.getByText('Acquisition settings saved', {exact: true}).waitFor();
+    const saved = JSON.parse(await readFile(projectFile, 'utf8'));
+    assert.equal(saved.acquisition.triggerMode, 'triggered');
+    assert.equal(saved.acquisition.repetitionFrequencyHz, 19);
+}
+
 async function verifyInterframeControl(page) {
     const menus = await page.locator('.ws-menu-toggle').allInnerTexts();
     assert.deepEqual(menus.slice(0, 2), ['Projects', 'Acquisition']);
@@ -608,6 +676,7 @@ async function verifyWorkspace(t) {
         }
     );
     await verifyAssignedIllumination(page);
+    await verifyTriggerLimits(page, file);
     assert.deepEqual(errors, []);
     assert.deepEqual(remoteRequests, []);
 }

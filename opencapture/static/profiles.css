@@ -9,7 +9,7 @@
 
 .oc-dialog.oc-profiles[data-profile-dialog='sync-profiles'] {
     --modal-width: min(934px, calc(100vw - 40px));
-    --profile-height: min(496px, calc(100dvh - 40px));
+    --profile-height: min(668px, calc(100dvh - 40px));
     --profile-control: clamp(32px, 3.6vh, 37px);
 }
 
@@ -285,6 +285,10 @@
     width: 47%;
     padding: 4px 10px;
     text-align: left;
+}
+
+.oc-profiles .oc-trigger-rates tbody th {
+    width: 32%;
 }
 
 .oc-profiles .oc-oscillators tbody td {

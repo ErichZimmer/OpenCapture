@@ -142,10 +142,11 @@
             <div class="ws-trigger-grid">
                 <section class="ws-card ws-trigger-mode" aria-labelledby="free-run-label">
                     <label class="ws-radio-heading" id="free-run-label"><input type="radio" name="trigger-mode" value="free"{% if acquisition_defaults.triggerMode == 'free' %} checked{% endif %}> Free Run</label>
-                    {{ number_field('frequency', 'Rep. frequency (Hz)', '', 0.001, '', 'any') }}
+                    {{ number_field('frequency', 'Rep. frequency (Hz)', '', '', '', 'any') }}
                 </section>
                 <section class="ws-card ws-trigger-mode" aria-labelledby="triggered-label">
                     <label class="ws-radio-heading" id="triggered-label"><input type="radio" name="trigger-mode" value="triggered"{% if acquisition_defaults.triggerMode == 'triggered' %} checked{% endif %}> Triggered</label>
+                    <div id="external-trigger-rate" hidden></div>
                     <div class="ws-trigger-fields">
                         {{ number_field('skips', 'Trigger skips', '', 0, 9007199254740991) }}
                         {{ number_field('delay', 'Trigger delay (µs)', '', 0, '', 'any') }}

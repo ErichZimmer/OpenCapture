@@ -72,6 +72,39 @@ class DomainRecordTests(unittest.TestCase):
         self.assertNotIn('oscillators', record)
         self.assertEqual(parse_profile_record('laserProfiles', record), diode)
 
+    def test_optional_trigger_limits_are_independent(self):
+        source = {
+            'id': 'timer',
+            'name': 'Timer',
+            'adapter': 'opensync',
+            'outputChannels': 2,
+            'triggerChannels': 1,
+            'gateChannels': 0,
+        }
+        for kind in ('Internal', 'External'):
+            low = f'min{kind}RateHz'
+            high = f'max{kind}RateHz'
+            for key in (low, high):
+                for value in (0, -1, True, '1', float('inf'), float('nan')):
+                    with self.subTest(key=key, value=value):
+                        with self.assertRaises(ValueError):
+                            parse_profile_record(
+                                'profiles',
+                                {**source, key: value},
+                            )
+
+            with self.assertRaises(ValueError):
+                parse_profile_record('profiles', {**source, low: 3, high: 2})
+
+        source.update(minInternalRateHz=2, maxExternalRateHz=1)
+        profile = parse_profile_record('profiles', source)
+        self.assertIsNone(profile.max_internal_rate_hz)
+        self.assertIsNone(profile.min_external_rate_hz)
+        self.assertEqual(profile.min_internal_rate_hz, 2)
+        self.assertEqual(profile.max_external_rate_hz, 1)
+        reopened = parse_profile_record('profiles', profile.as_record())
+        self.assertEqual(reopened, profile)
+
     def test_single_and_multi_input_routing_round_trip(self):
         project = read_record(SAMPLES / 'project.json')
         catalog = read_record(SAMPLES / 'opensync.json')
