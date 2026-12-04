@@ -13,6 +13,16 @@ class SynchronizerCapabilities:
     max_rate_hz: float | None = None
 
 
+class SynchronizerOpenError(RuntimeError):
+    """
+    Retain a partially connected adapter when open and cleanup both fail.
+    """
+
+    def __init__(self, adapter, cause, cleanup):
+        super().__init__(f'{cause}. Synchronizer cleanup failed: {cleanup}')
+        self.adapter = adapter
+
+
 class SynchronizerAdapter(ABC):
     """
     Implement one vendor's synchronizer session.
@@ -47,6 +57,14 @@ class SynchronizerAdapter(ABC):
     def open(self, device_id: str) -> Iterator[Self]:
         try:
             self.connect(device_id)
+        except BaseException as error:
+            try:
+                self.closed_status = self.close()
+            except Exception as cleanup:
+                raise SynchronizerOpenError(self, error, cleanup) from cleanup
+            raise
+
+        try:
             yield self
         finally:
             self.closed_status = self.close()

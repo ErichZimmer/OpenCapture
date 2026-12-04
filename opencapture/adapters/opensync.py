@@ -1,7 +1,6 @@
 import csv
 import re
 import time
-from contextlib import ExitStack, contextmanager
 
 from serial import Serial
 
@@ -227,7 +226,8 @@ def pulse_settings(clock, pulses):
 class OpenSyncAdapter(SynchronizerAdapter):
     def __init__(self, transcript=None):
         super().__init__(transcript)
-        self.session = ExitStack()
+        # Only publish a verified handle as port, even during recovery.
+        self._serial = None
         self.port = None
         self.identity = None
         self.owns_sequence = False
@@ -253,15 +253,17 @@ class OpenSyncAdapter(SynchronizerAdapter):
         if self.owns_sequence:
             raise RuntimeError('Confirm the previous OpenSync session stopped.')
 
+        if self._serial is not None:
+            raise RuntimeError('Close the previous OpenSync session first.')
+
         self.identity = None
         self.loaded = False
         self.software_trigger = False
         self.cleanup_status = None
         self.selector = device_id
-        self.port = self.session.enter_context(self.serial_session())
+        self._open_serial_port()
 
-    @contextmanager
-    def serial_session(self):
+    def _open_serial_port(self):
         found, issues = self.scan()
         matches = []
         native = self.selector.startswith('opensync:')
@@ -283,35 +285,33 @@ class OpenSyncAdapter(SynchronizerAdapter):
 
         device = matches[0]
         port = open_serial_port(device['port'])
-        try:
-            identity = exchange_scpi(port, '*IDN?', self.transcript)
-            changed = self.identity is not None and identity != self.identity
-            reported = opensync_identity(identity)
-            if reported is None:
-                message = 'The selected port did not identify as OpenSync.'
-                raise RuntimeError(message)
+        self._serial = port
+        identity = exchange_scpi(port, '*IDN?', self.transcript)
+        changed = self.identity is not None and identity != self.identity
+        reported = opensync_identity(identity)
+        if reported is None:
+            message = 'The selected port did not identify as OpenSync.'
+            raise RuntimeError(message)
 
-            canonical = f'opensync:{reported[0]}'
-            wrong_serial = native and self.selector != canonical
-            if changed or wrong_serial or identity != device['identity']:
-                raise RuntimeError('OpenSync identity changed after discovery.')
+        canonical = f'opensync:{reported[0]}'
+        wrong_serial = native and self.selector != canonical
+        if changed or wrong_serial or identity != device['identity']:
+            raise RuntimeError('OpenSync identity changed after discovery.')
 
-            self.firmware = exchange_scpi(
-                port,
-                ':SYST:FIRM:VERS?',
-                self.transcript,
-            )
-            self.command_version = exchange_scpi(
-                port,
-                ':SYST:COMM:VERS?',
-                self.transcript,
-            )
+        self.firmware = exchange_scpi(
+            port,
+            ':SYST:FIRM:VERS?',
+            self.transcript,
+        )
+        self.command_version = exchange_scpi(
+            port,
+            ':SYST:COMM:VERS?',
+            self.transcript,
+        )
 
-            self.identity = identity
-            self.selector = canonical
-            yield port
-        finally:
-            port.close()
+        self.identity = identity
+        self.selector = canonical
+        self.port = port
 
     def capabilities(self, wiring=None):
         if wiring is not None:
@@ -395,7 +395,11 @@ class OpenSyncAdapter(SynchronizerAdapter):
         for attempt in range(2):
             if self.port is None or not self.port.is_open:
                 self._close_serial_port()
-                self.port = self.session.enter_context(self.serial_session())
+                try:
+                    self._open_serial_port()
+                except Exception:
+                    self._close_serial_port()
+                    raise
 
             try:
                 self.cleanup_status = self._stop_connected_sequence()
@@ -408,12 +412,16 @@ class OpenSyncAdapter(SynchronizerAdapter):
 
     def _close_serial_port(self):
         self.port = None
-        self.session.close()
+        if self._serial is not None:
+            self._serial.close()
+            self._serial = None
 
     def _stop_connected_sequence(self):
         status = self.status()
-        if status not in (*QUIESCENT, 'ABORT_REQUESTED', 'ABORTING'):
+        armed_idle = self.armed and status == 'IDLE'
+        if armed_idle or status not in (*QUIESCENT, 'ABORT_REQUESTED', 'ABORTING'):
             self._request_stop()
+            status = self.status()
 
         deadline = time.monotonic() + 4
         while status not in QUIESCENT:

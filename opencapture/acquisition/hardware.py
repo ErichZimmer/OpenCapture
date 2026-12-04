@@ -9,6 +9,8 @@ class HardwareDevices:
         self.connection = self.synchronizer.open(selector)
         self.connection.__enter__()
         self.diagnostics = {}
+        self.stopped = False
+        self.closed = False
 
     def program(self, plan):
         self.program_until_stopped(plan, None)
@@ -29,6 +31,7 @@ class HardwareDevices:
         self.load_timing(plan['sequence'], stop_requested)
 
     def load_timing(self, sequence, stop_requested=None):
+        self.stopped = False
         self.synchronizer.cancelled = stop_requested
         self.synchronizer.load(sequence['clock_params'], sequence['pulse_params'])
 
@@ -45,6 +48,7 @@ class HardwareDevices:
         return stream
 
     def arm_sequence(self):
+        self.stopped = False
         self.synchronizer.arm()
 
     def status(self):
@@ -54,15 +58,30 @@ class HardwareDevices:
         self.synchronizer.start()
 
     def stop(self):
-        return self.synchronizer.stop()
+        if self.closed:
+            return self.synchronizer.closed_status
+
+        if not self.stopped:
+            self.stop_status = self.synchronizer.stop()
+            self.stopped = True
+
+        return self.stop_status
 
     def disarm_sequence(self):
-        return self.synchronizer.stop()
+        if not self.stopped:
+            disarm = getattr(self.synchronizer, 'disarm_sequence', self.stop)
+            return disarm()
 
     def close(self):
-        if self.connection is None:
-            return self.synchronizer.close()
+        if self.closed:
+            return self.synchronizer.closed_status
 
-        connection, self.connection = self.connection, None
-        connection.__exit__(None, None, None)
+        if self.connection is None:
+            # A failed context exit consumes the generator.
+            self.synchronizer.closed_status = self.synchronizer.close()
+        else:
+            connection, self.connection = self.connection, None
+            connection.__exit__(None, None, None)
+
+        self.closed = True
         return self.synchronizer.closed_status

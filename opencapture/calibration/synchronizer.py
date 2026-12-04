@@ -31,8 +31,9 @@ class CalibrationSynchronizer:
             adapter.validate_selector(selector)
 
         self.capture = adapter()
-        self.connection = self.capture.open(selector)
-        self.connection.__enter__()
+        connection = self.capture.open(selector)
+        connection.__enter__()
+        self.connection = connection
         identity = getattr(self.capture, 'identity', selector)
         if expected is not None and identity != expected:
             raise RuntimeError('Synchronizer identity differs from host wiring.')
@@ -122,7 +123,12 @@ class CalibrationSynchronizer:
 
     def stop_and_verify(self):
         if self.capture is not None:
-            self.capture.stop()
+            status = self.capture.stop()
+            if status is None:
+                status = self.capture.status()
+            if status not in QUIESCENT:
+                message = f'Calibration stop was not confirmed: {status}.'
+                raise RuntimeError(message)
 
     def close(self):
         if self.connection is not None:

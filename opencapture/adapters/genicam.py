@@ -2,7 +2,6 @@ import tempfile
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from PIL import Image
@@ -107,6 +106,7 @@ class PylonCamera:
 
 
 class BaslerStream:
+    overtrigger_node = 'EventFrameStartOvertriggerData'
     requires_complete_sequence = True
 
     def __init__(
@@ -124,12 +124,10 @@ class BaslerStream:
         self.roles = roles
         self.cancel_preparation = cancel_preparation
         self.pylon = pylon
-        self.borrowed = camera is not None
         self.connection = None
         self.events = deque()
         self.handler = None
         self.camera = camera
-        self.session = None
         self.reader = None
         self.diagnostics = {'overtrigger_supported': False, 'settings': {}}
         self.frame_start_counter = False
@@ -194,37 +192,28 @@ class BaslerStream:
             def OnCameraEvent(self, camera, identifier, node):
                 events.append(StreamEvent.OVERTRIGGER)
 
-        self.handler = OvertriggerHandler()
         self._set_feature('EventSelector', 'FrameStartOvertrigger')
+        handler = OvertriggerHandler()
         self.camera.RegisterCameraEventHandler(
-            self.handler,
-            'EventFrameStartOvertriggerData',
+            handler,
+            self.overtrigger_node,
             1,
             sdk.RegistrationMode_Append,
             sdk.Cleanup_None,
             sdk.CameraEventAvailability_Mandatory,
         )
+        self.handler = handler
         self._set_feature('EventNotification', 'On')
         self.diagnostics['overtrigger_supported'] = True
 
-    @contextmanager
-    def camera_session(self):
-        if self.pylon is None:
-            self.pylon = _pylon(self.assignment)
-        self.connection = PylonCamera(self.pylon, self.serial)
-        # After a partial open the controller retries restoration in its
-        # bounded cleanup worker, so a stalled restore cannot block arm().
-        camera = self.connection.open()
-        try:
-            yield camera
-        finally:
-            self.connection.close()
-
     def arm(self):
         if self.camera is None:
-            session = ExitStack()
-            self.camera = session.enter_context(self.camera_session())
-            self.session = session
+            if self.pylon is None:
+                self.pylon = _pylon(self.assignment)
+
+            # Retain the connection for cleanup even if open fails partway.
+            self.connection = PylonCamera(self.pylon, self.serial)
+            self.camera = self.connection.open()
 
         if self.cancel_preparation is not None and self.cancel_preparation.is_set():
             return
@@ -343,7 +332,7 @@ class BaslerStream:
                     self.input_edges = max(observed, self.input_edges or 0)
 
             missing = self.input_edges is not None and self.input_edges > self.last_edge
-            settling = self.frame_start_counter or self.cutoff_requested or missing
+            settling = self.input_edges is None or missing
             if grabbing and settling and time.monotonic() < self.finish_deadline:
                 return None
 
@@ -441,22 +430,28 @@ class BaslerStream:
             self.reader.shutdown()
             self.reader = None
 
-        if self.borrowed:
-            camera = self.camera
+        camera = self.camera
+        if camera is not None:
             if not camera.IsCameraDeviceRemoved() and camera.IsGrabbing():
                 camera.StopGrabbing()
-            if self.handler is not None:
-                camera.DeregisterCameraEventHandler(
-                    self.handler, 'EventFrameStartOvertriggerData',
-                )
-                self.handler = None
-            return
 
-        session, self.session = self.session, None
-        if session is not None:
-            session.close()
-        elif self.connection is not None:
+            # Cleanup_None borrows the Python handler. Keep both objects
+            # alive until deregistration succeeds, even on a partial arm.
+            if self.handler is not None:
+                removed = camera.DeregisterCameraEventHandler(
+                    self.handler,
+                    self.overtrigger_node,
+                )
+                if removed is False:
+                    message = f'{self.serial}: overtrigger handler removal failed.'
+                    raise RuntimeError(message)
+
+                self.handler = None
+            self.camera = None
+
+        if self.connection is not None:
             self.connection.close()
+            self.connection = None
 
 
 def _pylon(assignment):

@@ -13,6 +13,7 @@ import imageio.v3 as iio
 import yaml
 from PIL import Image
 
+from fixtures.camera_bench import PatternStream
 from opencapture.__main__ import main
 from opencapture.adapters.camera import CameraAdapter
 from opencapture.adapters.discovery import DeviceInventory
@@ -54,8 +55,11 @@ class CameraAdapterTests(unittest.TestCase):
         self.lock = self.root / 'host.lock'
         inventory = DeviceInventory(self.lock, self.registry)
         self.client = create_app(
-            self.root / 'projects', user_state=self.state,
-            inventory=inventory, capture_lock=self.lock,
+            self.root / 'projects',
+            profile_root=self.state.root / 'profiles',
+            user_state=self.state,
+            inventory=inventory,
+            capture_lock=self.lock,
         ).test_client()
 
     def install(self, name, source):
@@ -171,6 +175,68 @@ class CameraAdapterTests(unittest.TestCase):
         self.assertIn(('close stream', 'cam1'), self.drivers['south'].events)
         self.json(self.client.post(run + '/close', json={}))
 
+    def test_stop_without_frames_then_restart_on_same_host(self):
+        url, workspace = self.project()
+        clock = self.registry.synchronizer('timer')
+
+        def silent_clock(timer):
+            return timer.state
+
+        def finalized(row):
+            return row['state'] == 'Finalized'
+
+        for focusing in (True, False):
+            with self.subTest(focusing=focusing):
+                body = {'revision': workspace['project']['revision']}
+                if focusing:
+                    body['focus_camera'] = 'cam1'
+                run = url + '/capture/' + str(uuid4())
+                clock.events.clear()
+                for driver in self.drivers.values():
+                    driver.events.clear()
+
+                with patch.object(clock, 'status', silent_clock):
+                    self.json(self.client.post(run, json=body))
+                    self.wait_for(run, lambda row: row['state'] == 'Acquiring')
+                    self.json(self.client.post(run + '/stop', json={}))
+                    result = self.wait_for(run, finalized)
+
+                self.assertEqual(result['outcome'], 'abort', result)
+                self.assertFalse(result['cleanup_required'])
+                self.assertFalse(result['review_pending'])
+                for camera in result['cameras']:
+                    self.assertEqual(camera['received'], 0)
+                self.json(self.client.post(run + '/stop', json={}))
+                self.assertEqual(clock.events[-2:], [('stop',), ('close',)])
+                self.assertEqual(clock.events.count(('stop',)), 1)
+                for i, driver in enumerate(self.drivers.values()):
+                    if not focusing or i == 1:
+                        event = ('close stream', f'cam{i}')
+                        self.assertEqual(driver.events.count(event), 1)
+                if focusing:
+                    self.json(self.client.post(run + '/close', json={}))
+                    self.json(self.client.post(run + '/close', json={}))
+
+                run = url + '/capture/' + str(uuid4())
+                self.json(self.client.post(run, json=body))
+                result = self.wait_for(run, finalized)
+                self.assertEqual(result['outcome'], 'success', result)
+                if focusing:
+                    self.json(self.client.post(run + '/close', json={}))
+                else:
+                    clock.events.clear()
+                    for driver in self.drivers.values():
+                        driver.events.clear()
+                    self.json(self.client.get(run + '/review'))
+                    reply = self.client.get(run + '/review/cam0/1')
+                    self.assertEqual(reply.status_code, 200)
+                    self.json(self.client.post(
+                        run + '/review/save', json={'removed_samples': []},
+                    ))
+                    self.assertFalse(clock.events)
+                    for driver in self.drivers.values():
+                        self.assertFalse(driver.events)
+
     def test_wrong_adapter_in_a_camera_profile_fails_before_programming(self):
         _, workspace = self.project()
         folder = Path(workspace['projectPath'])
@@ -248,7 +314,22 @@ class CameraAdapterTests(unittest.TestCase):
         self.json(self.client.post(cal + '/settings', json={
             'exposures': exposures, 'z': 1.5, 'units': 'mm',
         }))
-        self.json(self.client.post(cal + '/start', json={'mode': 'triggered', 'rate': 1}))
+        clock = self.registry.synchronizer('timer')
+        self.assertEqual(clock.events[-1], ('close',))
+        for driver in self.drivers.values():
+            self.assertEqual(driver.events[-1], ('close session', 300))
+
+        start = {'mode': 'triggered', 'rate': 1}
+        self.json(self.client.post(cal + '/start', json=start))
+        stopped = self.json(self.client.post(cal + '/stop', json={}))
+        self.assertEqual(stopped['state'], 'idle')
+        self.assertFalse(stopped['groups'])
+        self.assertEqual(stopped['exposures'], exposures)
+        self.assertEqual(clock.events[-2:], [('stop',), ('close',)])
+        for driver in self.drivers.values():
+            self.assertEqual(driver.events[-1], ('close session', 300))
+
+        self.json(self.client.post(cal + '/start', json=start))
         self.json(self.client.post(cal + '/trigger', json={}))
         result = self.wait_for(cal, lambda row: row['groups'] or row['error'])
         self.assertFalse(result['error'], result)
@@ -258,9 +339,88 @@ class CameraAdapterTests(unittest.TestCase):
             file = Path(workspace['projectPath']) / frame['path']
             self.assertEqual(int(iio.imread(file)[0, 0]), driver.marker)
             self.assertEqual(frame['exposureUs'], exposures[frame['deviceId']])
+        self.json(self.client.post(cal + '/stop', json={}))
+        self.json(self.client.post(cal + '/stop', json={}))
+        group = result['groups'][0]['number']
+        with patch.object(CameraAdapter, 'open', side_effect=AssertionError):
+            reply = self.client.get(cal + f'/frame/cam1?group={group}')
+            self.assertEqual(reply.status_code, 200)
+
+        restarted = self.json(self.client.post(cal + '/start', json=start))
+        self.assertEqual(restarted['groups'], result['groups'])
+        self.assertTrue(restarted['saveTiffs'])
+        self.assertEqual(restarted['exposures'], exposures)
         self.json(self.client.post(cal + '/close', json={}))
         for driver in self.drivers.values():
             self.assertEqual(driver.events[-1], ('close session', 300))
+
+    def test_calibration_retries_only_the_failed_camera_session(self):
+        url, _ = self.project()
+        cal = url + '/calibration/' + str(uuid4())
+        self.json(self.client.post(cal, json={}))
+        self.addCleanup(self.client.post, cal + '/close', json={})
+
+        start = {'mode': 'triggered', 'rate': 1}
+        self.json(self.client.post(cal + '/start', json=start))
+        north = self.drivers['north']
+        south = self.drivers['south']
+        clock = self.registry.synchronizer('timer')
+        with patch.object(north, 'close', side_effect=RuntimeError('busy')):
+            failed = self.client.post(cal + '/stop', json={})
+            self.assertEqual(failed.status_code, 503)
+            self.assertIn('busy', failed.get_json()['error'])
+            self.assertEqual(self.json(self.client.get(cal))['state'], 'fault')
+            self.assertEqual(self.client.post(cal + '/start', json=start).status_code, 409)
+
+        self.assertEqual(south.events[-1], ('close session', 300))
+        self.assertEqual(clock.events[-1], ('close',))
+        south.events.clear()
+        clock.events.clear()
+        stopped = self.json(self.client.post(cal + '/stop', json={}))
+        self.assertEqual(stopped['state'], 'idle')
+        self.assertEqual(north.events[-1], ('close session', 300))
+        self.assertFalse(south.events)
+        self.assertFalse(clock.events)
+        self.json(self.client.post(cal + '/start', json=start))
+        self.json(self.client.post(cal + '/stop', json={}))
+
+    def test_failed_stream_retains_only_its_borrowed_camera(self):
+        url, _ = self.project()
+        cal = url + '/calibration/' + str(uuid4())
+        self.json(self.client.post(cal, json={}))
+        self.addCleanup(self.client.post, cal + '/close', json={})
+
+        north = self.drivers['north']
+        south = self.drivers['south']
+        close = PatternStream.close
+
+        def fail_north(stream):
+            if stream.slot == 'cam0':
+                raise OSError('busy')
+            close(stream)
+
+        start = {'mode': 'triggered', 'rate': 1}
+        self.json(self.client.post(cal + '/start', json=start))
+        north.events.clear()
+        south.events.clear()
+        with patch.object(PatternStream, 'close', fail_north):
+            reply = self.client.post(cal + '/stop', json={})
+            self.assertEqual(reply.status_code, 503)
+            self.assertIn('busy', reply.get_json()['error'])
+
+        self.assertFalse(north.events)
+        self.assertEqual(south.events, [
+            ('close stream', 'cam1'),
+            ('close session', 300),
+        ])
+        south.events.clear()
+        stopped = self.json(self.client.post(cal + '/stop', json={}))
+        self.assertEqual(stopped['state'], 'idle')
+        self.assertFalse(south.events)
+        self.assertEqual(north.events, [
+            ('close stream', 'cam0'),
+            ('close session', 300),
+        ])
 
     def test_previously_deployed_adapters_load_from_the_registry(self):
         self.install('old-genicam', (

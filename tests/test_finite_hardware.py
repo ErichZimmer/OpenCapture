@@ -128,6 +128,82 @@ class FiniteHardwareTests(unittest.TestCase):
                 self.assertNotIn(':DEV:STOP', port.history)
                 self.assertFalse(port.is_open)
 
+    def test_stop_aborts_armed_or_running_sequence_once(self):
+        for running in (False, True):
+            with self.subTest(running=running):
+                port = FirmwarePort()
+                with patch(
+                    'opencapture.adapters.opensync.Serial',
+                    return_value=port,
+                ):
+                    devices = HardwareDevices(
+                        'opensync:XYZ',
+                        adapter_class=OpenSyncAdapter,
+                    )
+                    self.addCleanup(devices.close)
+                    devices.program(self.plan())
+                    devices.arm_sequence()
+                    if running:
+                        devices.start()
+
+                    devices.stop()
+                    devices.stop()
+                    devices.disarm_sequence()
+                    devices.close()
+                    devices.close()
+
+                self.assertEqual(port.history.count(':DEV:STOP'), 1)
+                self.assertEqual(port.history[-1], ':PULS0:STAT 0')
+                self.assertFalse(port.is_open)
+
+    def test_failed_port_close_keeps_the_handle_for_retry(self):
+        port = FirmwarePort()
+        with patch('opencapture.adapters.opensync.Serial', return_value=port):
+            devices = HardwareDevices(
+                'opensync:XYZ',
+                adapter_class=OpenSyncAdapter,
+            )
+            self.addCleanup(devices.close)
+            with patch.object(port, 'close', side_effect=OSError('busy')):
+                with self.assertRaisesRegex(OSError, 'busy'):
+                    devices.close()
+
+            self.assertTrue(port.is_open)
+            devices.close()
+            self.assertFalse(port.is_open)
+
+    def test_failed_handshake_keeps_host_until_port_cleanup_succeeds(self):
+        roots = {'projects': self.root}
+        self.plan()
+        plan = load_experiment(self.root / 'plan.yaml', roots)
+        controller = AcquisitionController(
+            roots,
+            partial(HardwareDevices, adapter_class=OpenSyncAdapter),
+            self.root / 'capture.lock',
+            capture_source='hardware',
+        )
+        port = FirmwarePort({':SYST:COMM:VERS?': b'incomplete'})
+        token = str(uuid4())
+        with (
+            patch('opencapture.adapters.opensync.Serial', return_value=port),
+            patch.object(port, 'close', side_effect=OSError('port busy')),
+        ):
+            controller.start(token, plan)
+            result = controller.wait(token)
+            self.assertEqual(result.outcome, 'failure')
+            self.assertTrue(result.cleanup_required)
+            self.assertTrue(controller.host.is_locked)
+            self.assertIn('Incomplete OpenSync reply', ' '.join(result.faults))
+            self.assertIn('port busy', ' '.join(result.faults))
+            with self.assertRaisesRegex(ProjectError, 'port busy'):
+                controller.retry_cleanup(token)
+
+        controller.retry_cleanup(token)
+        self.assertFalse(port.is_open)
+        self.assertFalse(controller.host.is_locked)
+        self.assertFalse(controller.snapshot(token).cleanup_required)
+        self.assertNotIn(':DEV:STOP', port.history)
+
     def test_unterminated_scpi_replies_preserve_partial_bytes_and_release_port(self):
         for slow in (False, True):
             with self.subTest(slow=slow):
@@ -867,6 +943,27 @@ class FiniteHardwareTests(unittest.TestCase):
         self.assertNotIn('apply_cleanup_required', client.get(capture + '/current').get_json())
         with capture_host_lock(self.root / 'host.lock'):
             self.assertEqual(registry.scan.call_count, 1)
+
+    def test_apply_can_retry_closing_an_unidentified_port(self):
+        client, url, body, _, _, _ = self.hardware_project()
+        capture = url + '/capture'
+        port = FirmwarePort()
+        port.values['*IDN'] = 'OpenPIV,OpenSync,OTHER,2'
+
+        with (
+            patch('opencapture.adapters.opensync.Serial', return_value=port),
+            patch.object(port, 'close', side_effect=OSError('port busy')),
+        ):
+            result = client.post(capture + '/apply', json=body).get_json()
+            self.assertFalse(result['ready'])
+            self.assertTrue(result['cleanup_required'])
+            self.assertIn('identity changed', result['error'])
+            self.assertIn('port busy', result['error'])
+
+        cleanup = client.post(capture + '/apply/cleanup', json={})
+        self.assertEqual(cleanup.status_code, 204)
+        self.assertEqual(port.history, ['*IDN?'])
+        self.assertFalse(port.is_open)
 
     def test_failed_apply_holds_lock_until_same_pico_can_be_disarmed(self):
         client, url, body, _, _, registry = self.hardware_project()

@@ -10,11 +10,15 @@ function stopConfirmed(snapshot) {
     return snapshot.state === 'Finalized' && !snapshot.cleanup_required;
 }
 
-function clearSettledStart(path, snapshot) {
-    const key = path + '/sharpness';
+function clearSettledRequests(path, snapshot) {
+    if (!stopConfirmed(snapshot)) {
+        return;
+    }
 
-    if (stopConfirmed(snapshot) && sessionStorage.getItem(key) === snapshot.run_id) {
-        sessionStorage.removeItem(key);
+    for (const key of [path + '/sharpness', path + stopSuffix]) {
+        if (sessionStorage.getItem(key) === snapshot.run_id) {
+            sessionStorage.removeItem(key);
+        }
     }
 }
 
@@ -26,7 +30,7 @@ async function stopRun(path, runId, signal) {
         throw new Error('The capture host did not confirm the Sharpness stop.');
     }
 
-    clearSettledStart(path, snapshot);
+    clearSettledRequests(path, snapshot);
     return snapshot;
 }
 
@@ -46,7 +50,6 @@ function retryStop(path, runId) {
 }
 
 async function waitForStop(path, runId) {
-    const key = path + stopSuffix;
     let reported = false;
 
     for (;;) {
@@ -55,13 +58,15 @@ async function waitForStop(path, runId) {
             const snapshot = await stopRun(path, runId, signal);
 
             if (stopConfirmed(snapshot)) {
-                if (sessionStorage.getItem(key) === runId) {
-                    sessionStorage.removeItem(key);
-                }
-
                 return snapshot;
             }
         } catch (error) {
+            // A cleanup conflict needs an operator retry. Keep the stop
+            // intent for reconnects, but let the dialog display the fault.
+            if (error.status === 409) {
+                throw error;
+            }
+
             if (!reported) {
                 console.warn('Retrying Sharpness Stop', error);
                 reported = true;
@@ -100,8 +105,7 @@ export async function showSharpness(workspace, trigger) {
     const stopKey = path + stopSuffix;
     const submitted = sessionStorage.getItem(submissionKey);
     const stoppedRunId = sessionStorage.getItem(stopKey);
-    const pendingStop = stoppedRunId ? retryStop(path, stoppedRunId) : null;
-    const current = pendingStop ? null : await request(path + '/current');
+    const current = stoppedRunId ? null : await request(path + '/current');
     const dialog = await createDialog('Sharpness', 'sharpness', trigger);
     dialog.host.configure({dismissible: false});
 
@@ -120,7 +124,7 @@ export async function showSharpness(workspace, trigger) {
     dialog.body.append(field('Camera', camera), light, state, preview, focus);
 
     let run = current?.sharpness;
-    if (pendingStop) {
+    if (stoppedRunId) {
         run = {run_id: stoppedRunId, state: 'Waiting for confirmed stop'};
     } else if (submitted && run?.run_id !== submitted) {
         run = {
@@ -130,7 +134,7 @@ export async function showSharpness(workspace, trigger) {
     }
 
     if (run) {
-        clearSettledStart(path, run);
+        clearSettledRequests(path, run);
     }
 
     if (run?.cameras?.length) {
@@ -140,7 +144,7 @@ export async function showSharpness(workspace, trigger) {
 
     let timer;
     let closing = false;
-    let stopping = Boolean(pendingStop);
+    let stopping = Boolean(stoppedRunId);
     const start = button('Start', startSequence);
     const stop = button('Stop', stopSequence);
     const close = button('Close', closeUtility);
@@ -150,6 +154,7 @@ export async function showSharpness(workspace, trigger) {
         const busy = run && (run.state !== 'Finalized' || run.cleanup_required);
         start.disabled = Boolean(closing || stopping || busy || !camera.value || !laser);
         stop.disabled = closing || stopping || !busy;
+        stop.textContent = run?.cleanup_required ? 'Retry cleanup' : 'Stop';
         close.disabled = closing || stopping;
         camera.disabled = Boolean(busy || closing || stopping);
         if (busy && run.cameras?.length) {
@@ -221,7 +226,7 @@ export async function showSharpness(workspace, trigger) {
                 throw new Error('The capture host returned an incomplete Sharpness status.');
             }
 
-            clearSettledStart(path, snapshot);
+            clearSettledRequests(path, snapshot);
             const restored = await restoreActive(snapshot);
             if (closing || stopping || run?.run_id !== token) {
                 return;
@@ -296,7 +301,7 @@ export async function showSharpness(workspace, trigger) {
             if (snapshot?.run_id !== token) {
                 throw new Error('The capture host did not confirm the Sharpness run ID.');
             }
-            clearSettledStart(path, snapshot);
+            clearSettledRequests(path, snapshot);
             if (!closing && !stopping && run?.run_id === token && run.state !== 'Finalized') {
                 run = snapshot;
                 await poll();
@@ -384,8 +389,8 @@ export async function showSharpness(workspace, trigger) {
     draw();
     await dialog.show(start);
 
-    if (pendingStop) {
-        void finishStop(pendingStop);
+    if (stoppedRunId) {
+        void finishStop(retryStop(path, stoppedRunId));
     } else {
         await poll();
     }

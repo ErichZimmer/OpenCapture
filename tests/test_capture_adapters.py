@@ -169,12 +169,22 @@ class AdapterTests(unittest.TestCase):
             cameras.poll_trigger_group()
 
     def test_known_opensync_triggers_time_out_even_if_no_camera_saw_an_edge(self):
-        workspace = {"project": {"cameras": []}, "opensync": {"cameraDevices": []}}
+        workspace = {
+            'project': {
+                'cameras': [{'slot': 'cam0', 'deviceId': 'left'}],
+                'synchronizer': {'deviceId': 'timer'},
+            },
+            'opensync': {'cameraDevices': [{'id': 'left', 'serial': '123'}]},
+        }
         camera, sync = Mock(), Mock()
         camera.poll_trigger_group.return_value = None
         camera.drain_trigger_groups.return_value = ()
         rig = HardwareCaptureRig(workspace, camera, sync)
-        rig.exposures, rig.supports_trigger = {"left": 300}, True
+        camera.exposures.return_value = {'left': 300}
+        sync.supports_trigger = True
+        sync.rate_limits.return_value = (0.1, 30)
+        rig.open()
+        self.addCleanup(rig.close)
         clock = 1
         with patch("opencapture.calibration.rig.time.monotonic", side_effect=lambda: clock):
             rig.start("triggered", 1)
@@ -188,6 +198,7 @@ class AdapterTests(unittest.TestCase):
                 rig.next_group()
             with self.assertRaisesRegex(SynchronizationLost, "acknowledged"):
                 list(rig.finish_groups())
+            rig.stop()
             rig.start("timed", 1)
             clock += 3
             with self.assertRaisesRegex(SynchronizationLost, "timed"):

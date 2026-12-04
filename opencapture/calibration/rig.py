@@ -163,8 +163,9 @@ class HardwareCaptureRig:
         self.original = {}
         self.sync_open = False
         self.cameras_open = False
+        self.sequence_pending = False
 
-    def open(self):
+    def _open_sync(self):
         self.supports_trigger = False
         self.min_rate, self.max_rate = 0.001, 100
 
@@ -175,21 +176,47 @@ class HardwareCaptureRig:
             self.supports_trigger = self.synchronizer.supports_trigger
             self.min_rate, self.max_rate = self.synchronizer.rate_limits()
 
+    def _open_cameras(self, cameras):
         self.cameras_open = True
-        self.camera_devices.open(self.cameras)
-        self.original = self.camera_devices.exposures()
+        self.camera_devices.open(cameras)
+        self.original = self.camera_devices.exposures().copy()
+
+    def open(self):
+        self._open_sync()
+        self._open_cameras(self.cameras)
         self.exposures = self.original.copy()
         self.limits = self.camera_devices.exposure_limits()
+        self.stop()
 
     def set_exposures(self, values):
-        self.camera_devices.set_exposures(values)
-        self.exposures = self.camera_devices.exposures()
+        try:
+            self._open_cameras(self.cameras)
+            self.camera_devices.set_exposures(values)
+            measured = self.camera_devices.exposures().copy()
+        finally:
+            self._close_cameras()
+
+        self.exposures = measured
 
     def preview(self, device_id):
-        return self.camera_devices.preview(device_id)
+        camera = next(c for c in self.cameras if c['deviceId'] == device_id)
+        try:
+            self._open_cameras([camera])
+            value = self.exposures[device_id]
+            self.camera_devices.set_exposures({device_id: value})
+            return self.camera_devices.preview(device_id)
+        finally:
+            self._close_cameras()
 
     def start(self, mode, rate):
+        self._open_sync()
+        self._open_cameras(self.cameras)
+        self.camera_devices.set_exposures(self.exposures)
+        self.exposures = self.camera_devices.exposures().copy()
+
+        # The adapter owns cleanup of a partially loaded sequence.
         self.synchronizer.prepare_camera_triggers(self.cameras, mode, rate)
+        self.sequence_pending = True
         self.camera_devices.arm(self.cameras)
         self.synchronizer.start()
 
@@ -231,43 +258,53 @@ class HardwareCaptureRig:
 
         return self._observe(packet)
 
-    def stop(self):
-        if self.sync_open:
+    def _stop_sequence(self):
+        if self.sequence_pending:
             self.synchronizer.stop_and_verify()
-        if self.cameras_open:
-            self.camera_devices.disarm_and_drain()
+            self.sequence_pending = False
+
+    def stop(self):
+        try:
+            self._stop_sequence()
+        finally:
+            try:
+                self._close_cameras()
+            finally:
+                if self.sync_open and not self.sequence_pending:
+                    self.synchronizer.close()
+                    self.sync_open = False
 
     def finish_groups(self):
-        self.synchronizer.stop_and_verify()
+        self._stop_sequence()
         self.timed_deadline = None
 
         for packet in self.camera_devices.drain_trigger_groups():
             yield self._observe(packet)
 
-        while self.software_wait:
-            packet = self._observe(self.camera_devices.poll_trigger_group())
-            if packet:
-                yield packet
-            else:
-                time.sleep(0.002)
+        if self.software_wait:
+            message = 'An acknowledged software trigger produced no group.'
+            raise SynchronizationLost(message)
 
-    def close(self):
-        self.stop()
+    def _close_cameras(self):
+        if not self.cameras_open:
+            return
 
-        if self.cameras_open:
-            restores_settings = getattr(
-                self.camera_devices, 'restores_camera_settings_on_close', False,
-            )
-            if self.original and restores_settings is not True:
+        restores_settings = getattr(
+            self.camera_devices,
+            'restores_camera_settings_on_close',
+            False,
+        )
+        if restores_settings is not True:
+            self.camera_devices.disarm_and_drain()
+            if self.original:
                 self.camera_devices.set_exposures(self.original)
                 if self.camera_devices.exposures() != self.original:
                     message = 'The prior camera exposures could not be confirmed.'
                     raise RuntimeError(message)
 
-            self.camera_devices.close()
-            self.original = {}
-            self.cameras_open = False
+        self.camera_devices.close()
+        self.original = {}
+        self.cameras_open = False
 
-        if self.sync_open:
-            self.synchronizer.close()
-            self.sync_open = False
+    def close(self):
+        self.stop()
