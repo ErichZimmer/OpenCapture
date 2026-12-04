@@ -6,7 +6,18 @@ const test = require('node:test');
 const {chromium} = require('playwright');
 const {startHost, openMenuCommand, stubFolderPicker} = require('./browser-host.cjs');
 
+async function openPiv(page) {
+    await openMenuCommand(page, 'Acquisition', 'PIV Images');
+    await page.locator('html-import.oc-piv').waitFor();
+}
+
+async function closePiv(page) {
+    await page.keyboard.press('Escape');
+    await page.locator('html-import.oc-piv').waitFor({state: 'detached'});
+}
+
 async function verifyAcquisition(page, projectFile) {
+    await openPiv(page);
     const exposure = page.getByRole(
         'spinbutton',
         {
@@ -45,10 +56,12 @@ async function verifyAcquisition(page, projectFile) {
     // Simulate an older project that enabled live sending before v2 disabled it.
     const legacy = JSON.parse(await readFile(projectFile, 'utf8'));
     delete legacy.acquisition.onOvertrigger;
+    delete legacy.acquisition.start;
     legacy.acquisition.sendLive = true;
     legacy.acquisition.exposureUs = 305;
     await writeFile(projectFile, JSON.stringify(legacy), 'utf8');
     const original = await readFile(projectFile, 'utf8');
+    await closePiv(page);
     await stubFolderPicker(page, 'load', path.dirname(projectFile));
     const opened = page.waitForResponse('**/api/projects/open');
     await openMenuCommand(page, 'Projects', 'Load Project…');
@@ -58,6 +71,7 @@ async function verifyAcquisition(page, projectFile) {
             return document.querySelector('#exposure').value === '305';
         }
     );
+    await openPiv(page);
     assert.ok(await sendLive.isVisible());
     assert.ok(await sendLive.isDisabled());
     assert.equal(await sendLive.isChecked(), false);
@@ -69,6 +83,7 @@ async function verifyAcquisition(page, projectFile) {
             return document.querySelector('#exposure').value === '305';
         }
     );
+    await openPiv(page);
     assert.ok(await sendLive.isVisible());
     assert.ok(await sendLive.isDisabled());
     assert.equal(await sendLive.isChecked(), false);
@@ -88,12 +103,37 @@ async function verifyAcquisition(page, projectFile) {
     await start.press('Enter');
     assert.equal(await readFile(projectFile, 'utf8'), original);
 
+    const writes = [];
+    function recordWrite(request) {
+        if (request.method() !== 'GET') {
+            writes.push([request.method(), new URL(request.url()).pathname]);
+        }
+    }
+
+    page.on('request', recordWrite);
+    const selector = page.getByRole('combobox', {name: 'Capture start'});
+    assert.equal(await selector.inputValue(), 'software');
+    await selector.selectOption('physical');
+    const save = page.getByRole('button', {name: 'Save', exact: true});
+    await exposure.fill('0');
+    await save.click();
+    assert.equal(await readFile(projectFile, 'utf8'), original);
+    await exposure.fill('420');
+    await save.click();
+    await savedStatus.waitFor();
+    page.off('request', recordWrite);
+    assert.deepEqual(writes, [['PUT', '/api/projects/' + legacy.id + '/acquisition']]);
+    const offline = JSON.parse(await readFile(projectFile, 'utf8'));
+    assert.equal(offline.acquisition.start, 'physical');
+    assert.equal(offline.acquisition.exposureUs, 420);
+
     await send.click();
     await page.getByText('Project saved. No synchronizer assigned.', {exact: true}).waitFor();
     const sent = JSON.parse(await readFile(projectFile, 'utf8'));
     assert.deepEqual(
         sent.acquisition,
         {
+            start: 'physical',
             exposureUs: 420,
             interframeUs: 80,
             pulseEnergyPercent: 0,
@@ -134,12 +174,14 @@ async function verifyAcquisition(page, projectFile) {
     assert.equal(await page.locator('html-import.oc-result').count(), 0);
 
     await page.reload();
+    await openPiv(page);
     await exposure.waitFor();
     await page.waitForFunction(
         function restored() {
             return document.querySelector('#exposure').value === '580';
         }
     );
+    assert.equal(await selector.inputValue(), 'physical');
     assert.equal(await interframe.inputValue(), '80');
     assert.equal(await frequency.inputValue(), '7.5');
     assert.ok(await frequency.isDisabled());
@@ -165,10 +207,12 @@ async function verifyAcquisition(page, projectFile) {
         }
     );
     assert.equal(otherSave.status(), 200);
+    await closePiv(page);
     await openMenuCommand(page, 'Projects', 'Project Settings…');
     const projectSettings = page.locator('html-import.oc-project');
     await projectSettings.getByRole('button', {name: 'Cancel'}).click();
     await projectSettings.waitFor({state: 'detached'});
+    await openPiv(page);
     assert.equal(await exposure.inputValue(), '999');
 
     await send.click();
@@ -179,6 +223,7 @@ async function verifyAcquisition(page, projectFile) {
     await error.waitFor({state: 'detached'});
     assert.equal(await exposure.inputValue(), '999');
 
+    await closePiv(page);
     await stubFolderPicker(page, 'load', path.dirname(projectFile));
     await openMenuCommand(page, 'Projects', 'Load Project…');
     await page.waitForFunction(
@@ -186,9 +231,11 @@ async function verifyAcquisition(page, projectFile) {
             return document.querySelector('#exposure').value === '610';
         }
     );
+    await openPiv(page);
     assert.ok(await sendLive.isVisible());
     assert.ok(await sendLive.isDisabled());
     assert.equal(await sendLive.isChecked(), false);
+    await closePiv(page);
 }
 
 test('camera and synchronizer profiles use the adapter registry', async function profileAdapters(t) {

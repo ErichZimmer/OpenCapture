@@ -9,6 +9,7 @@ import {showProfiles} from './components/profiles.js';
 import {loadAdapterLibrary, showAdapterLibrary, showDeviceDiscovery} from './components/adapters.js';
 import {showPreviewResult} from './components/preview-result.js';
 import {resumeSharpnessStops, showSharpness} from './components/sharpness.js';
+import {showPiv} from './components/acquisition.js';
 import {showCalibration} from './components/calibration.js';
 
 let library;
@@ -185,6 +186,8 @@ async function openDialog(name, trigger, summary) {
             );
         } else if (name === 'sharpness') {
             await showSharpness(current, trigger);
+        } else if (name === 'piv') {
+            await showPiv(trigger);
         } else if (name === 'calibration') {
             return await showCalibration(current.project.id, trigger);
         } else if (name === 'cameras') {

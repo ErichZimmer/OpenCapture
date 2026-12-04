@@ -3,6 +3,17 @@ const {randomUUID} = require('node:crypto');
 const path = require('node:path');
 const {chromium} = require('playwright');
 
+async function openPiv(page) {
+    await page.getByRole('button', {name: 'Acquisition', exact: true}).click();
+    await page.getByRole('menuitem', {name: 'PIV Images', exact: true}).click();
+    await page.locator('html-import.oc-piv').waitFor();
+}
+
+async function closePiv(page) {
+    await page.keyboard.press('Escape');
+    await page.locator('html-import.oc-piv').waitFor({state: 'detached'});
+}
+
 async function startWithPhysicalButton(page, start, projectUrl) {
     const selector = page.getByRole('combobox', {name: 'Capture start'});
     await selector.selectOption({label: 'Physical button'});
@@ -61,6 +72,10 @@ async function verifyReconnectAfterAnotherRun(page, projectUrl, start) {
         await saveCapturedRun(second);
 
         const firstFolder = await second.locator('#capture-folder').innerText();
+        await openPiv(second);
+        const selector = second.getByRole('combobox', {name: 'Capture start'});
+        assert.equal(await selector.inputValue(), 'physical');
+        await selector.selectOption('software');
         await second.getByRole('button', {name: 'Start Capture', exact: true}).click();
         await second.waitForFunction(
             function secondRunFinalized(previousFolder) {
@@ -70,7 +85,11 @@ async function verifyReconnectAfterAnotherRun(page, projectUrl, start) {
             },
             firstFolder
         );
+        await closePiv(second);
+        await openPiv(second);
+        assert.ok(await second.getByRole('button', {name: 'Start Capture'}).isDisabled());
         await saveCapturedRun(second);
+        await closePiv(second);
 
         const latestFolder = await second.locator('#capture-folder').innerText();
         const latestImage = await second.locator('#capture-image').getAttribute('href');
@@ -595,11 +614,13 @@ async function verifyInstalledWorkspace(url) {
         const projectUrl = target.origin + '/api/projects/' + encodeURIComponent(id);
         const workspace = await (await page.request.get(projectUrl)).json();
         assert.equal(workspace.demo, true);
+        await openPiv(page);
         await page.getByLabel('Interframe time (µs)', {exact: true}).fill('500');
         await page.getByRole('spinbutton', {name: 'Pair count'}).fill('2');
         await page.getByRole('spinbutton', {name: 'Rep. frequency (Hz)'}).fill('5');
         await page.getByRole('checkbox', {name: 'Save TIFFs'}).check();
 
+        await closePiv(page);
         await page.getByRole('button', {name: 'Preferences'}).click();
         const frameFault = page.getByRole(
             'menuitemcheckbox',
@@ -611,6 +632,7 @@ async function verifyInstalledWorkspace(url) {
             await frameFault.click();
         }
 
+        await openPiv(page);
         await page.getByRole('button', {name: 'Save/Send'}).click();
         const apply = page.locator('html-import.oc-message').filter({
             hasText: 'Synchronizer settings'
@@ -624,6 +646,7 @@ async function verifyInstalledWorkspace(url) {
 
         const start = page.getByRole('button', {name: 'Start Capture', exact: true});
         await verifyLostCaptureStart(page, start);
+        await openPiv(page);
         await verifyReconnectAfterAnotherRun(page, projectUrl, start);
 
         const dataset = await page.locator('#capture-folder').innerText();
@@ -640,18 +663,26 @@ async function verifyInstalledWorkspace(url) {
         assert.match(response.headers()['content-type'], /image\/tiff/);
         await image.close();
 
+        await openPiv(page);
         await page.getByRole('spinbutton', {name: 'Pair count'}).fill('100');
         await verifyCompetingCapture(page, start, projectUrl, true);
+        await openPiv(page);
         await verifyCompetingCapture(page, start, projectUrl, false);
+        await openPiv(page);
         await start.click();
         await page.waitForFunction(function receivedSample() {
             const value = document.querySelector('#capture-state').textContent;
             return value.includes('/100 samples') && !value.includes(' 0/100');
         });
+        await closePiv(page);
+        await page.getByRole('button', {name: 'Stop Capture'}).waitFor();
+        await openPiv(page);
+        assert.ok(await start.isDisabled());
         await page.getByRole('button', {name: 'Stop Capture'}).click();
         await page.waitForFunction(function aborted() {
             return document.querySelector('#capture-state').textContent.startsWith('abort');
         });
+        await closePiv(page);
 
         await page.getByRole('button', {name: 'Utilities', exact: true}).click();
         await page.getByRole('menuitem', {name: 'Sharpness', exact: true}).click();

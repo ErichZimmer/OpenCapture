@@ -254,7 +254,7 @@ export function mountWorkspace(element, actions) {
     const imageStatus = empty.querySelector('strong');
     const createProject = empty.querySelector('button');
     const filename = element.querySelector('#frame-name');
-    const form = element.querySelector('#sample-capture');
+    const form = document.querySelector('#sample-capture');
     const controls = form.elements;
     const acquisitionNumbers = {
         exposureUs: controls.namedItem('exposure'),
@@ -270,15 +270,20 @@ export function mountWorkspace(element, actions) {
     const mode = controls.namedItem('mode');
     const saveTiffs = controls.namedItem('save-tiffs');
     const sendLive = controls.namedItem('send-live');
-    const sampleCountLabel = element.querySelector('#samples-label');
-    const submit = element.querySelector('#sample-result-button');
-    const apply = element.querySelector('#capture-apply');
-    const startMode = element.querySelector('#capture-start-mode');
+    const sampleCountLabel = form.querySelector('#samples-label');
+    const submit = form.querySelector('#sample-result-button');
+    const save = form.querySelector('#capture-save');
+    const apply = form.querySelector('#capture-apply');
+    const startMode = form.querySelector('#capture-start-mode');
     const continueOnFault = nav.querySelector('[data-command="continue-on-frame-fault"]');
     const keepIncomplete = nav.querySelector('[data-command="keep-incomplete-capture"]');
-    const capture = bindCapture(element, function refreshSavedImages() {
-        return folders?.images();
-    });
+    const capture = bindCapture(
+        element,
+        submit,
+        function refreshSavedImages() {
+            return folders?.images();
+        }
+    );
     const resultItem = nav.querySelector('[data-command="sample-result"]');
     const status = element.querySelector('#workspace-status');
     const panelToggle = element.querySelector('.ws-project-toggle');
@@ -356,9 +361,9 @@ export function mountWorkspace(element, actions) {
         acquisitionNumbers.triggerDelayUs.disabled = !triggered;
     }
 
-    function restoreAcquisition(acquisition, selectedStart) {
+    function restoreAcquisition(acquisition) {
         form.reset();
-        startMode.value = selectedStart;
+        startMode.value = acquisition?.start ?? 'software';
         const continueChecked = acquisition?.onOvertrigger === 'continue';
         continueOnFault.setAttribute('aria-checked', String(continueChecked));
         const keepChecked = acquisition?.keepIncompleteCapture === true;
@@ -382,6 +387,7 @@ export function mountWorkspace(element, actions) {
     function readAcquisition() {
         const continueChecked = continueOnFault.getAttribute('aria-checked') === 'true';
         const draft = {
+            start: startMode.value,
             triggerMode: triggerMode.value,
             mode: mode.value,
             onOvertrigger: continueChecked ? 'continue' : 'stop',
@@ -408,7 +414,6 @@ export function mountWorkspace(element, actions) {
         }
 
         const draft = readAcquisition();
-        const selectedStart = startMode.value;
         const previousStatus = status.textContent;
 
         savingAcquisition = true;
@@ -429,12 +434,14 @@ export function mountWorkspace(element, actions) {
                 }
 
                 status.textContent = 'Project saved. Sending to synchronizer…';
-                const ready = await showApply(saved, selectedStart, trigger);
+                const ready = await showApply(saved, draft.start, trigger);
                 status.textContent = ready ? 'Project saved. Settings accepted.' : 'Project saved. Send failed.';
-            } else if (draft.saveTiffs) {
-                await capture.start(saved, selectedStart);
-            } else {
-                await showSampleResult(trigger);
+            } else if (trigger === submit) {
+                if (draft.saveTiffs) {
+                    await capture.start(saved, draft.start);
+                } else {
+                    await showSampleResult(trigger);
+                }
             }
         } catch (error) {
             if (!saved) {
@@ -485,7 +492,13 @@ export function mountWorkspace(element, actions) {
         }
 
         if (command === 'sample-result') {
-            showSampleResult(trigger);
+            if (!form.checkValidity()) {
+                await actions.open('piv', trigger);
+                form.reportValidity();
+                return;
+            }
+
+            await showSampleResult(trigger);
             return;
         }
 
@@ -537,6 +550,13 @@ export function mountWorkspace(element, actions) {
         event.preventDefault();
     });
 
+    save.addEventListener(
+        'click',
+        function saveSettings() {
+            return saveAcquisition(save);
+        }
+    );
+
     apply.addEventListener('click', function sendSettings() {
         return saveAcquisition(apply);
     });
@@ -566,7 +586,7 @@ export function mountWorkspace(element, actions) {
             devices.replaceChildren();
             resetImage();
             status.textContent = 'No project open';
-            element.querySelector('.ws-status').classList.remove('is-loaded');
+            status.parentElement.classList.remove('is-loaded');
             return;
         }
 
@@ -576,7 +596,7 @@ export function mountWorkspace(element, actions) {
 
         const fixedPulse = next.assignedLaser?.kind === 'diode';
         acquisitionNumbers.pulseEnergyPercent.disabled = fixedPulse;
-        element.querySelector('#energy-label').textContent = fixedPulse
+        form.querySelector('#energy-label').textContent = fixedPulse
             ? 'Pulse energy (unsupported for diode)'
             : 'Pulse energy (%)';
 
@@ -589,7 +609,7 @@ export function mountWorkspace(element, actions) {
             !== JSON.stringify(next.project.acquisition);
         const restore = changed || reloadAcquisition || (!acquisitionEdited && acquisitionChanged);
         if (restore) {
-            restoreAcquisition(next.project.acquisition, changed ? 'software' : startMode.value);
+            restoreAcquisition(next.project.acquisition);
             acquisitionEdited = false;
         }
 
@@ -615,6 +635,6 @@ export function mountWorkspace(element, actions) {
         renderDevices(devices, next.project.cameras, next.opensync.cameraDevices, synchronizer);
 
         status.textContent = acquisitionEdited ? 'Unsaved acquisition settings' : 'Ready';
-        element.querySelector('.ws-status').classList.add('is-loaded');
+        status.parentElement.classList.add('is-loaded');
     };
 }

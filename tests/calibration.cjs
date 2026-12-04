@@ -54,10 +54,6 @@ test('calibration preview, timed and triggered groups, review, removal and confi
         assert.ok(await decision.isVisible());
     }
 
-    async function open() {
-        await openMenuCommand(page, 'Utilities', 'Capture Calibration Images');
-        await dialog.getByText('Fixture cameras', {exact: true}).waitFor();
-    }
     const dialog = page.locator('html-import.oc-calibration');
     async function assertControlsFit() {
         const fits = await dialog.evaluate(function measureWindow(host) {
@@ -82,7 +78,8 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     const image = dialog.getByRole('img');
     const tree = page.locator('#project-tree');
     await tree.getByText('calibration', {exact: true}).click();
-    await open();
+    await tree.getByRole('button', {name: 'Capture Calibration Images'}).click();
+    await dialog.getByText('Fixture cameras', {exact: true}).waitFor();
     await image.waitFor();
     await assertControlsFit();
     assert.equal(await dialog.getByRole('button', {name: /^(Preview|Acquisition)$/}).count(), 0);
@@ -237,7 +234,7 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     const viewer = page.getByRole('region', {name: 'Image Viewer'});
     await viewer.getByRole('img', {name: await savedFrame.innerText()}).waitFor();
 
-    await openMenuCommand(page, 'Utilities', 'Capture Calibration Images');
+    await openMenuCommand(page, 'Acquisition', 'Calibration Images');
     await dialog.getByText(/^cam0_cal_\d+_z-1\.5mm\.tiff$/).waitFor();
     await dialog.getByRole('button', {name: 'Live Preview'}).click();
     assert.ok(await retain.isChecked());
@@ -251,7 +248,7 @@ test('calibration preview, timed and triggered groups, review, removal and confi
             json: {error: 'Cameras disconnected'}
         });
     }, {times: 1});
-    await openMenuCommand(page, 'Utilities', 'Capture Calibration Images');
+    await openMenuCommand(page, 'Acquisition', 'Calibration Images');
     await error.getByText('Cameras disconnected').waitFor();
     await error.getByRole('button', {name: 'OK'}).click();
     await dialog.getByText('Saved images only').waitFor();

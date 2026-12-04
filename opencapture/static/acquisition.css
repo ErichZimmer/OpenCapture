@@ -1,3 +1,33 @@
+.oc-piv {
+    --modal-width: min(1080px, calc(100vw - 32px));
+}
+
+.oc-piv .oc-dialog-body {
+    background: #f6f9fc;
+}
+
+.oc-piv .ws-status {
+    margin: 0 auto 0 0;
+}
+
+.oc-piv h2 {
+    margin: 0;
+}
+
+.oc-piv .ws-capture input:disabled {
+    background: #f4f6f9;
+    border-color: #d8dfe7;
+}
+
+.oc-piv .ws-output-options input {
+    width: 17px;
+    min-height: 0;
+}
+
+.oc-piv .ws-start-selector select {
+    width: auto;
+}
+
 .oc-run-progress {
     display: flex;
     flex-wrap: wrap;
