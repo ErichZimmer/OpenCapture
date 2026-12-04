@@ -1,6 +1,6 @@
 # Capture Calibration Images
 
-Open **Utilities → Capture Calibration Images**. If the project has saved
+Open **Acquisition → Calibration Images**. If the project has saved
 groups, the window shows the most recent one. Choose **Live Preview**
 to position the plate and adjust a camera's temporary **Exposure (µs)**.
 Leave **Z position** blank for freehand capture, or enter a number and

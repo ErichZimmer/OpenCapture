@@ -75,10 +75,11 @@
             </div>
             <nav class="ws-menubar" aria-label="Workspace menus">
                 {{ menu('Projects', [('create','Create Project…',''), ('load','Load Project…',''), ('settings','Project Settings…','')]) }}
+                {{ menu('Acquisition', [('piv','PIV Images',''), ('calibration','Calibration Images','')]) }}
                 {{ menu('Devices', [('cameras','Assign Cameras…',''), ('synchronizer','Assign Synchronizers…',''), ('device-discovery','Discovery Details…','')]) }}
                 {{ menu('Profiles', [('camera-profiles','Camera Profiles…',''), ('sync-profiles','Synchronizer Profiles…',''), ('laser-profiles','Laser Profiles…','')]) }}
                 {{ menu('Adapters', [('manage-adapters','Manage Adapters…','')]) }}
-                {{ menu('Utilities', [('calibration','Capture Calibration Images',''), ('sharpness','Sharpness',''), ('sample-result','View sample result…','')]) }}
+                {{ menu('Utilities', [('sharpness','Sharpness',''), ('sample-result','View sample result…','')]) }}
                 {{ menu('Preferences', [
                     ('frame-label', 'Show frame filename', ''),
                     ('continue-on-frame-fault', 'Continue after frame count faults', ''),
@@ -115,64 +116,69 @@
                         <button class="ws-secondary" type="button" data-command="create">Create Project…</button>
                     </div>
                 {% endcall %}
-                <section class="oc-run-progress" id="capture-progress" aria-label="Capture progress" hidden>
-                    <output id="capture-state"></output>
-                    <span id="capture-folder"></span>
-                    <a id="capture-image" target="_blank" rel="noopener" hidden>Open saved TIFF</a>
-                    <button type="button" id="capture-review" class="ws-secondary" hidden>Review buffered capture</button>
-                    <button type="button" id="capture-stop" class="ws-secondary">Stop Capture</button>
-                </section>
+                <div id="capture-monitor">
+                    <section class="oc-run-progress" id="capture-progress" aria-label="Capture progress" hidden>
+                        <output id="capture-state"></output>
+                        <span id="capture-folder"></span>
+                        <a id="capture-image" target="_blank" rel="noopener" hidden>Open saved TIFF</a>
+                        <button type="button" id="capture-review" class="ws-secondary" hidden>Review buffered capture</button>
+                        <button type="button" id="capture-stop" class="ws-secondary">Stop Capture</button>
+                    </section>
+                </div>
             </section>
-            <form class="ws-capture" id="sample-capture">
-                <section class="ws-card ws-camera-fields" aria-labelledby="camera-heading">
-                    <div class="ws-card-title"><h2 id="camera-heading">Camera</h2></div>
-                    <div class="ws-camera-grid">
-                        {{ number_field('exposure', 'Exposure (µs)', acquisition_defaults.exposureUs, 1, 1000000) }}
-                        {{ number_field('spacing', 'Interframe time (µs)', acquisition_defaults.interframeUs, 1, 1000000) }}
-                        {{ number_field('energy', 'Pulse energy (%)', acquisition_defaults.pulseEnergyPercent, 0, 100) }}
-                        {{ number_field('samples', 'Pair count', acquisition_defaults.sampleCount, 1, 1000000) }}
+        </main>
+    </div>
+    <div hidden>
+        <form class="ws-capture" id="sample-capture">
+            <section class="ws-card ws-camera-fields" aria-labelledby="camera-heading">
+                <div class="ws-card-title"><h2 id="camera-heading">Camera</h2></div>
+                <div class="ws-camera-grid">
+                    {{ number_field('exposure', 'Exposure (µs)', acquisition_defaults.exposureUs, 1, 1000000) }}
+                    {{ number_field('spacing', 'Interframe time (µs)', acquisition_defaults.interframeUs, 1, 1000000) }}
+                    {{ number_field('energy', 'Pulse energy (%)', acquisition_defaults.pulseEnergyPercent, 0, 100) }}
+                    {{ number_field('samples', 'Pair count', acquisition_defaults.sampleCount, 1, 1000000) }}
+                </div>
+            </section>
+            <div class="ws-trigger-grid">
+                <section class="ws-card ws-trigger-mode" aria-labelledby="free-run-label">
+                    <label class="ws-radio-heading" id="free-run-label"><input type="radio" name="trigger-mode" value="free"{% if acquisition_defaults.triggerMode == 'free' %} checked{% endif %}> Free Run</label>
+                    {{ number_field('frequency', 'Rep. frequency (Hz)', '', 0.001, '', 'any') }}
+                </section>
+                <section class="ws-card ws-trigger-mode" aria-labelledby="triggered-label">
+                    <label class="ws-radio-heading" id="triggered-label"><input type="radio" name="trigger-mode" value="triggered"{% if acquisition_defaults.triggerMode == 'triggered' %} checked{% endif %}> Triggered</label>
+                    <div class="ws-trigger-fields">
+                        {{ number_field('skips', 'Trigger skips', '', 0, 9007199254740991) }}
+                        {{ number_field('delay', 'Trigger delay (µs)', '', 0, '', 'any') }}
                     </div>
                 </section>
-                <div class="ws-trigger-grid">
-                    <section class="ws-card ws-trigger-mode" aria-labelledby="free-run-label">
-                        <label class="ws-radio-heading" id="free-run-label"><input type="radio" name="trigger-mode" value="free"{% if acquisition_defaults.triggerMode == 'free' %} checked{% endif %}> Free Run</label>
-                        {{ number_field('frequency', 'Rep. frequency (Hz)', '', 0.001, '', 'any') }}
-                    </section>
-                    <section class="ws-card ws-trigger-mode" aria-labelledby="triggered-label">
-                        <label class="ws-radio-heading" id="triggered-label"><input type="radio" name="trigger-mode" value="triggered"{% if acquisition_defaults.triggerMode == 'triggered' %} checked{% endif %}> Triggered</label>
-                        <div class="ws-trigger-fields">
-                            {{ number_field('skips', 'Trigger skips', '', 0, 9007199254740991) }}
-                            {{ number_field('delay', 'Trigger delay (µs)', '', 0, '', 'any') }}
-                        </div>
-                    </section>
+            </div>
+            <div class="ws-card ws-mode-row">
+                <label class="ws-inline-field">Warm-up triggers <input name="warm-up" type="number" min="0" max="9007199254740991" step="1" placeholder="—"></label>
+                <label class="ws-inline-field ws-mode-field">Acquisition Mode
+                    <select name="mode" aria-describedby="mode-description">
+                        <option value="single_exposure"{% if acquisition_defaults.mode == 'single_exposure' %} selected{% endif %}>Single exposure</option>
+                        <option value="double_exposure_ab"{% if acquisition_defaults.mode == 'double_exposure_ab' %} selected{% endif %}>Double Exposure</option>
+                        <option value="autocorrelation"{% if acquisition_defaults.mode == 'autocorrelation' %} selected{% endif %}>Autocorrelation</option>
+                    </select>
+                </label>
+                <span class="ws-visually-hidden" id="mode-description">Double Exposure uses two separate exposures, A and B, per pair. Autocorrelation records both pulses in one exposure.</span>
+            </div>
+            <footer class="ws-capture-footer">
+                <div class="ws-output-options">
+                    <label><input type="checkbox" name="save-tiffs"{% if acquisition_defaults.saveTiffs %} checked{% endif %}> Save TIFFs</label>
+                    <label><input type="checkbox" name="send-live" disabled> Send live</label>
                 </div>
-                <div class="ws-card ws-mode-row">
-                    <label class="ws-inline-field">Warm-up triggers <input name="warm-up" type="number" min="0" max="9007199254740991" step="1" placeholder="—"></label>
-                    <label class="ws-inline-field ws-mode-field">Acquisition Mode
-                        <select name="mode" aria-describedby="mode-description">
-                            <option value="single_exposure"{% if acquisition_defaults.mode == 'single_exposure' %} selected{% endif %}>Single exposure</option>
-                            <option value="double_exposure_ab"{% if acquisition_defaults.mode == 'double_exposure_ab' %} selected{% endif %}>Double Exposure</option>
-                            <option value="autocorrelation"{% if acquisition_defaults.mode == 'autocorrelation' %} selected{% endif %}>Autocorrelation</option>
-                        </select>
-                    </label>
-                    <span class="ws-visually-hidden" id="mode-description">Double Exposure uses two separate exposures, A and B, per pair. Autocorrelation records both pulses in one exposure.</span>
+                <div class="ws-capture-actions">
+                    <label class="ws-start-selector">Start <select id="capture-start-mode" aria-label="Capture start">
+                        <option value="software">Software</option>
+                        <option value="physical">Physical button</option>
+                    </select></label>
+                    <button class="ws-secondary" type="button" id="capture-save" title="Save project settings without sending to devices">Save</button>
+                    <button class="ws-secondary" type="button" id="capture-apply">Save/Send</button>
+                    <button class="ws-primary" type="button" id="sample-result-button">Start Capture</button>
                 </div>
-                <footer class="ws-capture-footer">
-                    <div class="ws-output-options">
-                        <label><input type="checkbox" name="save-tiffs"{% if acquisition_defaults.saveTiffs %} checked{% endif %}> Save TIFFs</label>
-                        <label><input type="checkbox" name="send-live" disabled> Send live</label>
-                    </div>
-                    <div class="ws-capture-actions">
-                        <label class="ws-start-selector">Start <select id="capture-start-mode" aria-label="Capture start">
-                            <option value="software">Software</option>
-                            <option value="physical">Physical button</option>
-                        </select></label>
-                        <button class="ws-secondary" type="button" id="capture-apply">Save/Send</button>
-                        <button class="ws-primary" type="button" id="sample-result-button">Start Capture</button>
-                    </div>
-                </footer>
-            </form>
-        </main>
+            </footer>
+        </form>
     </div>
     {% include 'calibration.html' %}
     <noscript>Enable JavaScript to open projects and edit assignments.</noscript>

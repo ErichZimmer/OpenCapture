@@ -10,6 +10,7 @@ from functools import partial
 from pathlib import Path
 from unittest import mock
 
+from opencapture.adapters.discovery import DeviceInventory
 from opencapture.app import create_app as application_factory
 
 create_app = partial(application_factory, demo=True)
@@ -121,6 +122,7 @@ class ProjectAPITests(unittest.TestCase):
         settings = {
             **defaults,
             'exposureUs': 440,
+            'start': 'physical',
             'triggerMode': 'triggered',
             'triggerSkips': 0,
             'triggerDelayUs': 13.5,
@@ -146,6 +148,49 @@ class ProjectAPITests(unittest.TestCase):
         self.assertEqual(json.loads(path.read_text(encoding='utf-8')), expected)
         restarted = create_app(self.root).test_client()
         self.assertEqual(restarted.get(self.url).get_json()['project'], expected)
+
+    def test_offline_acquisition_save_is_local_to_the_open_project(self):
+        other = self.folder / 'project.json'
+        original = other.read_bytes()
+        created = self.client.post('/api/projects', json={'name': 'Offline'})
+        project = created.get_json()['project']
+        self.assertFalse(project['cameras'])
+        self.assertIsNone(project['synchronizer']['deviceId'])
+
+        url = '/api/projects/' + project['id']
+        settings = {
+            **project['acquisition'],
+            'start': 'physical',
+            'interframeUs': 116,
+        }
+
+        inventory = DeviceInventory(self.root / 'host.lock')
+        live = application_factory(
+            self.root,
+            profile_root=self.root / '.profiles',
+            inventory=inventory,
+        ).test_client()
+        self.assertIsNone(inventory.latest)
+
+        with mock.patch.object(
+            inventory,
+            'refresh',
+            side_effect=AssertionError('Save started device discovery'),
+        ) as discover:
+            saved = live.put(
+                url + '/acquisition',
+                json={'revision': project['revision'], 'acquisition': settings},
+            )
+            discover.assert_not_called()
+
+        self.assertEqual(saved.status_code, 200, saved.get_json())
+        current = live.get(url + '/capture/current').get_json()
+        self.assertEqual(current, {})
+        self.assertEqual(other.read_bytes(), original)
+
+        restarted = create_app(self.root).test_client()
+        reopened = restarted.get(url).get_json()['project']
+        self.assertEqual(reopened['acquisition'], settings)
 
     def test_saved_send_live_is_disabled_only_on_acquisition_save(self):
         path = self.folder / 'project.json'
@@ -187,6 +232,8 @@ class ProjectAPITests(unittest.TestCase):
             {"unknownField": 1}, {"exposureUs": 0}, {"interframeUs": None}, {"pulseEnergyPercent": True},
             {"sampleCount": 2.5}, {"repetitionFrequencyHz": float("nan")}, {"triggerDelayUs": -1},
             {"triggerSkips": -1}, {"warmUpTriggers": 2**53}, {"mode": "double-pulse"}, {"triggerMode": "auto"},
+            {'start': 'automatic'},
+            {'start': None},
             {"saveTiffs": "yes"}, {"sendLive": 1},
         ):
             with self.subTest(changes=changes):

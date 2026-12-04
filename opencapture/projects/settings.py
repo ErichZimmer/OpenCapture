@@ -17,6 +17,7 @@ class AcquisitionSettings:
     keep_incomplete_capture: bool = False
     save_tiffs: bool = True
     send_live: bool = False
+    start: str = 'software'
 
     @classmethod
     def from_record(cls, record):
@@ -31,6 +32,7 @@ class AcquisitionSettings:
             trigger_delay_us=record['triggerDelayUs'],
             warm_up_triggers=record['warmUpTriggers'],
             mode=record['mode'],
+            start=record.get('start', 'software'),
             save_tiffs=record['saveTiffs'],
             send_live=record['sendLive'],
             on_overtrigger=record.get('onOvertrigger', 'stop'),
@@ -49,6 +51,7 @@ class AcquisitionSettings:
             'triggerDelayUs': self.trigger_delay_us,
             'warmUpTriggers': self.warm_up_triggers,
             'mode': self.mode,
+            'start': self.start,
             'onOvertrigger': self.on_overtrigger,
             'keepIncompleteCapture': self.keep_incomplete_capture,
             'saveTiffs': self.save_tiffs,

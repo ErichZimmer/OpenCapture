@@ -130,6 +130,22 @@ async function verifyAssignedIllumination(page) {
 }
 
 async function verifyInterframeControl(page) {
+    const menus = await page.locator('.ws-menu-toggle').allInnerTexts();
+    assert.deepEqual(menus.slice(0, 2), ['Projects', 'Acquisition']);
+    const viewer = await page.getByRole('region', {name: 'Image Viewer'}).boundingBox();
+    assert.ok(viewer.height > page.viewportSize().height - 100);
+    assert.equal(await page.locator('#workspace form.ws-capture').count(), 0);
+
+    await page.getByRole('button', {name: 'Acquisition', exact: true}).click();
+    const commands = page.getByRole('menu', {name: 'Acquisition'}).getByRole('menuitem');
+    assert.deepEqual(await commands.allInnerTexts(), ['PIV Images', 'Calibration Images']);
+    await commands.first().click();
+    const camera = page.getByRole('region', {name: 'Camera', exact: true});
+    await camera.waitFor();
+    assert.equal(await camera.getByRole('spinbutton').count(), 4);
+    assert.equal(await page.getByRole('region', {name: 'Free Run'}).getByRole('spinbutton').count(), 1);
+    assert.equal(await page.getByRole('region', {name: 'Triggered'}).getByRole('spinbutton').count(), 2);
+
     const mode = page.locator('select[name="mode"]');
     const interframe = page.getByRole(
         'spinbutton',
@@ -183,6 +199,8 @@ async function verifyInterframeControl(page) {
 
     const saved = await (await page.request.get(projectUrl.href)).json();
     assert.equal(saved.project.acquisition.interframeUs, 75);
+    await page.keyboard.press('Escape');
+    await page.locator('html-import.oc-piv').waitFor({state: 'detached'});
 }
 
 async function verifyProjectImages(page, directory) {

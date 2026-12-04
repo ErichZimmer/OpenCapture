@@ -87,7 +87,7 @@ def settings_changes(value):
 
 
 def acquisition_settings(value):
-    optional = {'onOvertrigger', 'keepIncompleteCapture'}
+    optional = {'start', 'onOvertrigger', 'keepIncompleteCapture'}
     required = ACQUISITION_DEFAULTS.keys() - optional
     allowed = ACQUISITION_DEFAULTS.keys() | {'bufferInRam'}
     object_fields(value, allowed, required)
@@ -95,6 +95,8 @@ def acquisition_settings(value):
     mode = value['mode']
     if mode not in ('single_exposure', 'double_exposure_ab', 'autocorrelation'):
         raise ProjectError('Choose a supported acquisition mode.')
+    if value.get('start', 'software') not in ('software', 'physical'):
+        raise ProjectError('Choose Software or Physical button for Start.')
     if value['triggerMode'] not in ('free', 'triggered'):
         raise ProjectError('Choose Free Run or Triggered.')
     if value.get('onOvertrigger', 'stop') not in ('stop', 'continue'):

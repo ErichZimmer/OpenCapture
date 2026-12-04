@@ -32,7 +32,34 @@ export function progressText(run) {
         .filter(Boolean).join(' · ');
 }
 
-export function bindCapture(element, refreshSavedImages) {
+export async function showPiv(trigger) {
+    const dialog = await createDialog('PIV Images', 'piv', trigger);
+    const form = document.querySelector('#sample-capture');
+    const monitor = document.querySelector('#capture-monitor');
+    const status = document.querySelector('.ws-status');
+    const storage = form.parentElement;
+    const viewer = monitor.parentElement;
+    const header = status.parentElement;
+
+    // Keep the bound controls and polling alive across window dismissals.
+    function restoreWorkspace() {
+        storage.append(form);
+        viewer.append(monitor);
+        header.append(status);
+    }
+
+    dialog.host.addEventListener('modal-closed', restoreWorkspace, {once: true});
+    dialog.body.append(form, monitor);
+    dialog.footer.append(status, button('Close', dialog.close));
+    try {
+        await dialog.show(form.elements.exposure);
+    } catch (error) {
+        restoreWorkspace();
+        throw error;
+    }
+}
+
+export function bindCapture(element, start, refreshSavedImages) {
     const panel = element.querySelector('#capture-progress');
     const repairs = document.createElement('div');
     panel.after(repairs);
@@ -41,7 +68,6 @@ export function bindCapture(element, refreshSavedImages) {
     const image = element.querySelector('#capture-image');
     const stop = element.querySelector('#capture-stop');
     const review = element.querySelector('#capture-review');
-    const start = element.querySelector('#sample-result-button');
     let project;
     let active;
     let timer;
