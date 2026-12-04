@@ -2,11 +2,15 @@
 
 Open **Acquisition → PIV Images** to configure the current project.
 **Save** stores the settings, including the Start selector, in
-`project.json` and works without assigned devices. **Save/Send** also
+`project.json` and works without assigned devices. **Send** also
 sends settings to the assigned synchronizer. With **Save TIFFs** selected,
-click **Start Capture** to submit a run. Closing the window leaves the
-run active. Progress, Stop and buffered review remain available in the
-viewer and return to the window when you reopen it.
+click **Start Capture** to submit a run. The same button becomes
+**Stop Capture**, which stops that run without saving edits. **Stopping**
+remains visible until the host finishes the run. Check the reported
+device status and any errors. If needed, choose **Retry cleanup**.
+Closing the window leaves the run active. Progress, Stop and buffered
+review remain available in the viewer and return to the window when
+you reopen it.
 
 Each capture run gets a fresh `run_…` directory under the destination in
 its validated plan. A controller run contains `experiment.yaml`,

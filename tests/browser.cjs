@@ -190,7 +190,7 @@ async function verifyInterframeControl(page) {
         await result.waitFor({state: 'detached'});
     }
 
-    await page.getByRole('button', {name: 'Save/Send', exact: true}).click();
+    await page.getByRole('button', {name: 'Send', exact: true}).click();
     assert.equal(await interframe.inputValue(), '75');
     const rejected = page.locator('html-import.oc-error');
     await rejected.getByText('Project saved. Send failed.', {exact: true}).waitFor();

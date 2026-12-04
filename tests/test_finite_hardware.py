@@ -129,9 +129,19 @@ class FiniteHardwareTests(unittest.TestCase):
                 self.assertFalse(port.is_open)
 
     def test_stop_aborts_armed_or_running_sequence_once(self):
+        class AbortingPort(FirmwarePort):
+            def write(self, data):
+                super().write(data)
+                if data.startswith(b':DEV:STOP;'):
+                    self.values[':DEV:STAT'] = 'ABORTING'
+                elif self.values[':DEV:STAT'] == 'ABORTING':
+                    if not data.startswith(b':DEV:STAT?;'):
+                        raise AssertionError('Disarmed before confirmation.')
+                    self.values[':DEV:STAT'] = 'ABORTED'
+
         for running in (False, True):
             with self.subTest(running=running):
-                port = FirmwarePort()
+                port = AbortingPort()
                 with patch(
                     'opencapture.adapters.opensync.Serial',
                     return_value=port,
@@ -146,7 +156,7 @@ class FiniteHardwareTests(unittest.TestCase):
                     if running:
                         devices.start()
 
-                    devices.stop()
+                    self.assertEqual(devices.stop(), 'ABORTED')
                     devices.stop()
                     devices.disarm_sequence()
                     devices.close()

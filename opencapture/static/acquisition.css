@@ -38,6 +38,11 @@
     overflow-wrap: anywhere;
 }
 
+.oc-piv #sample-result-button {
+    min-width: 10rem;
+}
+
+.oc-piv #capture-stop,
 .oc-run-progress[hidden],
 .oc-run-progress [hidden] {
     display: none;
