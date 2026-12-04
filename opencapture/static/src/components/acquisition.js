@@ -265,26 +265,60 @@ export function bindCapture(element, primary, saveAcquisition, refreshSavedImage
         }
     }
 
-    // A save or status poll can change the action or run before pointer release.
+    // A save or status poll can change the action or run before release.
     for (const control of [primary, stop]) {
-        let press;
-        control.addEventListener('pointerdown', function rememberAction(event) {
-            press = {
-                pointerId: event.pointerId,
+        let pointerPress;
+        let spacePress;
+
+        function selectedAction() {
+            return {
                 action: control.textContent,
                 runId: active?.run_id
             };
+        }
+
+        function matchesAction(press) {
+            return press?.action === control.textContent && press.runId === active?.run_id;
+        }
+
+        control.addEventListener('pointerdown', function rememberPointer(event) {
+            pointerPress = {
+                ...selectedAction(),
+                pointerId: event.pointerId
+            };
+        });
+
+        control.addEventListener('keydown', function guardCaptureKey(event) {
+            if (event.key === ' ' && !event.repeat) {
+                spacePress = selectedAction();
+            } else if (event.key === 'Enter' && event.repeat) {
+                event.preventDefault();
+            }
+        });
+
+        control.addEventListener('blur', function cancelSpace() {
+            spacePress = null;
+        });
+
+        control.addEventListener('keyup', function checkSpaceRelease(event) {
+            if (event.key !== ' ') {
+                return;
+            }
+
+            const selected = spacePress;
+            spacePress = null;
+            if (!matchesAction(selected)) {
+                event.preventDefault();
+            }
         });
 
         control.addEventListener('click', function actOnCapture(event) {
             if (event.detail > 0 || event.pointerType) {
-                const selected = press;
-                press = null;
+                const selected = pointerPress;
+                pointerPress = null;
                 if (
-                    !selected
+                    !matchesAction(selected)
                     || (event.pointerId !== undefined && event.pointerId !== selected.pointerId)
-                    || selected.action !== control.textContent
-                    || selected.runId !== active?.run_id
                 ) {
                     return;
                 }

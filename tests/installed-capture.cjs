@@ -23,7 +23,7 @@ async function startWithPhysicalButton(page, start, projectUrl) {
         }
     );
 
-    await start.click();
+    await pressDuringSave(page, start, 'Space');
     const request = await submitted;
     assert.equal(request.postDataJSON().start, 'physical');
     assert.equal(await selector.inputValue(), 'physical');
@@ -277,10 +277,7 @@ async function verifyCompetingSharpnessStart(page, focus, projectUrl, deliverSub
     }
 }
 
-async function verifyActiveCaptureStop(page, start) {
-    const submitted = page.waitForRequest(function captureSubmitted(request) {
-        return request.method() === 'POST' && request.url().includes('/capture/');
-    });
+async function pressDuringSave(page, start, input) {
     let releaseSave;
     const saving = new Promise(function holdSave(resolve) {
         releaseSave = resolve;
@@ -296,17 +293,37 @@ async function verifyActiveCaptureStop(page, start) {
         const settings = page.waitForRequest('**/acquisition');
         await start.click();
         await settings;
-        await start.hover();
-        await page.mouse.down();
+
+        if (input === 'Space') {
+            await start.focus();
+            await page.keyboard.down('Space');
+        } else {
+            await start.hover();
+            await page.mouse.down();
+        }
     } finally {
         releaseSave();
     }
 
+    const stop = page.getByRole('button', {name: 'Stop Capture'});
+    await stop.waitFor();
+    if (input === 'Space') {
+        await page.keyboard.up('Space');
+    } else {
+        await stop.hover();
+        await page.mouse.up();
+    }
+
+    assert.equal(await page.locator('#sample-result-button').innerText(), 'Stop Capture');
+}
+
+async function verifyActiveCaptureStop(page, start) {
+    const submitted = page.waitForRequest(function captureSubmitted(request) {
+        return request.method() === 'POST' && request.url().includes('/capture/');
+    });
+    await pressDuringSave(page, start, 'pointer');
     const submission = await submitted;
     const stop = page.getByRole('button', {name: 'Stop Capture'});
-    await stop.hover();
-    await page.mouse.up();
-    assert.equal(await page.locator('#sample-result-button').innerText(), 'Stop Capture');
 
     await page.waitForFunction(function receivedSample() {
         const value = document.querySelector('#capture-state').textContent;
@@ -362,11 +379,12 @@ async function verifyStopRecovery(page, projectUrl) {
         releaseStop = resolve;
     });
 
-    let current = {
+    const preparing = {
         ...run,
         run_id: randomUUID(),
         state: 'Preparing'
     };
+    let current = preparing;
 
     async function reportRun(route) {
         await route.fulfill({json: {run: current}});
@@ -402,6 +420,25 @@ async function verifyStopRecovery(page, projectUrl) {
     assert.equal(await primary.innerText(), 'Stop Capture');
     assert.equal(requests, 0);
 
+    await closePiv(page);
+    for (const control of [page.locator('#capture-stop'), primary]) {
+        if (control === primary) {
+            await openPiv(page);
+        }
+
+        current = preparing;
+        await progress.filter({hasText: 'Preparing'}).waitFor();
+        await control.focus();
+        await page.keyboard.down('Space');
+
+        current = run;
+        await progress.filter({hasText: 'Armed'}).waitFor();
+        await page.keyboard.down('Space'); // Repeat must keep the original run.
+        await page.keyboard.up('Space');
+        assert.equal(await control.innerText(), 'Stop Capture');
+        assert.equal(requests, 0);
+    }
+
     await primary.press('Enter');
     await page.locator('html-import.oc-error').getByRole('button', {name: 'OK'}).click();
     assert.match(await progress.innerText(), /Stop unavailable/);
@@ -409,7 +446,7 @@ async function verifyStopRecovery(page, projectUrl) {
 
     const accepted = page.waitForResponse(stopUrl);
     try {
-        await primary.click();
+        await primary.press('Space');
         assert.equal(await primary.innerText(), 'Stopping…');
         assert.ok(await primary.isDisabled());
         await primary.dispatchEvent('click', {detail: 1});
