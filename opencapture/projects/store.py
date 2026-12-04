@@ -367,7 +367,7 @@ class ProjectStore:
 
         return project, stored
 
-    def _records(self, identifier, folder):
+    def _records(self, identifier, folder, *, inventory=None):
         try:
             project, stored = self._project_data(identifier, folder)
         except ProjectError as error:
@@ -380,7 +380,9 @@ class ProjectStore:
             raise ProjectError(message, error.status) from error
 
         library = self.library.read()
-        inventory = self.inventory.snapshot() if not self.demo else {'issues': []}
+        if inventory is None:
+            inventory = {'issues': []} if self.demo else self.inventory.snapshot()
+
         catalog = workspace_catalog(stored, project, library, inventory, self.demo)
         laser_id = project['synchronizer'].laser_profile_id
         assigned_laser = next(
@@ -600,7 +602,14 @@ class ProjectStore:
 
         # The selected directory can also be opened by an instance with a different capture root.
         with self.lock, self._locked_folder(identifier) as folder:
-            workspace, ids = self._records(identifier, folder)
+            inventory = None
+            if section == 'acquisition' and not self.demo:
+                # snapshot() starts discovery when the cache is empty.
+                inventory = getattr(self.inventory, 'latest', None)
+                if not isinstance(inventory, dict):
+                    inventory = {'devices': [], 'cameraDevices': [], 'issues': []}
+
+            workspace, ids = self._records(identifier, folder, inventory=inventory)
             project = workspace['project']
             if body['revision'] != project['revision']:
                 message = (
@@ -631,7 +640,7 @@ class ProjectStore:
             project['revision'] += 1
             path = contained_path(folder, 'project.json')
             write_record(path, project_record(project))
-            saved, _ = self._records(identifier, folder)
+            saved, _ = self._records(identifier, folder, inventory=inventory)
 
             return _workspace_record(saved)
 

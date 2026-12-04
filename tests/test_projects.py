@@ -10,6 +10,7 @@ from functools import partial
 from pathlib import Path
 from unittest import mock
 
+from opencapture.adapters.discovery import DeviceInventory
 from opencapture.app import create_app as application_factory
 
 create_app = partial(application_factory, demo=True)
@@ -162,12 +163,28 @@ class ProjectAPITests(unittest.TestCase):
             'start': 'physical',
             'interframeUs': 116,
         }
-        saved = self.client.put(
-            url + '/acquisition',
-            json={'revision': project['revision'], 'acquisition': settings},
-        )
+
+        inventory = DeviceInventory(self.root / 'host.lock')
+        live = application_factory(
+            self.root,
+            profile_root=self.root / '.profiles',
+            inventory=inventory,
+        ).test_client()
+        self.assertIsNone(inventory.latest)
+
+        with mock.patch.object(
+            inventory,
+            'refresh',
+            side_effect=AssertionError('Save started device discovery'),
+        ) as discover:
+            saved = live.put(
+                url + '/acquisition',
+                json={'revision': project['revision'], 'acquisition': settings},
+            )
+            discover.assert_not_called()
+
         self.assertEqual(saved.status_code, 200, saved.get_json())
-        current = self.client.get(url + '/capture/current').get_json()
+        current = live.get(url + '/capture/current').get_json()
         self.assertEqual(current, {})
         self.assertEqual(other.read_bytes(), original)
 
