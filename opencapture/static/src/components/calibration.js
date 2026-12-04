@@ -6,19 +6,21 @@ function captureLabel(number) {
     return 'Capture ' + String(number).padStart(5, '0');
 }
 
-async function confirmRemoval(number, trigger) {
-    const dialog = await createDialog('Remove capture', 'message', trigger);
-    const prompt = 'Remove capture ' + String(number).padStart(5, '0') + ' from all cameras?';
-
+async function confirmAction(label, prompt, trigger) {
+    const dialog = await createDialog(label + ' calibration images', 'message', trigger);
     const cancel = button('Cancel', dialog.close);
     let confirmed = false;
-    const remove = button('Remove', function confirm() {
-        confirmed = true;
-        dialog.close();
-    }, 'oc-button oc-danger');
+    const accept = button(
+        label,
+        function confirm() {
+            confirmed = true;
+            dialog.close();
+        },
+        label === 'Save' ? 'oc-button oc-primary' : 'oc-button oc-danger'
+    );
 
     dialog.body.append(element('p', 'oc-message', prompt));
-    dialog.footer.append(cancel, remove);
+    dialog.footer.append(cancel, accept);
     await dialog.showUntilClosed(cancel);
     return confirmed;
 }
@@ -28,10 +30,12 @@ export async function showCalibration(projectId, trigger) {
     dialog.host.configure({dismissible: false});
     dialog.body.append(document.querySelector('#calibration-window').content.cloneNode(true));
 
-    const base = '/api/projects/' + encodeURIComponent(projectId) + '/calibration/' + crypto.randomUUID();
+    const utility = '/api/projects/' + encodeURIComponent(projectId) + '/calibration/';
+    const base = utility + crypto.randomUUID();
+    const saved = utility + 'saved';
 
     const timings = dialog.body.querySelectorAll('[name="cal-timing"]');
-    const saveTiffs = dialog.body.querySelector('#cal-save-tiffs');
+    const retain = dialog.body.querySelector('#cal-retain');
     const rate = dialog.body.querySelector('#cal-rate');
     const exposure = dialog.body.querySelector('#cal-exposure');
     const z = dialog.body.querySelector('#cal-z');
@@ -48,11 +52,15 @@ export async function showCalibration(projectId, trigger) {
     status.setAttribute('role', 'status');
 
     let snapshot;
+    let savedGroups = [];
     let timing = 'timed';
     let frequency = Number(rate.value);
 
     let liveSlot;
     let selected = null;
+    let reviewingSaved = false;
+    let offline = false;
+    let replaced = false;
     let signature;
     let loadedImage = '';
     let imageUrl;
@@ -87,7 +95,8 @@ export async function showCalibration(projectId, trigger) {
     }
 
     function currentGroup() {
-        return snapshot.groups.find(function matches(group) {
+        const list = reviewingSaved ? savedGroups : snapshot.groups;
+        return list.find(function matches(group) {
             return group.number === selected;
         });
     }
@@ -107,6 +116,8 @@ export async function showCalibration(projectId, trigger) {
         exposure.value = group ? entry?.exposureUs ?? '' : exposures[entry?.deviceId] ?? '';
 
         title.textContent = group ? captureLabel(group.number) : 'Live Preview';
+        const source = dialog.body.querySelector('[data-role="source"]');
+        source.textContent = entry?.path?.split('/').pop() ?? snapshot.source;
         image.alt = group ? captureLabel(group.number) + ' from ' + slot : 'Calibration plate from ' + slot;
         imageStatus.textContent = entry ? 'Waiting for a frame' : 'No camera assigned';
         invalidateFrame();
@@ -132,20 +143,27 @@ export async function showCalibration(projectId, trigger) {
     }
 
     function drawGroups() {
-        const key = snapshot.groups.map(function groupNumber(group) {
-            return group.number;
-        }).join(',') + '/' + selected;
+        const key = JSON.stringify([snapshot.groups.length, savedGroups.length, selected, reviewingSaved]);
         if (signature === key) {
             return;
         }
 
         signature = key;
         const list = document.createDocumentFragment();
-        for (const group of snapshot.groups) {
+        appendGroups(list, snapshot.groups, false);
+        appendGroups(list, savedGroups, true);
+        groups.replaceChildren(list);
+    }
+
+    function appendGroups(list, entries, savedSet) {
+        list.append(element('strong', '', savedSet ? 'Saved' : 'Unsaved'));
+        for (const group of entries) {
             const row = element('button', '', captureLabel(group.number));
             row.type = 'button';
             row.dataset.number = group.number;
-            row.setAttribute('aria-pressed', String(selected === group.number));
+            row.dataset.saved = String(savedSet);
+            const active = reviewingSaved === savedSet && selected === group.number;
+            row.setAttribute('aria-pressed', String(active));
 
             const details = [group.frames.map(function cameraSlot(frame) {
                 return frame.slot;
@@ -158,11 +176,9 @@ export async function showCalibration(projectId, trigger) {
             list.append(row);
         }
 
-        if (!snapshot.groups.length) {
-            list.append(element('p', 'oc-empty', 'No saved groups'));
+        if (!entries.length) {
+            list.append(element('p', 'oc-empty', 'None'));
         }
-
-        groups.replaceChildren(list);
     }
 
     function render() {
@@ -172,13 +188,15 @@ export async function showCalibration(projectId, trigger) {
             radio.checked = radio.value === timing;
         }
 
-        saveTiffs.checked = snapshot.saveTiffs;
+        retain.checked = snapshot.retain;
         rate.closest('label').hidden = timing === 'triggered';
         rate.disabled = running;
         exposure.disabled = running || selected !== null || !camera.value;
 
-        back.disabled = selected === null;
-        remove.disabled = selected === null;
+        back.disabled = offline || selected === null;
+        remove.disabled = running || selected === null || reviewingSaved;
+        save.disabled = running || !snapshot.groups.length;
+        clear.disabled = save.disabled;
         start.disabled = running || !snapshot.canAcquire;
         stop.disabled = !running;
         fire.hidden = timing !== 'triggered';
@@ -188,6 +206,10 @@ export async function showCalibration(projectId, trigger) {
         status.textContent = {idle: 'Ready', timed: 'Acquiring', triggered: 'Armed', fault: 'Stop required'}[snapshot.state];
         if (snapshot.state === 'idle' && !snapshot.canAcquire) {
             status.textContent = 'Assign cameras and a synchronizer to start.';
+        }
+
+        if (offline) {
+            status.textContent = 'Saved images only';
         }
 
         drawGroups();
@@ -231,10 +253,28 @@ export async function showCalibration(projectId, trigger) {
         dialog.body.inert = true;
         dialog.footer.inert = true;
 
+        // Keep RAM captures alive while a modal suspends normal polling.
+        const heartbeat = setInterval(
+            async function keepSessionOpen() {
+                if (!snapshot || offline || closed) {
+                    return;
+                }
+
+                try {
+                    await request(base);
+                } catch (error) {
+                    if (busy && !closed) {
+                        status.textContent = error.message;
+                    }
+                }
+            },
+            30000
+        );
+
         try {
             await action();
         } catch (error) {
-            if (snapshot) {
+            if (snapshot && !offline) {
                 try {
                     const latest = await request(base);
                     if (latest.error === error.message) {
@@ -251,6 +291,7 @@ export async function showCalibration(projectId, trigger) {
 
             await showError('Calibration action failed', error, focus);
         } finally {
+            clearInterval(heartbeat);
             busy = false;
 
             if (!closed) {
@@ -272,7 +313,7 @@ export async function showCalibration(projectId, trigger) {
 
         try {
             const now = performance.now();
-            if (now >= nextStatus) {
+            if (!offline && now >= nextStatus) {
                 const fresh = await request(base);
                 if (revision !== version || closed) {
                     return;
@@ -295,8 +336,33 @@ export async function showCalibration(projectId, trigger) {
                 return;
             }
 
-            const url = base + '/frame/' + encodeURIComponent(slot) + (group ? '?group=' + group.number : '');
+            const endpoint = reviewingSaved ? saved : base;
+            const url = new URL(endpoint + '/frame/' + encodeURIComponent(slot), location.origin);
+            if (group) {
+                url.searchParams.set('group', group.number);
+            }
+
+            if (reviewingSaved) {
+                const frame = group.frames.find(function matchesSlot(entry) {
+                    return entry.slot === slot;
+                });
+                url.searchParams.set('path', frame.path);
+                url.searchParams.set('setId', group.setId);
+            }
+
             const response = await fetch(url, {cache: 'no-store'});
+            if (revision !== version || closed) {
+                return;
+            }
+
+            if (reviewingSaved && response.status === 409) {
+                const files = await request(saved);
+                if (revision === version && !closed) {
+                    reviewSaved(files.groups, selected);
+                }
+                return;
+            }
+
             if (!response.ok) {
                 const result = await response.json();
                 throw new Error(result.error ?? 'Could not load the camera frame.');
@@ -340,12 +406,12 @@ export async function showCalibration(projectId, trigger) {
         nextFrame = 0;
     }
 
-    saveTiffs.addEventListener('change', function toggleSaving() {
-        const enabled = saveTiffs.checked;
-        run(async function changeSaving() {
-            snapshot = await post('save-tiffs', {saveTiffs: enabled});
+    retain.addEventListener('change', function toggleRetention() {
+        const enabled = retain.checked;
+        run(async function changeRetention() {
+            snapshot = await post('retain', {retain: enabled});
             render();
-        }, saveTiffs);
+        }, retain);
     });
 
     for (const radio of timings) {
@@ -422,6 +488,7 @@ export async function showCalibration(projectId, trigger) {
                     await stopAcquisition();
                 }
 
+                reviewingSaved = row.dataset.saved === 'true';
                 selected = Number(row.dataset.number);
                 setCameraList();
                 render();
@@ -430,22 +497,72 @@ export async function showCalibration(projectId, trigger) {
         }
     });
 
-    back.addEventListener('click', function returnLive() {
+    function returnLive() {
+        reviewingSaved = false;
         selected = null;
         setCameraList();
         render();
-    });
+    }
+
+    function reviewSaved(entries, previous = null) {
+        savedGroups = entries;
+        signature = null;
+        if (!savedGroups.length) {
+            returnLive();
+            return;
+        }
+
+        reviewingSaved = true;
+        selected = previous;
+        if (!currentGroup()) {
+            selected = savedGroups[0].number;
+        }
+
+        setCameraList();
+        render();
+    }
+
+    back.addEventListener('click', returnLive);
 
     remove.addEventListener('click', function removeGroup() {
         run(async function removeConfirmed() {
-            if (await confirmRemoval(selected, remove)) {
+            const prompt = 'Remove ' + captureLabel(selected).toLowerCase() + ' from all cameras?';
+            if (await confirmAction('Remove', prompt, remove)) {
                 snapshot = await post('remove', {number: selected});
-                selected = null;
-                setCameraList();
-                render();
+                returnLive();
             }
         }, remove);
     });
+
+    async function discard() {
+        if (await confirmAction('Clear', 'Discard all unsaved groups?', clear)) {
+            snapshot = await post('clear');
+            returnLive();
+        }
+    }
+
+    async function publish() {
+        const prompt = 'Save all unsaved groups as TIFFs and archive any previous set?';
+        if (await confirmAction('Save', prompt, save)) {
+            snapshot = await post('save');
+            replaced = true;
+            reviewSaved(snapshot.savedGroups);
+        }
+    }
+
+    const clear = button(
+        'Clear…',
+        function clearGroups() {
+            run(discard, clear);
+        }
+    );
+
+    const save = button(
+        'Save',
+        function saveGroups() {
+            run(publish, save);
+        }
+    );
 
     const start = button('Start', function startCapture() {
         run(async function begin() {
@@ -456,9 +573,7 @@ export async function showCalibration(projectId, trigger) {
             await applySettings();
             snapshot = await post('start', {mode: timing, rate: frequency});
 
-            selected = null;
-            setCameraList();
-            render();
+            returnLive();
         }, start);
     }, 'oc-button oc-primary');
 
@@ -479,6 +594,12 @@ export async function showCalibration(projectId, trigger) {
 
     const exit = button('Exit', function exitWindow() {
         run(async function finish() {
+            if (snapshot?.groups.length || (snapshot?.retain && snapshot.state !== 'idle')) {
+                if (!await confirmAction('Exit', 'Exit and discard unsaved groups?', exit)) {
+                    return;
+                }
+            }
+
             const result = await post('close');
             if (result.state !== 'closed') {
                 throw new Error('The capture host has not confirmed that the utility closed.');
@@ -493,7 +614,7 @@ export async function showCalibration(projectId, trigger) {
     });
 
     dialog.host.querySelector('.oc-dialog-title').append(exit);
-    dialog.footer.append(status, start, fire, stop);
+    dialog.footer.append(status, clear, save, start, fire, stop);
     dialog.host.shadowRoot.querySelector('dialog').addEventListener('cancel', function escape(event) {
         event.preventDefault();
         exit.click();
@@ -508,18 +629,38 @@ export async function showCalibration(projectId, trigger) {
     window.addEventListener('pagehide', unload);
 
     await run(async function openSession() {
-        snapshot = await request(base, 'POST', {saveTiffs: false});
+        try {
+            snapshot = await request(base, 'POST', {});
+        } catch (error) {
+            const files = await request(saved);
+            if (!files.groups.length) {
+                throw error;
+            }
+
+            offline = true;
+            snapshot = {
+                state: 'idle',
+                groups: [],
+                limits: {},
+                cameras: []
+            };
+            dialog.body.querySelector('.cal-settings').inert = true;
+            reviewSaved(files.groups);
+            await showError('Acquisition unavailable', error, exit);
+            return;
+        }
+
         Object.assign(exposures, snapshot.exposures);
 
         liveSlot = snapshot.cameras[0]?.slot;
 
         [rate.min, rate.max] = snapshot.rateLimits;
-        dialog.body.querySelector('[data-role="source"]').textContent = snapshot.source;
-        setCameraList();
-        render();
+        reviewSaved(snapshot.savedGroups);
     }, exit);
 
     if (!snapshot) {
+        clear.hidden = true;
+        save.hidden = true;
         start.hidden = true;
         stop.hidden = true;
         fire.hidden = true;
@@ -530,4 +671,5 @@ export async function showCalibration(projectId, trigger) {
     timer = setInterval(poll, 40);
     await poll();
     await dismissed;
+    return replaced;
 }

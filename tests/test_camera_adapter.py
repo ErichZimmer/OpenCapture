@@ -309,7 +309,7 @@ class CameraAdapterTests(unittest.TestCase):
             'revision': workspace['project']['revision'], 'synchronizer': assignment,
         }))
         cal = url + '/calibration/' + str(uuid4())
-        self.json(self.client.post(cal, json={'saveTiffs': True}))
+        self.json(self.client.post(cal, json={'retain': True}))
         exposures = {'North:123': 200, 'South:123': 450}
         self.json(self.client.post(cal + '/settings', json={
             'exposures': exposures, 'z': 1.5, 'units': 'mm',
@@ -335,20 +335,31 @@ class CameraAdapterTests(unittest.TestCase):
         self.assertFalse(result['error'], result)
         frames = result['groups'][0]['frames']
         self.assertEqual(len(frames), 2)
-        for frame, driver in zip(frames, self.drivers.values(), strict=True):
+        for frame in frames:
+            self.assertEqual(frame['exposureUs'], exposures[frame['deviceId']])
+
+        self.json(self.client.post(cal + '/stop', json={}))
+        self.json(self.client.post(cal + '/stop', json={}))
+        saved = self.json(self.client.post(cal + '/save', json={}))
+        group = saved['savedGroups'][0]
+        drivers = self.drivers.values()
+        for frame, driver in zip(group['frames'], drivers, strict=True):
             file = Path(workspace['projectPath']) / frame['path']
             self.assertEqual(int(iio.imread(file)[0, 0]), driver.marker)
-            self.assertEqual(frame['exposureUs'], exposures[frame['deviceId']])
-        self.json(self.client.post(cal + '/stop', json={}))
-        self.json(self.client.post(cal + '/stop', json={}))
-        group = result['groups'][0]['number']
+
         with patch.object(CameraAdapter, 'open', side_effect=AssertionError):
-            reply = self.client.get(cal + f'/frame/cam1?group={group}')
+            frame_url = url + '/calibration/saved/frame/cam1'
+            query = {
+                'group': 1,
+                'path': group['frames'][1]['path'],
+                'setId': group['setId'],
+            }
+            reply = self.client.get(frame_url, query_string=query)
             self.assertEqual(reply.status_code, 200)
 
         restarted = self.json(self.client.post(cal + '/start', json=start))
-        self.assertEqual(restarted['groups'], result['groups'])
-        self.assertTrue(restarted['saveTiffs'])
+        self.assertEqual(restarted['savedGroups'], saved['savedGroups'])
+        self.assertTrue(restarted['retain'])
         self.assertEqual(restarted['exposures'], exposures)
         self.json(self.client.post(cal + '/close', json={}))
         for driver in self.drivers.values():

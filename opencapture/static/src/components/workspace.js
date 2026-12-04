@@ -153,6 +153,9 @@ function renderTree(container, project, clearImage) {
     calibration.append(openCalibration);
     const refreshCalibration = readFolderOnOpen(calibration, project.id, 'calibration', clearImage);
 
+    const history = treeFolder(contents, 'calibration_history', false);
+    const refreshHistory = readFolderOnOpen(history, project.id, 'calibration_history', clearImage);
+
     const devices = treeFolder(contents, 'devices', true);
     devices.classList.add('ws-device-files');
     treeFile(contents, 'project.json', 'settings');
@@ -160,7 +163,8 @@ function renderTree(container, project, clearImage) {
 
     return {
         images: refreshImages,
-        calibration: refreshCalibration
+        calibration: refreshCalibration,
+        history: refreshHistory
     };
 }
 
@@ -485,9 +489,15 @@ export function mountWorkspace(element, actions) {
             return;
         }
 
-        await actions.open(command, trigger);
+        const changed = await actions.open(command, trigger);
         if (command === 'calibration') {
+            const selected = tree.dataset.selectedImage;
+            if (changed && selected && new URL(selected).searchParams.get('path')?.startsWith('calibration/')) {
+                resetImage();
+            }
+
             await folders?.calibration();
+            await folders?.history();
         }
     }
 

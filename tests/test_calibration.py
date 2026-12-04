@@ -1,13 +1,11 @@
 import io
 import json
 import os
-import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
-from contextlib import closing
 from functools import partial
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -104,44 +102,190 @@ class CalibrationTests(unittest.TestCase):
             time.sleep(.015)
         self.fail(f"Timed out waiting for capture state: {snapshot}")
 
-    def test_trigger_groups_pixels_metadata_persistence_and_non_reuse(self):
-        state = self.good("")
-        original = state["exposures"]
-        exposures = dict(zip(original, [240, 580]))
-        self.good("settings", {"exposures": exposures, "z": -2.25, "units": "mm"})
-        preview = self.client.get(self.url + "/frame/cam1")
-        self.assertEqual((preview.status_code, preview.mimetype), (200, "image/png"))
-        self.assertEqual(self.client.get(self.url).json["groups"], [])
-        self.good("start", {"mode": "triggered", "rate": 1})
-        self.assertEqual(self.client.get(self.url + "/frame/cam0").status_code, 204)
-        self.good("trigger")
-        group = self.wait_for(lambda state: len(state["groups"]) == 1)["groups"][0]
-        self.assertEqual((group["number"], group["z"], group["units"]), (1, -2.25, "mm"))
-        self.assertEqual([frame["slot"] for frame in group["frames"]], ["cam0", "cam1"])
-        for frame in group["frames"]:
-            path = self.folder / frame["path"]
-            self.assertEqual(path.name, frame["slot"] + "_cal_00001.tiff")
-            self.assertEqual(frame["exposureUs"], exposures[frame["deviceId"]])
-            with path.open("rb") as source, Image.open(source) as image:
-                self.assertEqual(image.format, "TIFF")
-                self.assertEqual(image.tobytes(), self.rig._image(frame["deviceId"], group["triggerId"]).tobytes())
-                review = self.client.get(self.url + "/frame/" + frame["slot"] + "?group=1")
-                self.assertEqual(Image.open(io.BytesIO(review.data)).tobytes(), image.tobytes())
+    def acquire(self, positions, units='mm'):
+        exposures = self.client.get(self.url).json['exposures']
+        self.good('start', {'mode': 'triggered', 'rate': 1})
+        for z in positions:
+            self.good('settings', {
+                'exposures': exposures,
+                'z': z,
+                'units': units,
+            })
+            self.good('trigger')
+        return self.good('stop')['groups']
 
-        self.good("close")
+    def contents(self, relative):
+        folder = self.folder / relative
+        if not folder.exists():
+            return {}
+        return {path.name: path.read_bytes() for path in folder.iterdir()}
+
+    def archive(self, number):
+        return self.contents(f'calibration_history/calibration_{number}')
+
+    def test_review_remove_save_and_reopen_without_cameras(self):
+        original = self.good('')['exposures']
+        exposures = dict(zip(original, [240, 580]))
+        self.good('settings', {
+            'exposures': exposures,
+            'z': None,
+            'units': 'mm',
+        })
+
+        groups = self.acquire([None, 99, 0, -2, 1.25], 'µm')
+        self.assertEqual(len(groups), 5)
+        self.good('remove', {'number': 2})
+        missing = self.client.get(self.url + '/frame/cam0?group=2')
+        self.assertEqual(missing.status_code, 404)
+        self.assertEqual(self.contents('calibration'), {})
+
+        expected = {}
+        retained = self.client.get(self.url).json['groups']
+        suffixes = ['', '_z0µm', '_z-2µm', '_z1.25µm']
+        for number, group in enumerate(reversed(retained), 1):
+            self.assertEqual(len(group['frames']), 2)
+            for frame in group['frames']:
+                slot = frame['slot']
+                device = frame['deviceId']
+                self.assertEqual(frame['exposureUs'], exposures[device])
+                pixels = self.rig._image(device, group['triggerId']).tobytes()
+                url = f"{self.url}/frame/{slot}?group={group['number']}"
+                with Image.open(io.BytesIO(self.client.get(url).data)) as view:
+                    self.assertEqual(view.tobytes(), pixels)
+
+                name = f'{slot}_cal_{number:05d}{suffixes[number - 1]}.tiff'
+                expected[name] = pixels
+
+        (self.folder / 'calibration').mkdir(exist_ok=True)
+        state = self.good('save')
+        self.assertEqual(state['groups'], [])
+        self.assertEqual(set(self.contents('calibration')), set(expected))
+        self.assertFalse((self.folder / 'calibration_history').exists())
+        self.good('close')
         self.assertEqual(self.rig.exposures, original)
-        self.assertEqual(self.good("")["groups"][0], group)
-        self.good("remove", {"number": 1})
-        self.assertTrue(all(not (self.folder / f["path"]).exists() for f in group["frames"]))
-        self.assertEqual(self.client.get(self.url + "/frame/cam0?group=1").status_code, 404)
-        self.good("start", {"mode": "timed", "rate": 12})
-        next_group = self.wait_for(lambda state: state["groups"])["groups"][0]
-        self.assertGreater(next_group["number"], 1)
-        self.assertIsNone(next_group["z"])
-        self.good("stop")
-        count = len(self.client.get(self.url).json["groups"])
-        time.sleep(.17)
-        self.assertEqual(len(self.client.get(self.url).json["groups"]), count)
+
+        disconnected = Mock(side_effect=RuntimeError('Disconnected'))
+        client = create_app(
+            self.root / 'projects',
+            capture_rig=disconnected,
+            capture_lock=self.host_lock,
+        ).test_client()
+        saved = client.get(self.prefix + 'saved').json['groups']
+        self.assertEqual(saved, state['savedGroups'])
+        self.assertEqual([g['z'] for g in saved], [1.25, -2, 0, None])
+        for group in saved:
+            for frame in group['frames']:
+                path = self.folder / frame['path']
+                with path.open('rb') as stream, Image.open(stream) as image:
+                    self.assertEqual(image.format, 'TIFF')
+                    self.assertEqual(image.tobytes(), expected[path.name])
+
+                url = self.prefix + 'saved/frame/' + frame['slot']
+                query = {
+                    'group': group['number'],
+                    'path': frame['path'],
+                    'setId': group['setId'],
+                }
+                reply = client.get(url, query_string=query)
+                with Image.open(io.BytesIO(reply.data)) as view:
+                    self.assertEqual(view.tobytes(), expected[path.name])
+        renamed = self.folder / 'calibration/cam0_cal_00001.tiff'
+        renamed.rename(renamed.with_name('cam7_cal_00012_z0in.tiff'))
+        updated = client.get(self.prefix + 'saved').json['groups'][0]
+        self.assertEqual(updated['number'], 12)
+        self.assertEqual(updated['frames'][0]['slot'], 'cam7')
+        self.assertEqual((updated['z'], updated['units']), (0, 'in'))
+        disconnected.assert_not_called()
+
+    def test_second_client_cannot_mix_saved_sets(self):
+        self.good('')
+        self.acquire([-1])
+        self.good('save')
+
+        reader = self.client.application.test_client()
+        busy = reader.post(self.prefix + str(uuid4()), json={})
+        self.assertEqual(busy.status_code, 409)
+        url = self.prefix + 'saved/frame/cam1'
+
+        def selection():
+            group = reader.get(self.prefix + 'saved').json['groups'][0]
+            return {
+                'setId': group['setId'],
+                'path': group['frames'][1]['path'],
+                'group': group['number'],
+            }
+
+        def pixels(query):
+            response = reader.get(url, query_string=query)
+            self.assertEqual(response.status_code, 200)
+            with Image.open(io.BytesIO(response.data)) as image:
+                return image.tobytes()
+
+        old = selection()
+        before = pixels(old)
+        self.acquire([2])
+        self.good('save')
+        current = selection()
+        self.assertEqual(
+            current['path'],
+            'calibration/cam1_cal_00001_z2mm.tiff',
+        )
+        self.assertNotEqual(pixels(current), before)
+        self.assertEqual(reader.get(url, query_string=old).status_code, 409)
+        wrong_name = dict(current, path=old['path'])
+        response = reader.get(url, query_string=wrong_name)
+        self.assertEqual(response.status_code, 409)
+
+        self.acquire([2])
+        self.good('save')
+        self.assertEqual(selection()['path'], current['path'])
+        stale = reader.get(url, query_string=current)
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(reader.get(url + '?group=1').status_code, 422)
+
+    def test_replacements_archive_whole_sets_and_discard_changes_nothing(self):
+        self.good('')
+        self.acquire([None, 3])
+        self.good('save')
+        first = self.contents('calibration')
+        self.acquire([0])
+        self.good('save')
+        second = self.contents('calibration')
+        self.acquire([-1])
+        self.good('save')
+        third = self.contents('calibration')
+
+        self.acquire([5])
+        self.good('clear')
+        self.assertEqual(self.post('save').status_code, 422)
+        self.acquire([6])
+        self.good('close')
+        self.assertEqual(self.good('')['groups'], [])
+        self.assertEqual(self.contents('calibration'), third)
+        history = self.folder / 'calibration_history'
+        self.assertEqual(
+            sorted(path.name for path in history.iterdir()),
+            ['calibration_0', 'calibration_1'],
+        )
+        self.assertEqual(self.archive(0), first)
+        self.assertEqual(self.archive(1), second)
+
+        url = '/api/projects/jet-experiment'
+        folder = 'calibration_history/calibration_0'
+        files = self.client.get(url + '/files', query_string={'path': folder})
+        names = {entry['name'] for entry in files.json['entries']}
+        self.assertEqual(names, set(first))
+        name = 'cam1_cal_00001.tiff'
+        query = {'path': f'{folder}/{name}'}
+        with self.client.get(url + '/file', query_string=query) as response:
+            self.assertEqual(response.data, first[name])
+
+        # Gaps in imported history must not recycle earlier numbers.
+        (history / 'calibration_1').rename(history / 'calibration_7')
+        self.acquire([7])
+        self.good('save')
+        self.assertEqual(self.archive(8), third)
+        self.assertEqual(self.archive(7), second)
 
     def test_physical_events_without_software_trigger_recovery_and_confirmed_stop(self):
         self.good("")
@@ -203,38 +347,44 @@ class CalibrationTests(unittest.TestCase):
         state = self.good("stop")
         self.assertEqual([(g["z"], g["units"]) for g in reversed(state["groups"])], [(1, "mm"), (2, "cm")])
 
-    def test_save_tiffs_applies_at_trigger_time_and_preview_does_not_allocate_numbers(self):
-        state = self.good("", {"saveTiffs": False})
-        self.assertFalse(state["saveTiffs"])
-        self.good("start", {"mode": "triggered", "rate": 1})
-        self.good("trigger")
-        self.wait_for(lambda _: self.client.get(self.url + "/frame/cam1").status_code == 200)
-        self.assertEqual(self.client.get(self.url).json["groups"], [])
-        self.assertFalse(list((self.folder / "calibration").rglob("*.tiff")))
+    def test_retention_applies_at_trigger_time(self):
+        state = self.good('', {'retain': False})
+        self.assertFalse(state['retain'])
+        self.good('start', {'mode': 'triggered', 'rate': 1})
+        preview = self.url + '/frame/cam1'
+        self.assertEqual(self.client.get(preview).status_code, 204)
+        self.good('trigger')
+        self.wait_for(lambda _: self.client.get(preview).status_code == 200)
+        self.assertEqual(self.client.get(self.url).json['groups'], [])
 
-        with patch.object(self.rig, "next_group", return_value=None):
-            self.good("trigger")
-            self.good("settings", {"exposures": state["exposures"], "z": -1.5, "units": "cm"})
-            self.assertTrue(self.good("save-tiffs", {"saveTiffs": True})["saveTiffs"])
-            self.good("trigger")
-            self.good("save-tiffs", {"saveTiffs": False})
-            self.good("trigger")
-        state = self.good("stop")
-        self.assertEqual([(g["number"], g["triggerId"], g["z"], g["units"]) for g in state["groups"]],
-                         [(1, 3, -1.5, "cm")])
-        self.assertEqual(sorted(p.name for p in (self.folder / "calibration").rglob("*.tiff")),
-                         ["cam0_cal_00001.tiff", "cam1_cal_00001.tiff"])
+        with patch.object(self.rig, 'next_group', return_value=None):
+            self.good('trigger')
+            self.good('settings', {
+                'exposures': state['exposures'],
+                'z': -1.5,
+                'units': 'cm',
+            })
+            self.good('retain', {'retain': True})
+            self.good('trigger')
+            self.good('retain', {'retain': False})
+            self.good('trigger')
 
-    def test_save_tiffs_validates_boolean_and_session_open_is_idempotent(self):
-        self.assertEqual(self.post("", {"saveTiffs": "false"}).status_code, 422)
-        self.assertTrue(self.good("")["saveTiffs"])
-        self.good("save-tiffs", {"saveTiffs": False})
-        for data in ({}, {"saveTiffs": 0}, {"saveTiffs": "false"}, {"saveTiffs": None}):
-            self.assertEqual(self.post("save-tiffs", data).status_code, 422)
-        self.assertFalse(self.good("", {"saveTiffs": True})["saveTiffs"])
+        self.assertEqual(self.post('save').status_code, 409)
+        group, = self.good('stop')['groups']
+        self.assertEqual((group['number'], group['triggerId']), (1, 3))
+        self.assertEqual((group['z'], group['units']), (-1.5, 'cm'))
+        self.assertEqual(self.contents('calibration'), {})
 
-    def test_delivered_physical_group_uses_current_save_and_z_settings(self):
-        exposures = self.good("", {"saveTiffs": True})["exposures"]
+    def test_retention_validates_boolean_and_open_is_idempotent(self):
+        self.assertEqual(self.post('', {'retain': 'false'}).status_code, 422)
+        self.assertTrue(self.good('')['retain'])
+        self.good('retain', {'retain': False})
+        for data in ({}, {'retain': 0}, {'retain': 'false'}, {'retain': None}):
+            self.assertEqual(self.post('retain', data).status_code, 422)
+        self.assertFalse(self.good('', {'retain': True})['retain'])
+
+    def test_delivered_group_uses_current_retention_and_z_settings(self):
+        exposures = self.good('', {'retain': True})['exposures']
         self.good("start", {"mode": "triggered", "rate": 1})
         self.good("settings", {"exposures": exposures, "z": 2, "units": "mm"})
         frames = {
@@ -272,22 +422,62 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(self.client.get(self.url).json["state"], "fault")
         self.good("stop")
 
-    def test_partial_tiffs_never_publish_and_mono16_outputs_round_trip(self):
-        self.good("")
-        dataset = CalibrationDataset(self.folder / "calibration")
-        frames = {cam["deviceId"]: {"image": Image.new("I;16", (12, 8), 4095), "triggerId": 7,
-                                   "exposureUs": 315} for cam in self.rig.cameras}
-        with patch.object(Image.Image, "save", side_effect=OSError("disk full")):
-            with self.assertRaisesRegex(OSError, "disk full"):
-                dataset.save(self.rig.cameras, frames, 7, None, "mm", "fixture", "triggered")
-        self.assertEqual(dataset.groups(), [])
-        self.assertFalse(list(self.folder.rglob("*.tiff")))
-        group = dataset.save(self.rig.cameras, frames, 7, None, "mm", "fixture", "triggered")
-        self.assertEqual(group["number"], 2)
-        self.assertEqual(dataset.frame(2, "cam0").getpixel((0, 0)), 4095)
-        with closing(sqlite3.connect(dataset.index)) as db:
-            metadata = db.execute("SELECT metadata FROM captures WHERE state='saved'").fetchone()[0]
-        self.assertEqual(json.loads(metadata), group)
+    def test_failed_verification_and_publication_preserve_sets_for_retry(self):
+        self.good('')
+        self.acquire([1])
+        self.good('save')
+        self.acquire([2])
+        self.good('save')
+        current = self.contents('calibration')
+        history = self.archive(0)
+        pending = self.acquire([3])
+
+        save = Image.Image.save
+        rename = Path.rename
+
+        def corrupt(image, path, **options):
+            if path.name.startswith('cam1'):
+                image = Image.new(image.mode, image.size)
+            save(image, path, **options)
+
+        def fail_publish(source, target):
+            if source.name.startswith('.cal-'):
+                raise OSError('Cannot publish replacement')
+            return rename(source, target)
+
+        full = OSError('disk full')
+        failures = [
+            patch.object(Image.Image, 'save', side_effect=full),
+            patch.object(Image.Image, 'save', corrupt),
+            patch.object(Path, 'rename', fail_publish),
+        ]
+        for failure in failures:
+            with failure:
+                self.assertEqual(self.post('save').status_code, 500)
+            self.assertEqual(self.contents('calibration'), current)
+            self.assertEqual(self.archive(0), history)
+            unpublished = self.folder / 'calibration_history/calibration_1'
+            self.assertFalse(unpublished.exists())
+            self.assertFalse(list(self.folder.glob('.cal-*')))
+            self.assertEqual(self.client.get(self.url).json['groups'], pending)
+
+        self.good('save')
+        self.assertEqual(self.archive(1), current)
+
+    def test_mono16_pixels_and_preview_scale_round_trip(self):
+        dataset = CalibrationDataset(self.folder / 'calibration')
+        image = Image.new('I;16', (12, 8), 4095)
+        image.info['sensorBits'] = 12
+        group = dataset.save([({'z': None}, {'cam0': image})])[0]
+        path = group['frames'][0]['path']
+        original = dataset.frame(1, 'cam0', group['setId'], path)
+        self.assertEqual(original.getpixel((0, 0)), 4095)
+
+        query = {'group': 1, 'path': path, 'setId': group['setId']}
+        url = self.prefix + 'saved/frame/cam0'
+        response = self.client.get(url, query_string=query)
+        with Image.open(io.BytesIO(response.data)) as view:
+            self.assertEqual(view.getpixel((0, 0)), 255)
 
     def pico_client(self):
         project_url = '/api/projects/jet-experiment'
@@ -346,7 +536,7 @@ class CalibrationTests(unittest.TestCase):
             'port': 'COM5',
         }
         scan.return_value = ([device], [])
-        self.good('', {'saveTiffs': True})
+        self.good('', {'retain': True})
         basler.reset_mock()
 
         read = stale.read

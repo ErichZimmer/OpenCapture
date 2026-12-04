@@ -12,8 +12,8 @@
             {% endcall %}
         </div>
         <section class="oc-region cal-review">
-            <h3>Saved groups</h3>
-            <div class="cal-groups" role="group" aria-label="Saved groups"></div>
+            <h3>Capture groups</h3>
+            <div class="cal-groups" role="group" aria-label="Capture groups"></div>
             <div class="cal-review-actions">
                 <button type="button" class="oc-button" data-action="live" disabled>Live Preview</button>
                 <button type="button" class="oc-button" data-action="remove" disabled>Remove…</button>
@@ -24,7 +24,7 @@
         <div class="cal-kinds" role="group" aria-label="Capture options">
             <label><input type="radio" name="cal-timing" value="timed" checked> Timed</label>
             <label><input type="radio" name="cal-timing" value="triggered"> On trigger</label>
-            <label class="cal-save"><input type="checkbox" id="cal-save-tiffs"> Save TIFFs</label>
+            <label class="cal-save"><input type="checkbox" id="cal-retain" checked> Retain in RAM</label>
         </div>
         <div class="cal-fields">
             {{ number_field('cal-rate', 'Rate (Hz)', 1, 0.001, '', 'any') }}
