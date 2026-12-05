@@ -253,14 +253,14 @@ class CameraAdapterTests(unittest.TestCase):
                 })
                 self.assertEqual(reply.status_code, 422)
 
-    def test_calibration_start_uses_edits_after_utility_open(self):
+    def test_calibration_preview_and_start_use_edits_after_open(self):
         url, workspace = self.project()
         cal = url + '/calibration/' + str(uuid4())
         self.json(self.client.post(cal, json={}))
         self.addCleanup(self.client.post, cal + '/close', json={})
 
         crop = {'xStart': 2, 'yStart': 0, 'xEnd': 9, 'yEnd': 5}
-        self.json(self.save_roi(url, workspace, 1, crop))
+        workspace = self.json(self.save_roi(url, workspace, 1, crop))
         library = self.json(self.client.get('/api/profiles'))
         self.json(self.client.put('/api/profiles/cameraProfiles/south', json={
             'revision': library['revision'],
@@ -270,6 +270,19 @@ class CameraAdapterTests(unittest.TestCase):
             },
         }))
         self.drivers['south'].marker = 987
+
+        preview = self.client.get(cal + '/frame/cam1')
+        self.assertEqual(preview.status_code, 200, preview.json)
+        with Image.open(BytesIO(preview.data)) as image:
+            self.assertEqual(image.size, (7, 5))
+            self.assertAlmostEqual(
+                image.getpixel((0, 0)),
+                987 * 255 / 1023,
+                delta=1,
+            )
+
+        # Start must also pick up edits made after the last preview.
+        self.json(self.save_roi(url, workspace, 0, crop))
         self.json(self.client.post(cal + '/start', json={
             'mode': 'triggered', 'rate': 1,
         }))
@@ -277,8 +290,11 @@ class CameraAdapterTests(unittest.TestCase):
         self.wait_for(cal, lambda row: row['groups'] or row['error'])
         self.json(self.client.post(cal + '/stop', json={}))
         saved = self.json(self.client.post(cal + '/save', json={}))
-        frame = saved['savedGroups'][0]['frames'][1]
-        pixels = iio.imread(Path(workspace['projectPath']) / frame['path'])
+
+        first, second = saved['savedGroups'][0]['frames']
+        folder = Path(workspace['projectPath'])
+        self.assertEqual(iio.imread(folder / first['path']).shape, (5, 7))
+        pixels = iio.imread(folder / second['path'])
         self.assertEqual(pixels.shape, (5, 7))
         self.assertEqual(pixels.dtype.name, 'uint16')
         self.assertEqual(int(pixels[0, 0]), 987)

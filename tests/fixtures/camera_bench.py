@@ -117,7 +117,9 @@ class PatternCamera(CameraAdapter):
 
     def preview(self):
         pixels = np.full(self.size[::-1], self.marker, self.dtype)
-        return Image.fromarray(pixels)
+        image = Image.fromarray(pixels)
+        image.info['sensorBits'] = int(self.pixel_format.removeprefix('Mono'))
+        return image
 
     def close(self):
         self.set_exposure(300)

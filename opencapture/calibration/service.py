@@ -524,10 +524,13 @@ class CalibrationService:
             device = camera['deviceId']
             if self.state == 'idle':
                 try:
+                    self._refresh_camera_settings()
                     return self.rig.preview(device)
                 except Exception as error:
                     self.state = 'fault'
                     self._report(error)
+                    if isinstance(error, ProjectError):
+                        raise
                     raise ProjectError(self.error, 503) from error
 
             frame = self.last_frames.get(device)

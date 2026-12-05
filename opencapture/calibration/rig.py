@@ -5,6 +5,8 @@ from collections import deque
 import numpy as np
 from PIL import Image, ImageDraw
 
+from ..validation import ProjectError
+
 
 class SynchronizationLost(Exception):
     # Each trigger requires one verified frame from every camera.
@@ -25,6 +27,7 @@ class FixtureRig:
         profiles = {
             row['id']: row for row in workspace['opensync']['cameraProfiles']
         }
+        width, height = 640, 384
         self.outputs = {}
         for camera in workspace['project']['cameras']:
             slot = camera['slot']
@@ -32,10 +35,16 @@ class FixtureRig:
             bits = int(profile.get('bitDepth', 'Mono8')[4:])
             record = workspace.get('cameraFiles', {}).get(slot, {})
             roi = record.get('roi') or {
-                'xStart': 0, 'yStart': 0, 'xEnd': 640, 'yEnd': 384,
+                'xStart': 0,
+                'yStart': 0,
+                'xEnd': width,
+                'yEnd': height,
             }
-            if roi['xEnd'] > 640 or roi['yEnd'] > 384:
-                raise ValueError(f'{slot}: X end or Y end outside the frame.')
+            if roi['xEnd'] > width:
+                raise ProjectError(f'{slot}: X end exceeds {width}.')
+            if roi['yEnd'] > height:
+                raise ProjectError(f'{slot}: Y end exceeds {height}.')
+
             self.outputs[camera['deviceId']] = roi, bits
 
         self.trigger_count = 0
