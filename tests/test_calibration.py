@@ -109,6 +109,28 @@ class CalibrationTests(unittest.TestCase):
         exposures = [frame['exposureUs'] for frame in group['frames']]
         self.assertEqual(exposures, [10_000_000, 300])
 
+    def test_timed_capture_uses_project_only_camera_profile(self):
+        library = self.client.get('/api/profiles').json
+        identifier = self.cameras[0]['profileId']
+        deleted = self.client.delete(
+            f'/api/profiles/cameraProfiles/{identifier}',
+            json={'revision': library['revision']},
+        )
+        self.assertEqual(deleted.status_code, 200, deleted.json)
+
+        workspace = self.client.get('/api/projects/jet-experiment').json
+        profile = next(
+            row for row in workspace['opensync']['cameraProfiles']
+            if row['id'] == identifier
+        )
+        self.assertTrue(profile['archived'])
+
+        self.good('')
+        self.good('start', {'mode': 'timed', 'rate': 5})
+        self.wait_for(lambda state: state['groups'])
+        group = self.good('stop')['groups'][0]
+        self.assertEqual(len(group['frames']), len(self.cameras))
+
     def test_uncapped_profile_allows_more_than_ten_seconds(self):
         library = self.client.get('/api/profiles').json
         camera = self.cameras[0]

@@ -24,7 +24,8 @@ def check_timed_cameras(workspace, rate):
         row['id']: row for row in workspace['opensync']['cameraProfiles']
     }
     for camera in workspace['project']['cameras']:
-        record = profiles[camera['profileId']]
+        record = profiles[camera['profileId']].copy()
+        record.pop('archived', None)
         profile = parse_profile_record('cameraProfiles', record)
         slot = camera['slot']
         exposure = workspace['cameraFiles'][slot]['exposureUs']

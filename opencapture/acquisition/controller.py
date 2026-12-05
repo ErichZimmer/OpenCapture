@@ -897,6 +897,14 @@ class _Run:
                 self.fault(f'{camera.slot} drain failed: {error}')
                 self.match_through = self.matched
 
+    def pending_exposure_seconds(self):
+        pending = (
+            camera.assignment.exposure_us
+            for camera in self.cameras
+            if camera.received < camera.expected
+        )
+        return max(pending, default=0) / 1_000_000
+
     def observe_execution(self, frames_received=False):
         previous = self.status
         try:
@@ -931,12 +939,7 @@ class _Run:
                 grace = self.controller.drain_timeout
                 if status == 'IDLE' and not stopped:
                     # OpenSync can finish while the last shutter is open.
-                    pending = (
-                        camera.assignment.exposure_us
-                        for camera in self.cameras
-                        if camera.received < camera.expected
-                    )
-                    grace += max(pending, default=0) / 1_000_000
+                    grace += self.pending_exposure_seconds()
 
                 self.terminal_drain_deadline = monotonic() + grace
             self.terminal = True
@@ -1044,7 +1047,13 @@ class _Run:
         )
 
     def monitor(self):
-        start_deadline = monotonic() + self.controller.start_timeout
+        # A frame can be the only start evidence if OpenSync finishes
+        # between polls. Leave the start timeout available for transfer.
+        start_deadline = (
+            monotonic()
+            + self.controller.start_timeout
+            + self.pending_exposure_seconds()
+        )
         completion_deadline = None
         terminal_deadline = None
 
