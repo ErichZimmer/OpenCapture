@@ -463,7 +463,7 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await region.getByRole('heading', {name: /^Camera Parameters · cam0$/}).waitFor();
 
     const heading = region.getByRole('heading', {name: /^Region of interest$/});
-    const clear = region.getByRole('button', {name: /^Clear$/});
+    const clear = region.getByRole('button', {name: /^Reset$/});
     await clear.scrollIntoViewIfNeeded();
     const titleBox = await heading.boundingBox();
     const clearBox = await clear.boundingBox();

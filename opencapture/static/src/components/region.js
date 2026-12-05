@@ -32,7 +32,7 @@ export async function showRegion(workspace, slot, save, trigger) {
 
     const section = region('Region of interest');
     const header = element('div', 'oc-roi-header');
-    header.append(section.querySelector('h3'), button('Clear', clearRegion));
+    header.append(section.querySelector('h3'), button('Reset', clearRegion));
 
     const hint = 'Coordinates start at zero in the top-left corner. Leave all four blank for the full frame.';
     section.append(header, grid, element('p', 'oc-message', hint));
