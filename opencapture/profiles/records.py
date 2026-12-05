@@ -20,7 +20,12 @@ class CameraProfile:
     min_exposure_us: TimingValue = None
     max_exposure_us: TimingValue = None
     max_frame_rate_hz: TimingValue = None
-    bit_depth: str = 'Mono8'
+    bit_depth: str | None = None
+    bit_depths: tuple[str, ...] | None = None
+    min_gain_db: float = 0
+    max_gain_db: float = 0
+    sensor_binning: bool = False
+    pixel_binning: bool = False
     default_exposure_us: int = DEFAULT_EXPOSURE_US
 
     def as_record(self):
@@ -28,7 +33,10 @@ class CameraProfile:
             'id': self.id,
             'name': self.name,
             'adapter': self.adapter,
-            'bitDepth': self.bit_depth,
+            'minGainDb': self.min_gain_db,
+            'maxGainDb': self.max_gain_db,
+            'sensorBinning': self.sensor_binning,
+            'pixelBinning': self.pixel_binning,
             'triggerDelayUs': self.trigger_delay_us,
             'triggerJitterUs': self.trigger_jitter_us,
             'exposureJitterUs': self.exposure_jitter_us,
@@ -39,6 +47,10 @@ class CameraProfile:
             'defaultExposureUs': self.default_exposure_us,
             'maxFrameRateHz': self.max_frame_rate_hz,
         }
+        if self.bit_depths is not None:
+            record['bitDepths'] = list(self.bit_depths)
+        if self.bit_depth is not None:
+            record['bitDepth'] = self.bit_depth
         if self.trigger_input is not None:
             record['triggerInput'] = self.trigger_input
 

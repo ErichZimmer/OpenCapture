@@ -21,7 +21,7 @@ capture:
   samples: 3
   timing: free_run
   repetition_frequency_hz: 5
-  interframe_us: 400
+  interframe_us: 10000
   start: software
   on_overtrigger: stop
   keep_incomplete_capture: false
@@ -38,6 +38,10 @@ cameras:
       adapter: genicam
       triggerDelayUs: 17
       minInterframeUs: 65
+      minExposureUs: 100
+      maxExposureUs: 10000000
+      defaultExposureUs: 300
+      maxFrameRateHz: 164
 synchronizer:
   device: "opensync:SYNC001"
   sequence_profile: piv-v1
@@ -107,8 +111,9 @@ be shorter than the sample period so the lamp can fire again. The event
 offsets must preserve the programmed spacing between light pulses.
 
 - `samples` is an integer from 1 to 1,000,000. Double Exposure uses **Pair
-  count**. Each camera exposure is 1–1,000,000 whole µs. Two-pulse spacing
-  uses the same range and defaults to 60 µs. Single exposure ignores spacing.
+  count**. Two-pulse spacing is 1–1,000,000 whole µs and defaults to
+  60 µs. Single exposure ignores spacing. Each camera exposure must be
+  positive whole µs within the camera profile's specified limits.
 - `timing: free_run` uses the OpenSync repetition frequency in Hz.
   The Free Run limits are **Minimum (Hz)** and **Maximum (Hz)** under
   **Internal Trigger** in the assigned synchronizer profile. Each
@@ -163,7 +168,8 @@ installed driver. To replay an exact discovery selection, include its
 native `device_id` alongside the serial. When one driver handles two
 cameras with the same serial, give each its own `device_id`.
 
-Supported unpacked formats are Mono8, Mono10, Mono12 and Mono16.
+Choose an unpacked format declared in the camera profile. Older YAML
+profiles without a format list also allow Mono16.
 Each camera has a numbered input such as Line1 and a `rising` or
 `falling` activation edge. Give the corresponding `camera-0` through
 `camera-7` function exactly one position in the OpenSync outputs list.
@@ -235,11 +241,9 @@ those in the local `opensync.json` catalog. Within each source, an
 equipment ID must be unique in its category. V2 projects can supply all
 assigned equipment in `setupRecords` alone. Existing projects supply
 the exposure, sample timing, slot and output assignments. The browser
-plan uses a rising edge. **Profiles → Camera Profiles → Bit depth**
-selects unpacked Mono8 (default), Mono10 or Mono12. The browser uses
-the current shared camera profile, falling back to the saved profile
-if it has been removed. Explicit YAML `pixel_format` takes precedence
-over the profile and also supports Mono16. The assigned Camera Profile's
+plan uses a rising edge. The browser uses the current shared camera
+profile, falling back to the saved profile if it has been removed.
+The assigned Camera Profile's
 **Trigger input** (0–7) selects the camera line. For example, 0 freezes
 as `trigger_input: Line0`. Simulation uses Line1 for older profiles
 without a selection. Physical browser capture requires an explicit input.
@@ -248,10 +252,49 @@ Open **Assign Cameras** from the **Devices** menu or click a camera
 card under **Assigned Devices**. To open **Camera Parameters** for a
 slot, click its `devices/camN.json` file in the project tree.
 
+In **Profiles → Camera Profiles**, declare capabilities offline using
+the model specifications. Mono8 is required. Check Mono10 and Mono12
+only if supported. Enter finite, inclusive minimum and maximum gain in
+dB. Check each supported 2×2 stage independently. No camera is queried
+and opening a deployed profile leaves it unchanged.
+
+| Shipped model | Exposure (µs) | Max fps | Bit Depth | Gain | 2×2 stages |
+| --- | --- | --- | --- | --- | --- |
+| [acA2500-60um](https://docs.baslerweb.com/aca2500-60um) | 100–1,000,000 | 60 | Mono8, Mono10 | 0–12 dB | Pixel |
+| [a2A1920-160umBAS](https://docs.baslerweb.com/a2a1920-160umbas) | 100–10,000,000 | 164 | Mono8, Mono10, Mono12 | 0–48 dB | Sensor and Pixel |
+
+The requested operational floor of 100 µs applies only to these two
+profiles. Basler's [exposure time table](https://docs.baslerweb.com/exposure-time)
+lists native minima of 81 µs for acA and 19 µs in Common mode for a2A.
+The acA rating is 60 fps in fast readout mode and 47 fps in normal mode.
+Basler rates the a2A at 164 fps with default settings. For A/B pairs
+these profile rates require at least 16,667 µs and 6,098 µs between
+triggers respectively, even at the default 300 µs exposure. The example
+above uses 10,000 µs for a2A.
+
+See Basler's [pixel format](https://docs.baslerweb.com/pixel-format),
+[gain](https://docs.baslerweb.com/gain) and
+[binning](https://docs.baslerweb.com/binning) tables.
+
+In **Camera Parameters**, choose **Bit Depth**, **Gain (dB)** and either
+or both supported stages. Each Reset changes only its own draft value.
+Defaults are Mono8, 0 dB (unity) and both stages off. An older device
+file without a format inherits any explicit legacy profile selection.
+If a profile no longer supports a saved value, select a supported
+value or reset that field before saving or using the camera.
+
+YAML camera entries use `pixel_format`, `gain_db`, `sensor_binning` and
+`pixel_binning`, with the same neutral defaults when omitted. The profile
+uses `bitDepths` (a list including Mono8), `minGainDb`, `maxGainDb`,
+`sensorBinning` and `pixelBinning`. Binning fields are booleans.
+Omitted gain limits allow only 0 dB. Omitted stages are unsupported.
+
 In **Camera Profiles**, set **Default exposure (µs)** and optional
-minimum and maximum limits. Both limits are inclusive. Each newly
-assigned device starts with its profile default. Both shipped Basler
-profiles default to 300 µs.
+minimum and maximum limits in positive whole µs. Both limits are
+inclusive. A blank maximum leaves exposure uncapped in software.
+The camera must accept the setting and the trigger timing must allow
+exposure and recovery. Each newly assigned device starts with its
+profile default. Both shipped Basler profiles default to 300 µs.
 
 In **Camera Parameters**, set **Exposure (µs)** for this camera.
 Its **Reset** restores the current profile default. Saved values follow
@@ -270,15 +313,22 @@ in a YAML camera entry uses `xStart`, `yStart`, `xEnd` and `yEnd`.
 Older assignments without a camera file use the full frame.
 
 **Reset** beside the ROI heading clears only the coordinates.
-**Cancel** discards both edits. **Save** checks exposure and geometry
-and stores `exposureUs` and `roi` together without opening devices.
+**Cancel** discards the draft. **Save** checks the current profile and
+stores `exposureUs`, `bitDepth`, `gainDb`, `sensorBinning`,
+`pixelBinning` and `roi` together without opening devices.
 
 **Send** checks every camera and restores its settings before loading
-synchronizer timing.
-Capture and Sharpness check again on the camera used for acquisition.
-The adapter checks the selectable format, dimensions and increments
-and rejects any change the camera rounds. The PIV simulator has a
-2 × 2 test pattern. Calibration uses a 640 × 384 fixture.
+synchronizer timing. Capture and Sharpness check again when arming.
+GenICam disables automatic gain where available and checks gain readback
+to camera precision. Sensor uses Sum, Pixel uses FPGA Average. Each
+enabled stage halves the width and height. Together they give 4×4
+binning when the camera accepts the combination. Coordinates refer to
+this effective output. Blank ROI requests its full extent. The adapter
+checks dimensions, increments and readback before triggering. It leaves
+raw ADC settings alone and performs no software binning.
+
+The PIV simulator uses a 2 × 2 test pattern with a minimum binned size
+of 1 × 1. Calibration uses a 640 × 384 fixture before binning.
 
 Legacy scalar trigger and gate assignments select the first available
 input. Additional inputs default to disabled. When the profile has zero

@@ -6,13 +6,16 @@ capture:
   samples: 2
   timing: free_run
   repetition_frequency_hz: 5
-  interframe_us: 400
+  interframe_us: 10000
   start: software
   on_overtrigger: stop
 cameras:
   - alias: cam0
     serial: "40192001"
     pixel_format: Mono8
+    gain_db: 0
+    sensor_binning: false
+    pixel_binning: false
     exposure_us: 300
     trigger_input: Line1
     trigger_edge: rising
@@ -20,8 +23,17 @@ cameras:
       id: camera-a2a1920-160umbas
       name: a2a1920-160umBAS
       adapter: genicam
+      bitDepths: [Mono8, Mono10, Mono12]
+      minGainDb: 0
+      maxGainDb: 48
+      sensorBinning: true
+      pixelBinning: true
       triggerDelayUs: 17
       minInterframeUs: 65
+      minExposureUs: 100
+      maxExposureUs: 10000000
+      defaultExposureUs: 300
+      maxFrameRateHz: 164
 opensync:
   device: "opensync:SYNC001"
   sequence_profile: piv-v1

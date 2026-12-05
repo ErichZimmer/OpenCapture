@@ -82,6 +82,89 @@ class CalibrationTests(unittest.TestCase):
                 with capture_host_lock(self.host_lock):
                     pass
 
+    def test_long_exposure_uses_profile_limits_and_compatible_timing(self):
+        project = '/api/projects/jet-experiment'
+        workspace = self.client.get(project).json
+        device = self.cameras[0]['deviceId']
+        opened = self.good('')
+        self.assertEqual(opened['limits'][device], [100, 10_000_000])
+
+        saved = self.client.put(project + '/roi', json={
+            'revision': workspace['project']['revision'],
+            'roi': {
+                'slot': 'cam0',
+                'deviceId': device,
+                'bounds': None,
+                'exposureUs': 10_000_000,
+            },
+        })
+        self.assertEqual(saved.status_code, 200, saved.json)
+        fast = self.post('start', {'mode': 'timed', 'rate': 1})
+        self.assertEqual(fast.status_code, 422)
+        self.assertIn('recovery', fast.json['error'])
+        self.good('start', {'mode': 'timed', 'rate': 0.05})
+        self.good('stop')
+
+        group, = self.acquire([None])
+        exposures = [frame['exposureUs'] for frame in group['frames']]
+        self.assertEqual(exposures, [10_000_000, 300])
+
+    def test_timed_capture_uses_project_only_camera_profile(self):
+        library = self.client.get('/api/profiles').json
+        identifier = self.cameras[0]['profileId']
+        deleted = self.client.delete(
+            f'/api/profiles/cameraProfiles/{identifier}',
+            json={'revision': library['revision']},
+        )
+        self.assertEqual(deleted.status_code, 200, deleted.json)
+
+        workspace = self.client.get('/api/projects/jet-experiment').json
+        profile = next(
+            row for row in workspace['opensync']['cameraProfiles']
+            if row['id'] == identifier
+        )
+        self.assertTrue(profile['archived'])
+
+        self.good('')
+        self.good('start', {'mode': 'timed', 'rate': 5})
+        self.wait_for(lambda state: state['groups'])
+        group = self.good('stop')['groups'][0]
+        self.assertEqual(len(group['frames']), len(self.cameras))
+
+    def test_uncapped_profile_allows_more_than_ten_seconds(self):
+        library = self.client.get('/api/profiles').json
+        camera = self.cameras[0]
+        identifier = camera['profileId']
+        profile = next(
+            row for row in library['cameraProfiles']
+            if row['id'] == identifier
+        )
+        del profile['id']
+        profile.update(maxExposureUs=None, defaultExposureUs=12_000_000)
+        response = self.client.put(
+            f'/api/profiles/cameraProfiles/{identifier}',
+            json={'revision': library['revision'], 'profile': profile},
+        )
+        self.assertEqual(response.status_code, 200, response.json)
+
+        project = '/api/projects/jet-experiment'
+        workspace = self.client.get(project).json
+        self.assertEqual(workspace['cameraFiles']['cam0']['exposureUs'], 300)
+        device = camera['deviceId']
+        response = self.client.put(project + '/roi', json={
+            'revision': workspace['project']['revision'],
+            'roi': {
+                'slot': 'cam0',
+                'deviceId': device,
+                'bounds': None,
+                'exposureUs': 11_000_000,
+            },
+        })
+        self.assertEqual(response.status_code, 200, response.json)
+        opened = self.good('')
+        self.assertEqual(opened['limits'][device], [100, None])
+        self.assertEqual(opened['exposures'][device], 11_000_000)
+
     def test_only_timed_capture_checks_current_internal_limits(self):
         self.good('')
         library = self.client.get('/api/profiles').json

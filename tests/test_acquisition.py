@@ -935,6 +935,32 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(len(rows), 4)
         self.devices.start.assert_not_called()
 
+    def test_physical_start_seen_only_after_ten_second_exposure(self):
+        self.document = experiment_document()
+        self.document['capture'].update(
+            start='physical',
+            mode='single_exposure',
+            samples=1,
+            repetition_frequency_hz=0.05,
+        )
+        self.document['cameras'][0]['exposure_us'] = 10_000_000
+        self.devices.status.return_value = 'IDLE'
+
+        def deliver_frame():
+            self.elapsed = 10.05
+            self.sync.edges = self.sync.total
+            self.sync.illuminated = self.sync.total
+            self.on_tick = None
+
+        self.on_tick = deliver_frame
+        report, rows = self.capture_streams()
+
+        self.assertEqual(report['outcome'], 'success', report['faults'])
+        self.assertTrue(report['started'])
+        self.assertEqual(len(rows), 1)
+        self.devices.start.assert_not_called()
+        self.devices.stop.assert_not_called()
+
     def test_software_start_waits_for_writer_and_every_camera(self):
         def start():
             snapshot = self.controller.snapshot(self.run_id)
@@ -2715,6 +2741,27 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(recovered['state'], final.state)
         self.assertEqual(recovered['outcome'], final.outcome)
         self.assertEqual(recovered['faults'], list(final.faults))
+
+    def test_last_exposure_can_finish_after_synchronizer_idle(self):
+        self.document['capture'].update(
+            mode='single_exposure',
+            samples=1,
+            repetition_frequency_hz=0.05,
+        )
+        self.document['cameras'][0]['exposure_us'] = 10_000_000
+
+        def delayed_frame(camera, read):
+            if not camera.finishing:
+                return None
+            if self.elapsed < 10:
+                self.elapsed = 10
+                return None
+            return read()
+
+        self.reads['cam7'] = delayed_frame
+        report, rows = self.capture_streams()
+        self.assertEqual(report['outcome'], 'success', report['faults'])
+        self.assertEqual(len(rows), 2)
 
     def test_last_drain_confirmation_just_before_deadline(self):
         finish_time = None

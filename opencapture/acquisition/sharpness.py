@@ -29,6 +29,7 @@ def focus_plan(
         destination,
         synchronizer_profiles=synchronizer_profiles,
         camera_profiles=camera_profiles,
+        camera_slot=slot,
     )
     cameras = [row for row in document['cameras'] if row['alias'] == slot]
     if len(cameras) != 1:

@@ -242,12 +242,8 @@ async function verifyAcquisition(page, projectFile) {
 test('camera and synchronizer profiles use the adapter registry', async function profileAdapters(t) {
     const root = await mkdtemp(path.join(tmpdir(), 'opencapture-profile-adapters-'));
     const inventory = path.join(root, 'inventory.json');
-    const empty = {
-        devices: [],
-        cameraDevices: [],
-        issues: []
-    };
-    await writeFile(inventory, JSON.stringify(empty));
+    // A busy capture host leaves the discovery cache empty.
+    await writeFile(inventory, 'null');
 
     const host = await startHost(root, false, inventory);
     const browser = await chromium.launch({
@@ -261,7 +257,22 @@ test('camera and synchronizer profiles use the adapter registry', async function
     });
 
     const page = await browser.newPage();
-    await page.goto(host.url);
+    const created = await page.request.post(
+        host.url + '/api/projects',
+        {data: {name: 'Offline profiles'}}
+    );
+    assert.equal(created.status(), 201);
+    const workspace = await created.json();
+    assert.deepEqual(workspace.inventoryIssues, ['Host busy']);
+    const id = encodeURIComponent(workspace.project.id);
+    const projectUrl = host.url + '/api/projects/' + id;
+    const opened = page.waitForResponse(projectUrl);
+    await page.goto(host.url + '/?project=' + id);
+    assert.equal((await opened).status(), 200);
+
+    // Make any subsequent scan by the fixture fail.
+    await rm(inventory);
+
     const catalogPath = host.url + '/api/adapters/library';
     const initial = await page.request.get(catalogPath);
     const catalog = await initial.json();
@@ -287,7 +298,14 @@ test('camera and synchronizer profiles use the adapter registry', async function
         );
         assert.equal(await adapters.inputValue(), initialId);
         await adapters.selectOption(selectedId);
+
+        const reloaded = page.waitForResponse(projectUrl);
         await dialog.getByRole('button', {name: 'Save Changes'}).click();
+        const response = await reloaded;
+        assert.equal(response.status(), 200);
+        const refreshed = await response.json();
+        assert.deepEqual(refreshed.inventoryIssues, []);
+        assert.ok(refreshed.profileRevision > workspace.profileRevision);
         await dialog.waitFor({state: 'detached'});
 
         await openMenuCommand(page, 'Profiles', menu);
@@ -339,14 +357,16 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
         await triggerInput.locator('option').allTextContents(),
         ['0', '1', '2', '3', '4', '5', '6', '7']
     );
-    const depth = profiles.getByRole('combobox', {name: 'Bit depth'});
-    assert.deepEqual(await depth.locator('option').allTextContents(), ['Mono8', 'Mono10', 'Mono12']);
-    assert.equal(await depth.inputValue(), 'Mono8');
-    await depth.selectOption('Mono12');
+    const mono8 = profiles.getByLabel('Mono8');
+    assert.ok(await mono8.isChecked());
+    assert.ok(await mono8.isDisabled());
+    await profiles.getByLabel('Mono12').check();
+    await profiles.getByLabel('Pixel Binning').check();
+    await profiles.getByLabel('Maximum gain (dB)').fill('12');
     await triggerInput.selectOption('3');
     await profiles.getByLabel('Maximum frame rate (fps)').fill('50');
     await profiles.getByLabel('Minimum exposure (µs)').fill('100');
-    await profiles.getByLabel('Maximum exposure (µs)').fill('600');
+    await profiles.getByLabel('Maximum exposure (µs)').fill('10000000');
     await profiles.getByLabel('Default exposure (µs)').fill('350');
     await save(profiles);
     await editProfiles('Laser');
@@ -494,31 +514,67 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await region.getByLabel('Y start').fill('2');
     await region.getByLabel('X end').fill('19');
     await region.getByLabel('Y end').fill('17');
-    await exposure.fill('601');
+    await exposure.fill('10000001');
     await region.getByRole('button', {name: 'Save'}).click();
     await error.getByText(/cam0.*Exposure/).waitFor();
     await error.getByRole('button', {name: 'OK'}).click();
-    assert.equal(await exposure.inputValue(), '601');
+    assert.equal(await exposure.inputValue(), '10000001');
     assert.equal(await region.getByLabel('Y end').inputValue(), '17');
-    await exposure.fill('480');
+    await exposure.fill('10000000');
+    const depth = region.getByLabel('Bit Depth');
+    const gain = region.getByLabel('Gain (dB)');
+    const pixel = region.getByLabel('Pixel Binning');
+    assert.ok(await region.getByLabel('Sensor Binning').isDisabled());
+    assert.deepEqual(await depth.locator('option').allTextContents(), ['Mono8', 'Mono12']);
+    await depth.selectOption('Mono12');
+    await pixel.check();
+    await gain.fill('12.5');
+    await region.getByRole('button', {name: 'Save'}).click();
+    await error.getByText(/cam0.*Gain/).waitFor();
+    await error.getByRole('button', {name: 'OK'}).click();
+    assert.ok(await pixel.isChecked());
+    assert.equal(await gain.inputValue(), '12.5');
+    await gain.fill('4.25');
     await save(region, 'Save');
     const cameraFile = path.join(path.dirname(file), 'devices', 'cam0.json');
     const savedCamera = await readFile(cameraFile, 'utf8');
     assert.equal(JSON.parse(savedCamera).roi.xEnd, 19);
-    assert.equal(JSON.parse(savedCamera).exposureUs, 480);
+    assert.equal(JSON.parse(savedCamera).exposureUs, 10000000);
 
     await editProfiles('Camera');
-    await profiles.getByLabel('Default exposure (µs)').fill('375');
+    await profiles.getByLabel('Maximum exposure (µs)').fill('');
+    const defaultExposure = profiles.getByLabel('Default exposure (µs)');
+    await defaultExposure.fill('12000000');
+    assert.equal(await defaultExposure.getAttribute('max'), null);
     await save(profiles);
     await page.reload();
     await cameraEntry.click();
     assert.equal(await region.getByLabel('Y end').inputValue(), '17');
-    assert.equal(await exposure.inputValue(), '480');
+    assert.equal(await exposure.inputValue(), '10000000');
+    assert.equal(await depth.inputValue(), 'Mono12');
+    assert.equal(await gain.inputValue(), '4.25');
+    assert.ok(await pixel.isChecked());
+
+    async function resetParameter(title) {
+        const section = region.locator('section').filter({hasText: title});
+        await section.getByRole('button', {name: 'Reset'}).click();
+    }
+
+    await resetParameter('Bit Depth');
+    assert.equal(await depth.inputValue(), 'Mono8');
+    assert.equal(await gain.inputValue(), '4.25');
+    await resetParameter('Gain (dB)');
+    assert.equal(await gain.inputValue(), '0');
+    assert.ok(await pixel.isChecked());
+    await resetParameter('Pixel Binning');
+    assert.equal(await pixel.isChecked(), false);
+    assert.equal(await exposure.inputValue(), '10000000');
+    assert.equal(await exposure.getAttribute('max'), null);
     await resetExposure.click();
-    assert.equal(await exposure.inputValue(), '375');
+    assert.equal(await exposure.inputValue(), '12000000');
     assert.equal(await region.getByLabel('Y end').inputValue(), '17');
     await clear.click();
-    assert.equal(await exposure.inputValue(), '375');
+    assert.equal(await exposure.inputValue(), '12000000');
     for (const field of await geometry.getByRole('spinbutton').all()) {
         assert.equal(await field.inputValue(), '');
     }
@@ -535,9 +591,15 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await cameraEntry.click();
     assert.equal(await region.getByLabel('Y end').inputValue(), '17');
     await clear.click();
-    assert.equal(await exposure.inputValue(), '480');
+    assert.equal(await exposure.inputValue(), '10000000');
+    await resetExposure.click();
     await save(region, 'Save');
-    assert.equal(JSON.parse(await readFile(cameraFile)).roi, null);
+    const parameters = JSON.parse(await readFile(cameraFile));
+    assert.equal(parameters.exposureUs, 12000000);
+    assert.equal(parameters.roi, null);
+    assert.equal(parameters.bitDepth, 'Mono12');
+    assert.equal(parameters.gainDb, 4.25);
+    assert.equal(parameters.pixelBinning, true);
 
     assert.equal(await syncEntry.count(), 0);
     await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');

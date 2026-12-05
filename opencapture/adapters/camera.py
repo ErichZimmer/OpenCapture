@@ -97,10 +97,10 @@ class CameraAdapter(ABC):
     must leave the camera idle. The controller owns the stream before it
     calls arm() and closes it even after a partially completed arm.
 
-    While open, configure_output selects the format, measures full
-    resolution and applies the ROI. Streams borrow that device until
-    closed. Session exit restores temporary settings. close() must
-    support retry after incomplete cleanup.
+    While open, configure_output applies binning, format and gain,
+    measures effective resolution and applies the ROI. Streams borrow
+    that device until closed. Session exit restores temporary settings.
+    close() must support retry after incomplete cleanup.
     """
 
     @classmethod
@@ -135,15 +135,38 @@ class CameraAdapter(ABC):
         Apply and verify the crop, or the full frame when cleared.
         """
 
+    def _check_binning(self, sensor, pixel):
+        if sensor or pixel:
+            raise ValueError('This adapter does not support binning.')
+
+    def _check_gain(self, gain_db):
+        if gain_db != 0:
+            raise ValueError('This adapter does not support manual gain.')
+
+    def _verify_binning(self):
+        pass
+
     def configure_output(self, assignment):
         slot = assignment['alias']
-        field = 'Bit depth'
+        field = 'Binning'
         try:
+            self._check_binning(
+                assignment.get('sensor_binning', False),
+                assignment.get('pixel_binning', False),
+            )
+
+            field = 'Bit depth'
             self._check_bit_depth(assignment['pixel_format'])
 
             field = 'Region of interest'
             resolution = self._check_resolution()
             self._check_roi(assignment.get('roi'), resolution)
+
+            field = 'Gain'
+            self._check_gain(assignment.get('gain_db', 0))
+
+            field = 'Binning'
+            self._verify_binning()
 
             field = 'Bit depth'
             if self.pixel_format != assignment['pixel_format']:
