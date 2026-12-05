@@ -15,6 +15,7 @@ from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
+from functools import partial
 from inspect import signature
 from pathlib import Path
 from time import monotonic, perf_counter, sleep
@@ -23,7 +24,13 @@ from uuid import uuid4
 
 from filelock import Timeout
 
-from ..adapters.camera import DEFAULT_DRAIN_TIMEOUT, CameraStream, Frame, StreamEvent
+from ..adapters.camera import (
+    DEFAULT_DRAIN_TIMEOUT,
+    CameraAdapter,
+    CameraStream,
+    Frame,
+    StreamEvent,
+)
 from ..adapters.synchronizer import SynchronizerOpenError
 from ..dataset import RunDataset
 from ..host import capture_host_lock, start_device_operation
@@ -99,6 +106,8 @@ class RunSnapshot:
 class _Camera:
     assignment: ResolvedCamera
     stream: CameraStream | None = None
+    adapter: CameraAdapter | None = None
+    session: object = None
     received: int = 0
     saved: int = 0
     saved_through: int = 0
@@ -137,6 +146,45 @@ class _Camera:
             self.saved,
             self.overtriggers,
         )
+
+    def arm(self, devices, cancelled):
+        record = self.assignment.as_record()
+        arm_attempted = False
+        try:
+            if self.adapter is not None:
+                session = self.adapter.open(record)
+                session.__enter__()
+                self.session = session
+                self.adapter.configure_output(record)
+
+            if cancelled.is_set():
+                return
+
+            stream = devices.open_camera(record)
+            self.stream = stream
+            identity = (self.slot, self.assignment.serial)
+            if (stream.slot, stream.serial) != identity:
+                raise RuntimeError(f'Camera identity does not match {identity}.')
+
+            if not cancelled.is_set():
+                arm_attempted = True
+                stream.arm()
+        finally:
+            if not arm_attempted:
+                self.drained = True
+
+    def close(self):
+        if self.stream is not None:
+            self.stream.close()
+            self.stream = None
+
+        if self.adapter is not None:
+            session, self.session = self.session, None
+            if session is None:
+                self.adapter.close()
+            else:
+                session.__exit__(None, None, None)
+            self.adapter = None
 
     def poll_frame(self, timeout):
         begin = getattr(self.stream, 'begin_read', None)
@@ -1088,19 +1136,16 @@ class _Run:
             if self.stop_requested.is_set():
                 return
 
-            stream = self.devices.open_camera(camera.assignment.as_record())
-            camera.stream = stream
-            identity = (camera.slot, camera.assignment.serial)
-            if (stream.slot, stream.serial) != identity:
-                raise RuntimeError(f'Camera identity does not match {identity}.')
-
-            if self.stop_requested.is_set():
-                return
+            adapters = getattr(self.devices, 'camera_adapters', {})
+            camera.adapter = adapters.get(camera.slot)
 
             # A lost arm acknowledgement can leave an active camera.
             camera.drained = False
-            self.prepare_camera(camera, stream.arm, 'arming')
-            if getattr(stream, 'requires_complete_sequence', False):
+            arm = partial(camera.arm, self.devices, self.cancel_preparation)
+            self.prepare_camera(camera, arm, 'arming')
+            if self.stop_requested.is_set():
+                return
+            if getattr(camera.stream, 'requires_complete_sequence', False):
                 self.requires_complete_sequence = True
 
         if self.buffer is not None:
@@ -1334,8 +1379,11 @@ class _Run:
         return errors
 
     def close_capture_devices(self):
-        streams = [camera.stream for camera in self.cameras]
-        errors = self.close_devices([*streams, self.devices])
+        cameras = [
+            camera for camera in self.cameras
+            if camera.stream is not None or camera.adapter is not None
+        ]
+        errors = self.close_devices([*cameras, self.devices])
         for message in errors:
             self.fault(message)
 
@@ -1833,12 +1881,13 @@ class AcquisitionController:
             if not run.drain_deferred and not run.unclosed_devices:
                 run.close_capture_devices()
             elif any(camera.arming or camera.cutoff or camera.reading for camera in run.cameras):
-                drained = [camera for camera in run.cameras if camera.drained and camera.stream]
-                for error in run.close_devices([camera.stream for camera in drained]):
+                drained = [
+                    camera for camera in run.cameras
+                    if camera.drained and not camera.arming
+                    and (camera.stream is not None or camera.adapter is not None)
+                ]
+                for error in run.close_devices(drained):
                     run.fault(error)
-
-                for camera in drained:
-                    camera.stream = None
 
             try:
                 run.finish_writes()

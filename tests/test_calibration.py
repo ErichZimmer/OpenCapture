@@ -54,6 +54,33 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.json)
         return response.json
 
+    def test_open_reports_demo_camera_roi_limits(self):
+        project = '/api/projects/jet-experiment'
+        camera = self.cameras[1]
+        for axis, limit in (('X', 640), ('Y', 384)):
+            with self.subTest(axis=axis):
+                bounds = {'xStart': 0, 'yStart': 0, 'xEnd': 10, 'yEnd': 10}
+                bounds[axis.lower() + 'End'] = limit + 1
+                workspace = self.client.get(project).json
+                saved = self.client.put(project + '/roi', json={
+                    'revision': workspace['project']['revision'],
+                    'roi': {
+                        'slot': camera['slot'],
+                        'deviceId': camera['deviceId'],
+                        'bounds': bounds,
+                    },
+                })
+                self.assertEqual(saved.status_code, 200, saved.json)
+
+                response = self.post('')
+                self.assertEqual(response.status_code, 422)
+                message = response.json['error']
+                self.assertIn(camera['slot'], message)
+                self.assertIn(f'{axis} end', message)
+                self.assertIn(str(limit), message)
+                with capture_host_lock(self.host_lock):
+                    pass
+
     def test_only_timed_capture_checks_current_internal_limits(self):
         self.good('')
         library = self.client.get('/api/profiles').json

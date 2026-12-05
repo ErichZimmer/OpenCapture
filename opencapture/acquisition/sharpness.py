@@ -16,12 +16,19 @@ from ..validation import ProjectError
 from .sequence import camera_recovery_us
 
 
-def focus_plan(folder, roots, slot, synchronizer_profiles=()):
+def focus_plan(
+    folder,
+    roots,
+    slot,
+    synchronizer_profiles=(),
+    camera_profiles=(),
+):
     destination = {'root': 'projects', 'folder': ''}
     document = project_experiment(
         folder,
         destination,
         synchronizer_profiles=synchronizer_profiles,
+        camera_profiles=camera_profiles,
     )
     cameras = [row for row in document['cameras'] if row['alias'] == slot]
     if len(cameras) != 1:

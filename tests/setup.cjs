@@ -345,6 +345,10 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
         await triggerInput.locator('option').allTextContents(),
         ['0', '1', '2', '3', '4', '5', '6', '7']
     );
+    const depth = profiles.getByRole('combobox', {name: 'Bit depth'});
+    assert.deepEqual(await depth.locator('option').allTextContents(), ['Mono8', 'Mono10', 'Mono12']);
+    assert.equal(await depth.inputValue(), 'Mono8');
+    await depth.selectOption('Mono12');
     await triggerInput.selectOption('3');
     await profiles.getByLabel('Maximum frame rate (fps)').fill('50');
     await save(profiles);
@@ -448,7 +452,74 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     );
     await projectSlot.selectOption('cam0');
     await save(cameras, 'Save Assignments');
-    await cameraEntry.waitFor();
+
+    await page.locator('#assigned-devices').getByRole('button', {name: /cam0/}).click();
+    await cameras.getByRole('heading', {name: /^Assign Cameras$/}).waitFor();
+    await save(cameras, 'Cancel');
+
+    assert.equal(await cameraEntry.getAttribute('title'), 'Open Camera Parameters for cam0');
+    await cameraEntry.click();
+    const region = page.locator('html-import.oc-roi');
+    await region.getByRole('heading', {name: /^Camera Parameters · cam0$/}).waitFor();
+
+    const heading = region.getByRole('heading', {name: /^Region of interest$/});
+    const clear = region.getByRole('button', {name: /^Reset$/});
+    await clear.scrollIntoViewIfNeeded();
+    const titleBox = await heading.boundingBox();
+    const clearBox = await clear.boundingBox();
+    const fieldsBox = await region.locator('.oc-two-columns').boundingBox();
+    assert.ok(Math.abs(titleBox.x - fieldsBox.x) <= 1);
+    assert.ok(titleBox.x + titleBox.width <= clearBox.x);
+    assert.ok(Math.abs((clearBox.x + clearBox.width) - (fieldsBox.x + fieldsBox.width)) <= 1);
+    const titleCenter = titleBox.y + (titleBox.height / 2);
+    const clearCenter = clearBox.y + (clearBox.height / 2);
+    assert.ok(Math.abs(titleCenter - clearCenter) <= 1);
+
+    const footer = region.locator('[slot=footer]').getByRole('button');
+    assert.deepEqual(await footer.allTextContents(), ['Cancel', 'Save']);
+
+    const hint = 'Coordinates start at zero in the top-left corner. Leave all four blank for the full frame.';
+    await region.getByText(hint, {exact: true}).waitFor();
+    assert.equal(await region.getByRole('spinbutton').count(), 4);
+
+    await region.getByLabel('X start').fill('0');
+    await region.getByRole('button', {name: 'Save'}).click();
+    const error = page.locator('html-import.oc-error');
+    await error.getByText(/cam0.*Y start/).waitFor();
+    await error.getByRole('button', {name: 'OK'}).click();
+    assert.equal(await region.getByLabel('X start').inputValue(), '0');
+
+    await region.getByLabel('Y start').fill('2');
+    await region.getByLabel('X end').fill('19');
+    await region.getByLabel('Y end').fill('17');
+    await save(region, 'Save');
+    const cameraFile = path.join(path.dirname(file), 'devices', 'cam0.json');
+    const savedCamera = await readFile(cameraFile, 'utf8');
+    assert.equal(JSON.parse(savedCamera).roi.xEnd, 19);
+
+    await page.reload();
+    await cameraEntry.click();
+    assert.equal(await region.getByLabel('Y end').inputValue(), '17');
+    await clear.click();
+    for (const field of await region.getByRole('spinbutton').all()) {
+        assert.equal(await field.inputValue(), '');
+    }
+
+    const xStartFocused = await region.getByLabel('X start').evaluate(
+        function hasFocus(control) {
+            return control.matches(':focus');
+        }
+    );
+    assert.ok(xStartFocused);
+    assert.equal(await readFile(cameraFile, 'utf8'), savedCamera);
+    await save(region, 'Cancel');
+
+    await cameraEntry.click();
+    assert.equal(await region.getByLabel('Y end').inputValue(), '17');
+    await clear.click();
+    await save(region, 'Save');
+    assert.equal(JSON.parse(await readFile(cameraFile)).roi, null);
+
     assert.equal(await syncEntry.count(), 0);
     await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
     const sync = page.locator('html-import.oc-sync');

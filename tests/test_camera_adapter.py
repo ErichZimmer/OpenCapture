@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 import tempfile
@@ -29,6 +30,9 @@ from opencapture.validation import ProjectError
 class CameraAdapterTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(
+            os.environ, HOME=str(self.root), USERPROFILE=str(self.root),
+        ))
         self.state = UserState(self.root / '.opencapture')
         self.registry = AdapterRegistry(self.state)
         self.drivers = {}
@@ -147,6 +151,219 @@ class CameraAdapterTests(unittest.TestCase):
         self.assertEqual(code, 0, log.getvalue())
         path = log.getvalue().split('Output directory: ')[-1].strip()
         self.check_images(Path(path))
+
+    def save_roi(self, url, workspace, index, bounds):
+        camera = workspace['project']['cameras'][index]
+        return self.client.put(url + '/roi', json={
+            'revision': workspace['project']['revision'],
+            'roi': {
+                'slot': camera['slot'],
+                'deviceId': camera['deviceId'],
+                'bounds': bounds,
+            },
+        })
+
+    def test_shared_current_profile_and_separate_camera_files(self):
+        url, workspace = self.project()
+        cameras = workspace['project']['cameras']
+        cameras[1]['profileId'] = 'north'
+
+        def assign():
+            return self.json(self.client.put(url + '/cameras', json={
+                'revision': workspace['project']['revision'],
+                'cameras': cameras,
+            }))
+
+        workspace = assign()
+        left = {'xStart': 1, 'yStart': 2, 'xEnd': 8, 'yEnd': 5}
+        right = {'xStart': 2, 'yStart': 1, 'xEnd': 6, 'yEnd': 7}
+        for invalid in ({'xStart': 0}, {**left, 'yEnd': 2},
+                        {**left, 'xEnd': 1.5}, {**left, 'xStart': -1}):
+            reply = self.save_roi(url, workspace, 0, invalid)
+            self.assertEqual(reply.status_code, 422)
+            self.assertIn('cam0', reply.get_json()['error'])
+
+        stale = workspace
+        workspace = self.json(self.save_roi(url, workspace, 0, left))
+        self.assertEqual(self.save_roi(url, stale, 0, None).status_code, 409)
+        workspace = self.json(self.save_roi(url, workspace, 1, right))
+        workspace = assign()
+        refreshed = self.json(self.client.get(url + '/devices'))
+        self.assertEqual(refreshed['cameraFiles'], workspace['cameraFiles'])
+        self.assertEqual(workspace['project']['cameras'], cameras)
+
+        for depth in ('Mono8', 'Mono10', 'Mono12'):
+            library = self.json(self.client.get('/api/profiles'))
+            self.json(self.client.put('/api/profiles/cameraProfiles/north', json={
+                'revision': library['revision'],
+                'profile': {
+                    'name': 'north', 'adapter': 'north',
+                    'triggerInput': 0, 'bitDepth': depth,
+                },
+            }))
+            body = {'revision': workspace['project']['revision']}
+            driver = self.drivers['north']
+            driver.events.clear()
+            reply = self.json(self.client.post(url + '/capture/apply', json=body))
+            self.assertTrue(reply['ready'], reply)
+            self.assertEqual([e[0] for e in driver.events], [
+                'open', 'close session', 'open', 'close session',
+            ])
+
+        driver.marker = 3001
+        run = url + '/capture/' + str(uuid4())
+        self.json(self.client.post(run, json=body))
+        result = self.wait_for(run, lambda row: row['state'] == 'Finalized')
+        self.assertEqual(result['outcome'], 'success', result)
+        saved = self.json(self.client.post(
+            run + '/review/save', json={'removed_samples': []},
+        ))
+        files = sorted(Path(saved['output_directory']).rglob('*.tif'))
+        self.assertEqual(len(files), 8)
+        for file in files:
+            pixels = iio.imread(file)
+            shape = (3, 7) if 'cam0' in str(file) else (6, 4)
+            self.assertEqual(pixels.shape, shape)
+            self.assertEqual(pixels.dtype.name, 'uint16')
+            self.assertIn(int(pixels[0, 0]), (3001, 3002))
+
+        workspace = self.json(self.save_roi(url, workspace, 1, None))
+        cameras[0]['slot'], cameras[1]['slot'] = 'cam1', 'cam0'
+        workspace = assign()
+        records = self.json(self.client.get(url))['cameraFiles']
+        self.assertEqual(records['cam1']['roi'], left)
+        self.assertIsNone(records['cam0']['roi'])
+
+    def test_profile_rejects_packed_output_and_project_geometry(self):
+        library = self.json(self.client.get('/api/profiles'))
+        endpoint = '/api/profiles/cameraProfiles/north'
+        invalid = (
+            {'bitDepth': 'Mono10p'},
+            {'bitDepth': 'Mono16'},
+            {'bitDepth': None},
+            {'roi': None},
+            {'resolution': [640, 480]},
+        )
+        for fields in invalid:
+            with self.subTest(fields=fields):
+                profile = {'name': 'north', 'adapter': 'north', **fields}
+                reply = self.client.put(endpoint, json={
+                    'revision': library['revision'],
+                    'profile': profile,
+                })
+                self.assertEqual(reply.status_code, 422)
+
+    def test_calibration_preview_and_start_use_edits_after_open(self):
+        url, workspace = self.project()
+        cal = url + '/calibration/' + str(uuid4())
+        self.json(self.client.post(cal, json={}))
+        self.addCleanup(self.client.post, cal + '/close', json={})
+
+        crop = {'xStart': 2, 'yStart': 0, 'xEnd': 9, 'yEnd': 5}
+        workspace = self.json(self.save_roi(url, workspace, 1, crop))
+        library = self.json(self.client.get('/api/profiles'))
+        self.json(self.client.put('/api/profiles/cameraProfiles/south', json={
+            'revision': library['revision'],
+            'profile': {
+                'name': 'south', 'adapter': 'south',
+                'triggerInput': 1, 'bitDepth': 'Mono10',
+            },
+        }))
+        self.drivers['south'].marker = 987
+
+        preview = self.client.get(cal + '/frame/cam1')
+        self.assertEqual(preview.status_code, 200, preview.json)
+        with Image.open(BytesIO(preview.data)) as image:
+            self.assertEqual(image.size, (7, 5))
+            self.assertAlmostEqual(
+                image.getpixel((0, 0)),
+                987 * 255 / 1023,
+                delta=1,
+            )
+
+        # Start must also pick up edits made after the last preview.
+        self.json(self.save_roi(url, workspace, 0, crop))
+        self.json(self.client.post(cal + '/start', json={
+            'mode': 'triggered', 'rate': 1,
+        }))
+        self.json(self.client.post(cal + '/trigger', json={}))
+        self.wait_for(cal, lambda row: row['groups'] or row['error'])
+        self.json(self.client.post(cal + '/stop', json={}))
+        saved = self.json(self.client.post(cal + '/save', json={}))
+
+        first, second = saved['savedGroups'][0]['frames']
+        folder = Path(workspace['projectPath'])
+        self.assertEqual(iio.imread(folder / first['path']).shape, (5, 7))
+        pixels = iio.imread(folder / second['path'])
+        self.assertEqual(pixels.shape, (5, 7))
+        self.assertEqual(pixels.dtype.name, 'uint16')
+        self.assertEqual(int(pixels[0, 0]), 987)
+
+    def test_legacy_missing_and_mismatched_device_files(self):
+        url, workspace = self.project()
+        folder = Path(workspace['projectPath'])
+        path = folder / 'devices' / 'cam0.json'
+        path.unlink()
+        destination = {'root': 'projects', 'folder': 'images'}
+        document = project_experiment(folder, destination)
+        self.assertNotIn('roi', document['cameras'][0])
+
+        crop = {'xStart': 0, 'yStart': 0, 'xEnd': 5, 'yEnd': 5}
+        workspace = self.json(self.save_roi(url, workspace, 0, crop))
+        saved = json.loads(path.read_text(encoding='utf-8'))
+        self.assertEqual(saved['roi'], crop)
+        self.assertNotIn('roi', workspace['project']['cameras'][0])
+
+        saved['deviceId'] = 'South:123'
+        path.write_text(json.dumps(saved), encoding='utf-8')
+        self.assertEqual(self.client.get(url).status_code, 409)
+        with self.assertRaisesRegex(ProjectError, 'cam0.json'):
+            project_experiment(folder, destination)
+
+    def test_output_rejection_never_starts_and_send_cleanup_can_retry(self):
+        url, workspace = self.project()
+        bounds = {'xStart': 1, 'yStart': 0, 'xEnd': 22, 'yEnd': 3}
+        workspace = self.json(self.save_roi(url, workspace, 1, bounds))
+        body = {'revision': workspace['project']['revision']}
+        clock = self.registry.synchronizer('timer')
+        clock.events.clear()
+        apply = url + '/capture/apply'
+        reply = self.json(self.client.post(apply, json=body))
+        self.assertFalse(reply['ready'])
+        self.assertIn('cam1', reply['error'])
+        self.assertIn('X end', reply['error'])
+        self.assertFalse(any(e[0] == 'load' for e in clock.events))
+        for driver in self.drivers.values():
+            self.assertEqual([event[0] for event in driver.events], [
+                'open', 'close session',
+            ])
+
+        for options in ({}, {'focus_camera': 'cam1'}):
+            run = url + '/capture/' + str(uuid4())
+            self.json(self.client.post(run, json={**body, **options}))
+            result = self.wait_for(run, lambda r: r['state'] == 'Finalized')
+            self.assertEqual(result['outcome'], 'failure')
+            self.assertFalse(result['cleanup_required'])
+            self.assertIn('X end', ' '.join(result['faults']))
+            if options:
+                self.json(self.client.post(run + '/close', json={}))
+
+        cal = url + '/calibration/' + str(uuid4())
+        error = self.client.post(cal, json={}).get_json()['error']
+        self.assertIn('cam1', error)
+        self.assertFalse(any(e[0] == 'start' for e in clock.events))
+
+        workspace = self.json(self.save_roi(url, workspace, 1, None))
+        body['revision'] = workspace['project']['revision']
+        driver = self.drivers['north']
+        with patch.object(driver, 'close', side_effect=OSError('restore')):
+            reply = self.json(self.client.post(apply, json=body))
+            self.assertFalse(reply['ready'])
+            self.assertTrue(reply['cleanup_required'])
+            self.assertIn('cam0', reply['error'])
+        cleanup = self.client.post(apply + '/cleanup', json={})
+        self.assertEqual(cleanup.status_code, 204)
+        self.assertTrue(self.json(self.client.post(apply, json=body))['ready'])
 
     def check_images(self, folder):
         files = sorted(folder.rglob('*.tif'))

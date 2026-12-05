@@ -781,8 +781,8 @@ class CommandTests(unittest.TestCase):
         state = UserState(self.root / '.opencapture')
         adapter = self.root / 'fixture.py'
         adapter.write_text(
-            "from opencapture.adapters.camera import CameraAdapter\n\n"
-            "class FixtureCamera(CameraAdapter):\n"
+            "from opencapture.adapters.genicam import GenICamAdapter\n"
+            "class FixtureCamera(GenICamAdapter):\n"
             "    @classmethod\n"
             "    def scan(cls, producers):\n"
             "        return [{'id': 'fixture', 'serial': 'fixture-camera'}], []\n\n"

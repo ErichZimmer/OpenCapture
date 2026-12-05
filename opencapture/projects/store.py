@@ -6,7 +6,7 @@ import os
 import re
 import tempfile
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from itertools import chain
 from pathlib import Path
@@ -19,6 +19,7 @@ from ..validation import (
     SETTINGS,
     ProjectError,
     acquisition_settings,
+    camera_roi,
     catalog_index,
     object_fields,
     settings_changes,
@@ -163,6 +164,60 @@ def _write_bytes(path, encoded, staging_dir, prefix):
     finally:
         if staged is not None:
             staged.unlink(missing_ok=True)
+
+
+def camera_files(folder, cameras, reader=read_record):
+    directory = contained_path(folder, 'devices')
+    if directory.exists() and not directory.is_dir():
+        raise ProjectError('Project devices must be a directory.', 409)
+
+    records = {}
+    for camera in cameras:
+        slot = camera.slot
+        path = contained_path(directory, f'{slot}.json')
+        if not path.exists():
+            continue
+        if not path.is_file():
+            raise ProjectError(f'{slot}.json must be a regular file.', 409)
+
+        record = reader(path)
+        identity = camera.as_record()
+        if not isinstance(record, dict) or any(
+            record.get(key) != value for key, value in identity.items()
+        ):
+            message = f'{slot}.json does not match the assigned camera.'
+            raise ProjectError(message, 409)
+
+        object_fields(record, (*identity, 'roi'), ('roi',))
+        camera_roi(record['roi'], slot)
+        records[slot] = record
+
+    return records
+
+
+def write_camera_files(folder, before, after, rollback):
+    directory = contained_path(folder, 'devices')
+    if after:
+        directory.mkdir(exist_ok=True)
+
+    for slot in sorted(before.keys() | after.keys()):
+        if before.get(slot) == after.get(slot):
+            continue
+
+        path = contained_path(directory, f'{slot}.json')
+        if slot not in before and path.exists():
+            message = f'Refusing to replace unassigned {slot}.json.'
+            raise ProjectError(message, 409)
+
+        if slot in after:
+            write_record(path, after[slot])
+        else:
+            path.unlink()
+
+        if slot in before:
+            rollback.callback(write_record, path, before[slot])
+        else:
+            rollback.callback(path.unlink)
 
 
 def _workspace_record(workspace):
@@ -392,6 +447,7 @@ class ProjectStore:
         workspace = {
             'project': project,
             'assignedLaser': assigned_laser,
+            'cameraFiles': camera_files(folder, project['cameras']),
             'opensync': catalog,
             'profileRevision': library['revision'],
             'projectPath': str(folder),
@@ -532,6 +588,10 @@ class ProjectStore:
 
             if sample_frames:
                 write_record(stage / 'opensync.json', self.default_definitions)
+                (stage / 'devices').mkdir()
+                for camera in project['cameras']:
+                    path = stage / 'devices' / (camera['slot'] + '.json')
+                    write_record(path, {**camera, 'roi': None})
 
             self._publish(stage, destination, identifier)
 
@@ -593,7 +653,8 @@ class ProjectStore:
             return workspace, True
 
     def update(self, identifier, section, body):
-        if section not in ('settings', 'acquisition', 'synchronizer', 'cameras'):
+        sections = ('settings', 'acquisition', 'synchronizer', 'cameras', 'roi')
+        if section not in sections:
             raise ProjectError('Unknown project operation.', 404)
 
         object_fields(body, ('revision', section, 'profileRevision'), ('revision', section))
@@ -603,7 +664,7 @@ class ProjectStore:
         # The selected directory can also be opened by an instance with a different capture root.
         with self.lock, self._locked_folder(identifier) as folder:
             inventory = None
-            if section == 'acquisition' and not self.demo:
+            if section in ('acquisition', 'roi') and not self.demo:
                 # snapshot() starts discovery when the cache is empty.
                 inventory = getattr(self.inventory, 'latest', None)
                 if not isinstance(inventory, dict):
@@ -617,6 +678,8 @@ class ProjectStore:
                 )
                 raise ProjectError(message, 409)
 
+            before = workspace['cameraFiles']
+            after = before.copy()
             changes = body[section]
             if section == 'settings':
                 settings = settings_changes(changes)
@@ -636,12 +699,43 @@ class ProjectStore:
                     **acquisition,
                     'sendLive': False,
                 }
+            elif section == 'roi':
+                fields = ('slot', 'deviceId', 'bounds')
+                object_fields(changes, fields, fields)
+                for camera in project['cameras']:
+                    if (camera.slot, camera.device_id) == (
+                        changes['slot'], changes['deviceId']
+                    ):
+                        break
+                else:
+                    raise ProjectError('The camera assignment changed.', 409)
+
+                after[camera.slot] = {
+                    **camera.as_record(),
+                    'roi': camera_roi(changes['bounds'], camera.slot),
+                }
             else:
                 self._update_assignment(identifier, folder, section, workspace, ids, body)
+                if section == 'cameras':
+                    crops = {
+                        row['deviceId']: row['roi'] for row in before.values()
+                    }
+                    after = {
+                        camera.slot: {
+                            **camera.as_record(),
+                            'roi': crops.get(camera.device_id),
+                        }
+                        for camera in project['cameras']
+                    }
 
             project['revision'] += 1
             path = contained_path(folder, 'project.json')
-            write_record(path, project_record(project))
+            with ExitStack() as rollback:
+                if after != before:
+                    write_camera_files(folder, before, after, rollback)
+                write_record(path, project_record(project))
+                rollback.pop_all()
+
             saved, _ = self._records(identifier, folder, inventory=inventory)
 
             return _workspace_record(saved)

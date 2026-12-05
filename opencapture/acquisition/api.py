@@ -64,7 +64,7 @@ class IdleApply:
             if demo:
                 self.devices.program(plan)
             else:
-                self.devices.load_timing(plan['sequence'], self.cancelled)
+                self.devices.send(plan, self.cancelled)
         except SynchronizerOpenError as error:
             self.devices = error.adapter
             self.error = str(error)
@@ -158,8 +158,8 @@ def require_profile_inputs(plan):
         if 'triggerInput' not in camera['profile']:
             slot = camera['alias']
             message = (
-                f'Choose Trigger input in the Camera Profile for {slot}, '
-                'then save its assignment before physical capture.'
+                f'Choose Trigger input in the Camera Profile for {slot} '
+                'before physical capture.'
             )
             raise ProjectError(message)
 
@@ -218,6 +218,14 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
     apply_guard = threading.Lock()
     pending_apply = None
 
+    def plan_profiles():
+        library = projects.library.read()
+        # The unedited demo workspace uses its local camera catalog.
+        if demo and library['revision'] == 1:
+            library['cameraProfiles'] = []
+
+        return library
+
     def device_factory(plan):
         if demo:
             return SimulatedDevices
@@ -266,12 +274,14 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
         body = payload()
         object_fields(body, ('revision', 'start'), ('revision',))
         with projects.capture_project(project, body['revision']) as folder:
+            library = plan_profiles()
             plan = load_project_plan(
                 folder,
                 {'projects': folder},
                 {'root': 'projects', 'folder': 'images'},
                 start=body.get('start', 'software'),
-                synchronizer_profiles=projects.library.read()['profiles'],
+                synchronizer_profiles=library['profiles'],
+                camera_profiles=library['cameraProfiles'],
             ).as_dict()
 
             sync = plan['opensync']
@@ -386,7 +396,7 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
         scratch = None
         with projects.capture_project(project, body['revision']) as folder:
             try:
-                profiles = projects.library.read()['profiles']
+                library = plan_profiles()
                 if focusing:
                     scratch = tempfile.TemporaryDirectory(prefix='opencapture-focus-')
                     roots = {'projects': Path(scratch.name)}
@@ -394,7 +404,8 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
                         folder,
                         roots,
                         body['focus_camera'],
-                        profiles,
+                        library['profiles'],
+                        library['cameraProfiles'],
                     )
                 else:
                     roots = {'projects': folder}
@@ -404,7 +415,8 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
                         roots,
                         destination,
                         start=body.get('start', 'software'),
-                        synchronizer_profiles=profiles,
+                        synchronizer_profiles=library['profiles'],
+                        camera_profiles=library['cameraProfiles'],
                     )
 
                 if not demo:

@@ -18,12 +18,14 @@ class CameraProfile:
     min_exposure_us: TimingValue = None
     max_exposure_us: TimingValue = None
     max_frame_rate_hz: TimingValue = None
+    bit_depth: str = 'Mono8'
 
     def as_record(self):
         record = {
             'id': self.id,
             'name': self.name,
             'adapter': self.adapter,
+            'bitDepth': self.bit_depth,
             'triggerDelayUs': self.trigger_delay_us,
             'triggerJitterUs': self.trigger_jitter_us,
             'exposureJitterUs': self.exposure_jitter_us,

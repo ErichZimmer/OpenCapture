@@ -398,6 +398,34 @@ def camera_identity(device):
     return manufacturer, serial
 
 
+def camera_roi(value, slot):
+    if value is None:
+        return None
+
+    labels = {
+        'xStart': 'X start',
+        'yStart': 'Y start',
+        'xEnd': 'X end',
+        'yEnd': 'Y end',
+    }
+    if not isinstance(value, dict) or value.keys() - labels.keys():
+        raise ProjectError(f'{slot}: invalid Region of interest fields.')
+
+    for key, label in labels.items():
+        bound = value.get(key)
+        if type(bound) is not int or bound < 0:
+            message = f'{slot}: {label} must be a nonnegative integer.'
+            raise ProjectError(message)
+
+    for axis in ('x', 'y'):
+        if value[axis + 'End'] <= value[axis + 'Start']:
+            name = axis.upper()
+            message = f'{slot}: {name} end must exceed {name} start.'
+            raise ProjectError(message)
+
+    return value
+
+
 def validate_cameras(value, ids, *, reading=False):
     if not isinstance(value, list) or len(value) > len(CAMERA_SLOTS):
         raise ProjectError('Assign up to eight project cameras.')

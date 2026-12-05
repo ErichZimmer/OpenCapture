@@ -21,6 +21,7 @@ import numpy as np
 import yaml
 from PIL import Image
 
+from .adapters.camera import validate_frame_pixels
 from .projects.folders import capture_destination, windows_extended_path
 from .validation import ProjectError, settings_changes
 
@@ -563,8 +564,10 @@ class RunDataset:
 
         self._roles = snapshot['sequence']['frame_roles']
         self._formats = {}
+        self._rois = {}
         for camera in snapshot['cameras']:
             self._formats[camera['alias']] = camera['pixel_format']
+            self._rois[camera['alias']] = camera.get('roi')
 
         selection = snapshot['destination']
         self._stage_name = f'{uuid4().hex}.tmp'
@@ -928,16 +931,12 @@ class RunDataset:
     def validate_pixels(self, camera_slot, pixels):
         if camera_slot not in self._formats:
             raise ValueError('Choose an assigned camera slot.')
-        if not isinstance(pixels, np.ndarray):
-            raise ValueError('Supply pixels as a NumPy array.')
-        if pixels.ndim != 2 or pixels.size == 0:
-            raise ValueError('Supply a nonempty two-dimensional frame.')
 
-        pixel_format = self._formats[camera_slot]
-        sample_type = np.uint8 if pixel_format == 'Mono8' else np.uint16
-        if pixels.dtype.type is not sample_type:
-            message = f'{pixel_format} requires {sample_type.__name__} pixels.'
-            raise ValueError(message)
+        validate_frame_pixels(
+            pixels,
+            self._formats[camera_slot],
+            self._rois[camera_slot],
+        )
 
     def save_frame(
         self,

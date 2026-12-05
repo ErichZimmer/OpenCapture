@@ -210,6 +210,9 @@ export function bindCapture(element, primary, saveAcquisition, refreshSavedImage
             }
 
             draw(run);
+            if (token && run?.run_id === token && run.outcome === 'failure' && run.state === 'Finalized') {
+                await showError('Capture failed', run.faults.join('\n'), primary);
+            }
             if (run && run.state !== 'Finalized') {
                 timer = setTimeout(restore, 250);
             }

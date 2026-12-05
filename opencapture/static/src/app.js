@@ -1,5 +1,6 @@
 import {createProject, listProjects, readProject, request, saveProjectSection} from './api.js';
 import {mountWorkspace} from './components/workspace.js';
+import {showRegion} from './components/region.js';
 import {showCameras, showSynchronizer} from './components/assignments.js';
 import {button, element} from './components/controls.js';
 import {createDialog, showError} from './components/dialog.js';
@@ -155,6 +156,8 @@ async function openDialog(name, trigger, summary) {
 
         const devicePath = '/api/projects/' + encodeURIComponent(snapshot.project.id) + '/devices';
         const assigning = name === 'cameras' || name === 'synchronizer';
+        const slot = trigger?.dataset.entry;
+        const previous = snapshot;
         const folderSummary = trigger?.closest('#project-tree details')?.querySelector('summary');
         const current = assigning ? await request(devicePath) : await readProject(snapshot.project.id);
         displayProject(current);
@@ -190,6 +193,11 @@ async function openDialog(name, trigger, summary) {
             await showPiv(trigger);
         } else if (name === 'calibration') {
             return await showCalibration(current.project.id, trigger);
+        } else if (name === 'roi') {
+            if (previous.project.revision !== current.project.revision) {
+                throw new Error('The project changed. Select the camera again.');
+            }
+            await showRegion(current, slot, save, trigger);
         } else if (name === 'cameras') {
             await showCameras(current, save, trigger, refreshDevices);
         } else if (name === 'synchronizer') {

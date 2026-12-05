@@ -21,6 +21,25 @@ class Frame:
     device_timestamp_ticks: int | None = None
 
 
+def validate_frame_pixels(pixels, pixel_format, roi):
+    if not isinstance(pixels, np.ndarray):
+        raise ValueError('Supply pixels as a NumPy array.')
+    if pixels.ndim != 2 or pixels.size == 0:
+        raise ValueError('Supply a nonempty two-dimensional frame.')
+
+    sample_type = np.uint8 if pixel_format == 'Mono8' else np.uint16
+    if pixels.dtype.type is not sample_type:
+        message = f'{pixel_format} requires {sample_type.__name__} pixels.'
+        raise ValueError(message)
+
+    if roi is not None:
+        width = roi['xEnd'] - roi['xStart']
+        height = roi['yEnd'] - roi['yStart']
+        if pixels.shape != (height, width):
+            message = f'Region of interest requires {width} × {height} pixels.'
+            raise ValueError(message)
+
+
 class StreamEvent(Enum):
     OVERTRIGGER = 'overtrigger'
     OVERFLOW = 'overflow'
@@ -77,6 +96,11 @@ class CameraAdapter(ABC):
     Each slot receives its own instance. Constructing an adapter or stream
     must leave the camera idle. The controller owns the stream before it
     calls arm() and closes it even after a partially completed arm.
+
+    While open, configure_output selects the format, measures full
+    resolution and applies the ROI. Streams borrow that device until
+    closed. Session exit restores temporary settings. close() must
+    support retry after incomplete cleanup.
     """
 
     @classmethod
@@ -93,6 +117,41 @@ class CameraAdapter(ABC):
     ) -> CameraStream:
         pass
 
+    @abstractmethod
+    def _check_bit_depth(self, pixel_format: str) -> None:
+        """
+        Select and verify the requested unpacked output format.
+        """
+
+    @abstractmethod
+    def _check_resolution(self) -> tuple[int, int]:
+        """
+        Determine full width and height for the active format.
+        """
+
+    @abstractmethod
+    def _check_roi(self, roi: dict | None, resolution: tuple) -> None:
+        """
+        Apply and verify the crop, or the full frame when cleared.
+        """
+
+    def configure_output(self, assignment):
+        slot = assignment['alias']
+        field = 'Bit depth'
+        try:
+            self._check_bit_depth(assignment['pixel_format'])
+
+            field = 'Region of interest'
+            resolution = self._check_resolution()
+            self._check_roi(assignment.get('roi'), resolution)
+
+            field = 'Bit depth'
+            if self.pixel_format != assignment['pixel_format']:
+                raise ValueError(f'PixelFormat read back {self.pixel_format}.')
+        except Exception as error:
+            message = f'{slot} ({assignment["serial"]}) {field}: {error}'
+            raise RuntimeError(message) from error
+
     @contextmanager
     def open(self, assignment: dict) -> Iterator[Self]:
         try:
@@ -102,7 +161,7 @@ class CameraAdapter(ABC):
             self.close()
 
     def connect(self, assignment: dict) -> None:
-        raise NotImplementedError('This camera adapter does not support calibration.')
+        raise NotImplementedError('Camera sessions are unsupported.')
 
     def close(self) -> None:
         pass

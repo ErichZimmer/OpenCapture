@@ -24,7 +24,7 @@ from opencapture.acquisition.hardware import HardwareDevices
 from opencapture.acquisition.sequence import synchronizer_config
 from opencapture.acquisition.simulated import SimulatedDevices
 from opencapture.adapters.discovery import DeviceInventory
-from opencapture.adapters.genicam import GenICamAdapter
+from fixtures.camera_bench import PatternCamera
 from opencapture.adapters.opensync import (
     MAX_SCPI_REPLY_BYTES,
     OpenSyncAdapter,
@@ -93,7 +93,11 @@ class FiniteHardwareTests(unittest.TestCase):
         with patch('opencapture.adapters.opensync.Serial', return_value=port) as connect:
             devices = HardwareDevices('opensync:XYZ', log, adapter_class=OpenSyncAdapter)
             connect.assert_called_once_with('COM17', baudrate=19200, timeout=0.75, write_timeout=0.75)
-            devices.apply_idle(self.plan())
+            with patch(
+                'opencapture.acquisition.hardware.selected_camera',
+                return_value=PatternCamera,
+            ):
+                devices.apply_idle(self.plan())
 
     def test_finite_pulse_commands_acknowledged_for_all_modes(self):
         for mode, camera_edges, light_pulses in (
@@ -590,7 +594,7 @@ class FiniteHardwareTests(unittest.TestCase):
             ],
         }
         sync_module = SimpleNamespace(synchronizer_adapter=BenchAdapter)
-        class BenchCamera(GenICamAdapter):
+        class BenchCamera(PatternCamera):
             scan = Mock(return_value=([], []))
             producer_paths = Mock(return_value=[])
 
@@ -609,11 +613,20 @@ class FiniteHardwareTests(unittest.TestCase):
         override = {':PULS0:PER 1000000US': b'-222,"Data out of range"\r\n'}
         ports = [FirmwarePort(override), FirmwarePort(override)]
 
+        profile = definitions['cameraProfiles'][0].copy()
+        endpoint = '/api/profiles/cameraProfiles/' + profile.pop('id')
+        library = client.get('/api/profiles').get_json()
+        saved = client.put(endpoint, json={
+            'revision': library['revision'],
+            'profile': profile,
+        }).get_json()
         missing = client.post(url + '/capture/' + str(uuid4()), json=body)
         self.assertEqual(missing.status_code, 422)
         self.assertIn('Choose Trigger input', missing.get_json()['error'])
-        definitions['cameraProfiles'][0]['triggerInput'] = 3
-        catalog.write_text(json.dumps(definitions), encoding='utf-8')
+        client.put(endpoint, json={
+            'revision': saved['revision'],
+            'profile': {**profile, 'triggerInput': 3},
+        })
 
         with patch('opencapture.adapters.opensync.Serial', side_effect=ports):
             applied = client.post(url + '/capture/apply', json=body).get_json()
