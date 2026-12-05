@@ -38,6 +38,7 @@
 .oc-dialog-body { padding: 16px 20px; }
 .oc-roi { --modal-width: min(480px, calc(100vw - 32px)); }
 .oc-roi .oc-dialog-body { display: grid; gap: 14px; }
+.oc-roi-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .oc-roi .oc-message { margin: 0; overflow-wrap: anywhere; }
 .oc-dialog-actions { display: flex; align-items: center; justify-content: flex-end; gap: 10px; padding: 13px 20px; background: #fcfdff; }
 .oc-dialog h3 { margin: 0; font-size: 16px; font-weight: 650; line-height: 1.2; letter-spacing: -.015em; }

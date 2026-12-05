@@ -31,8 +31,11 @@ export async function showRegion(workspace, slot, save, trigger) {
     }
 
     const section = region('Region of interest');
+    const header = element('div', 'oc-roi-header');
+    header.append(section.querySelector('h3'), button('Clear', clearRegion));
+
     const hint = 'Coordinates start at zero in the top-left corner. Leave all four blank for the full frame.';
-    section.append(grid, element('p', 'oc-message', hint));
+    section.append(header, grid, element('p', 'oc-message', hint));
     dialog.body.append(element('p', 'oc-message', camera.deviceId), section);
 
     function clearRegion() {
@@ -64,7 +67,6 @@ export async function showRegion(workspace, slot, save, trigger) {
         await save('roi', draft);
     }
 
-    dialog.footer.append(button('Clear', clearRegion));
     addSaveActions(dialog, 'Save', saveRegion, 'Region of interest could not be saved');
     await dialog.showUntilClosed(controls.xStart);
 }

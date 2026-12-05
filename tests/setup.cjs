@@ -461,7 +461,23 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await cameraEntry.click();
     const region = page.locator('html-import.oc-roi');
     await region.getByRole('heading', {name: /^Camera Parameters · cam0$/}).waitFor();
-    await region.getByRole('heading', {name: /^Region of interest$/}).waitFor();
+
+    const heading = region.getByRole('heading', {name: /^Region of interest$/});
+    const clear = region.getByRole('button', {name: /^Clear$/});
+    await clear.scrollIntoViewIfNeeded();
+    const titleBox = await heading.boundingBox();
+    const clearBox = await clear.boundingBox();
+    const fieldsBox = await region.locator('.oc-two-columns').boundingBox();
+    assert.ok(Math.abs(titleBox.x - fieldsBox.x) <= 1);
+    assert.ok(titleBox.x + titleBox.width <= clearBox.x);
+    assert.ok(Math.abs((clearBox.x + clearBox.width) - (fieldsBox.x + fieldsBox.width)) <= 1);
+    const titleCenter = titleBox.y + (titleBox.height / 2);
+    const clearCenter = clearBox.y + (clearBox.height / 2);
+    assert.ok(Math.abs(titleCenter - clearCenter) <= 1);
+
+    const footer = region.locator('[slot=footer]').getByRole('button');
+    assert.deepEqual(await footer.allTextContents(), ['Cancel', 'Save']);
+
     const hint = 'Coordinates start at zero in the top-left corner. Leave all four blank for the full frame.';
     await region.getByText(hint, {exact: true}).waitFor();
     assert.equal(await region.getByRole('spinbutton').count(), 4);
@@ -478,14 +494,32 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await region.getByLabel('Y end').fill('17');
     await save(region, 'Save');
     const cameraFile = path.join(path.dirname(file), 'devices', 'cam0.json');
-    assert.equal(JSON.parse(await readFile(cameraFile)).roi.xEnd, 19);
+    const savedCamera = await readFile(cameraFile, 'utf8');
+    assert.equal(JSON.parse(savedCamera).roi.xEnd, 19);
 
     await page.reload();
     await cameraEntry.click();
     assert.equal(await region.getByLabel('Y end').inputValue(), '17');
-    await region.getByRole('button', {name: 'Clear'}).click();
+    await clear.click();
+    for (const field of await region.getByRole('spinbutton').all()) {
+        assert.equal(await field.inputValue(), '');
+    }
+
+    const xStartFocused = await region.getByLabel('X start').evaluate(
+        function hasFocus(control) {
+            return control.matches(':focus');
+        }
+    );
+    assert.ok(xStartFocused);
+    assert.equal(await readFile(cameraFile, 'utf8'), savedCamera);
+    await save(region, 'Cancel');
+
+    await cameraEntry.click();
+    assert.equal(await region.getByLabel('Y end').inputValue(), '17');
+    await clear.click();
     await save(region, 'Save');
     assert.equal(JSON.parse(await readFile(cameraFile)).roi, null);
+
     assert.equal(await syncEntry.count(), 0);
     await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
     const sync = page.locator('html-import.oc-sync');
