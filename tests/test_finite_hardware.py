@@ -608,6 +608,29 @@ class FiniteHardwareTests(unittest.TestCase):
         body = {'revision': saved['project']['revision']}
         return client, url, body, catalog, definitions, registry
 
+    def test_profile_save_and_workspace_reload_with_empty_inventory(self):
+        client, url, _, _, definitions, registry = self.hardware_project()
+        registry.scan.return_value = ([], [])
+        profile = definitions['cameraProfiles'][0].copy()
+        identifier = profile.pop('id')
+        profile['triggerInput'] = 3
+        library = client.get('/api/profiles').get_json()
+        saved = client.put(
+            f'/api/profiles/cameraProfiles/{identifier}',
+            json={'revision': library['revision'], 'profile': profile},
+        )
+        self.assertEqual(saved.status_code, 200, saved.data)
+
+        response = client.get(url)
+        self.assertEqual(response.status_code, 200, response.data)
+        workspace = response.get_json()
+        profiles = workspace['opensync']['cameraProfiles']
+        current = next(row for row in profiles if row['id'] == identifier)
+        self.assertEqual(current['triggerInput'], 3)
+        self.assertEqual(workspace['profileRevision'], saved.json['revision'])
+        registry.scan.assert_not_called()
+        registry.camera.return_value.scan.assert_not_called()
+
     def test_browser_apply_and_run_report_rejected_period_without_start(self):
         client, url, body, catalog, definitions, registry = self.hardware_project()
         override = {':PULS0:PER 1000000US': b'-222,"Data out of range"\r\n'}

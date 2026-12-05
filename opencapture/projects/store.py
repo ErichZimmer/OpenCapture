@@ -489,9 +489,22 @@ class ProjectStore:
 
         return workspace, catalog_index(catalog)
 
-    def load(self, identifier):
+    def _cached_inventory(self):
+        # snapshot() starts discovery when the cache is empty.
+        latest = getattr(self.inventory, 'latest', None)
+        if not self.demo and isinstance(latest, dict):
+            return latest
+
+        return {'devices': [], 'cameraDevices': [], 'issues': []}
+
+    def load(self, identifier, *, discover=False):
         with self.lock, self._locked_folder(identifier) as folder:
-            workspace, _ = self._records(identifier, folder)
+            inventory = None if discover else self._cached_inventory()
+            workspace, _ = self._records(
+                identifier,
+                folder,
+                inventory=inventory,
+            )
 
         return _workspace_record(workspace)
 
@@ -629,7 +642,7 @@ class ProjectStore:
 
             self._publish(stage, destination, identifier)
 
-        return self.load(identifier)
+        return self.load(identifier, discover=True)
 
     def create(self, body):
         object_fields(body, (*SETTINGS, 'rootId', 'creationId', 'parent'), ('name',))
@@ -655,7 +668,7 @@ class ProjectStore:
         with self.lock:
             exists = any(data['id'] == identifier for _, data in self._locations(identifier))
             if exists:
-                workspace = self.load(identifier)
+                workspace = self.load(identifier, discover=True)
                 if workspace['project'].get('creationFingerprint') != fingerprint:
                     name = workspace['project']['name']
                     message = (
@@ -698,11 +711,8 @@ class ProjectStore:
         # The selected directory can also be opened by an instance with a different capture root.
         with self.lock, self._locked_folder(identifier) as folder:
             inventory = None
-            if section in ('acquisition', 'roi') and not self.demo:
-                # snapshot() starts discovery when the cache is empty.
-                inventory = getattr(self.inventory, 'latest', None)
-                if not isinstance(inventory, dict):
-                    inventory = {'devices': [], 'cameraDevices': [], 'issues': []}
+            if section in ('acquisition', 'roi'):
+                inventory = self._cached_inventory()
 
             workspace, ids = self._records(identifier, folder, inventory=inventory)
             project = workspace['project']

@@ -21,6 +21,7 @@ class SetupTests(unittest.TestCase):
         self.base = Path(temp.name)
         self.detected = {"devices": [], "cameraDevices": [], "issues": []}
         self.inventory = Mock()
+        self.inventory.latest = self.detected
         self.inventory.snapshot.side_effect = lambda refresh=False: copy.deepcopy(self.detected)
         self.client = self.application()
 

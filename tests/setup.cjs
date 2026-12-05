@@ -242,12 +242,8 @@ async function verifyAcquisition(page, projectFile) {
 test('camera and synchronizer profiles use the adapter registry', async function profileAdapters(t) {
     const root = await mkdtemp(path.join(tmpdir(), 'opencapture-profile-adapters-'));
     const inventory = path.join(root, 'inventory.json');
-    const empty = {
-        devices: [],
-        cameraDevices: [],
-        issues: []
-    };
-    await writeFile(inventory, JSON.stringify(empty));
+    // A busy capture host leaves the discovery cache empty.
+    await writeFile(inventory, 'null');
 
     const host = await startHost(root, false, inventory);
     const browser = await chromium.launch({
@@ -261,7 +257,22 @@ test('camera and synchronizer profiles use the adapter registry', async function
     });
 
     const page = await browser.newPage();
-    await page.goto(host.url);
+    const created = await page.request.post(
+        host.url + '/api/projects',
+        {data: {name: 'Offline profiles'}}
+    );
+    assert.equal(created.status(), 201);
+    const workspace = await created.json();
+    assert.deepEqual(workspace.inventoryIssues, ['Host busy']);
+    const id = encodeURIComponent(workspace.project.id);
+    const projectUrl = host.url + '/api/projects/' + id;
+    const opened = page.waitForResponse(projectUrl);
+    await page.goto(host.url + '/?project=' + id);
+    assert.equal((await opened).status(), 200);
+
+    // Make any subsequent scan by the fixture fail.
+    await rm(inventory);
+
     const catalogPath = host.url + '/api/adapters/library';
     const initial = await page.request.get(catalogPath);
     const catalog = await initial.json();
@@ -287,7 +298,14 @@ test('camera and synchronizer profiles use the adapter registry', async function
         );
         assert.equal(await adapters.inputValue(), initialId);
         await adapters.selectOption(selectedId);
+
+        const reloaded = page.waitForResponse(projectUrl);
         await dialog.getByRole('button', {name: 'Save Changes'}).click();
+        const response = await reloaded;
+        assert.equal(response.status(), 200);
+        const refreshed = await response.json();
+        assert.deepEqual(refreshed.inventoryIssues, []);
+        assert.ok(refreshed.profileRevision > workspace.profileRevision);
         await dialog.waitFor({state: 'detached'});
 
         await openMenuCommand(page, 'Profiles', menu);
