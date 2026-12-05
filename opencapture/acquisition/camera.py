@@ -16,6 +16,7 @@ class ResolvedCamera:
     device_id: str | None = None
     synchronizer_output: int | None = None
     expected_frames: int = 0
+    roi: dict | None = None
 
     @classmethod
     def from_record(cls, record):
@@ -27,6 +28,7 @@ class ResolvedCamera:
             exposure_us=record['exposure_us'],
             trigger_input=record['trigger_input'],
             trigger_edge=record['trigger_edge'],
+            roi=record.get('roi'),
             device_id=record.get('device_id'),
             synchronizer_output=record['opensync_output'],
             expected_frames=record['expected_frames'],
@@ -44,6 +46,8 @@ class ResolvedCamera:
             'opensync_output': self.synchronizer_output,
             'expected_frames': self.expected_frames,
         }
+        if self.roi is not None:
+            record['roi'] = self.roi.copy()
         if self.device_id is not None:
             record['device_id'] = self.device_id
 

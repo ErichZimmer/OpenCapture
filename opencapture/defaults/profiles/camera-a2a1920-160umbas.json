@@ -2,6 +2,7 @@
   "type": "camera",
   "id": "camera-a2a1920-160umbas",
   "name": "a2a1920-160umBAS",
+  "bitDepth": "Mono8",
   "adapter": "genicam",
   "triggerInput": 1,
   "triggerDelayUs": 17,

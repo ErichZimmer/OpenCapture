@@ -37,6 +37,7 @@ from .projects.folders import (
 from .projects.store import (
     MAX_RECORD_BYTES,
     SAMPLES,
+    camera_files,
     contained_path,
     finite_number,
     valid_folder_id,
@@ -47,6 +48,7 @@ from .validation import (
     SETTINGS,
     ProjectError,
     camera_identity,
+    camera_roi,
     catalog_index,
     object_fields,
     check_internal_rate,
@@ -417,7 +419,7 @@ def _cameras(rows, files):
     serials = {}
     devices = set()
     for row in rows:
-        object_fields(row, (*fields, 'device_id'), fields)
+        object_fields(row, (*fields, 'device_id', 'roi'), fields)
         alias = row['alias']
         if alias not in CAMERA_SLOTS or alias in aliases:
             raise ProjectError('Choose unique slots cam0–cam7.')
@@ -458,6 +460,7 @@ def _cameras(rows, files):
             serial=serial,
             profile=profile,
             device_id=selector,
+            roi=camera_roi(row.get('roi'), alias),
             pixel_format=row['pixel_format'],
             exposure_us=exposure,
             trigger_input=line,
@@ -614,12 +617,17 @@ def saved_camera_serial(device):
     return serial
 
 
-def camera_assignment(slot, device, profile):
+def camera_assignment(slot, device, profile, records):
     camera = {
         'alias': slot,
         'serial': saved_camera_serial(device),
         'profile': profile,
+        'pixel_format': profile.get('bitDepth', 'Mono8'),
     }
+    roi = records.get(slot, {}).get('roi')
+    if roi is not None:
+        camera['roi'] = roi
+
     identifier = device.get('nativeId', device['id'])
     if device.get('adapter') or identifier.startswith('gentl:'):
         camera['device_id'] = identifier
@@ -649,7 +657,9 @@ def saved_synchronizer_selector(device, adapter):
     return selector
 
 
-def _project_document(project, ids, destination, start, on_overtrigger):
+def _project_document(
+    folder, project, ids, destination, start, on_overtrigger,
+):
     assignments = read_camera_assignments(project['cameras'], ids)
     sync = read_synchronizer_assignment(
         project['synchronizer'], ids, allow_legacy_inputs=True,
@@ -673,6 +683,7 @@ def _project_document(project, ids, destination, start, on_overtrigger):
     )
 
     cameras = []
+    records = camera_files(folder, assignments, _saved_record)
     for assignment in assignments:
         device = ids['cameraDevices'][assignment.device_id]
         profile = ids['cameraProfiles'][assignment.profile_id]
@@ -681,8 +692,7 @@ def _project_document(project, ids, destination, start, on_overtrigger):
         trigger_input = profile.get('triggerInput', 1)
         cameras.append(
             {
-                **camera_assignment(assignment.slot, device, profile),
-                'pixel_format': 'Mono8',
+                **camera_assignment(assignment.slot, device, profile, records),
                 'exposure_us': settings.exposure_us,
                 'trigger_input': f'Line{trigger_input}',
                 'trigger_edge': 'rising',
@@ -769,6 +779,7 @@ def load_project_plan(
     start='software',
     on_overtrigger=None,
     synchronizer_profiles=(),
+    camera_profiles=(),
 ):
     """
     Resolve a saved project using its project-owned equipment definitions.
@@ -777,8 +788,8 @@ def load_project_plan(
     selection (root ID and relative folder). The frame fault policy comes
     from the project unless explicitly overridden. Returns a frozen CapturePlan.
     Invalid settings raise ProjectError. File access may raise OSError.
-    Host callers supply current synchronizer profiles for rate validation.
-    Standalone plans use the saved limits without opening a profile library.
+    Host callers supply current camera profiles and synchronizer limits.
+    Standalone plans use saved records without opening a profile library.
     """
     document = project_experiment(
         folder,
@@ -786,6 +797,7 @@ def load_project_plan(
         start,
         on_overtrigger,
         synchronizer_profiles=synchronizer_profiles,
+        camera_profiles=camera_profiles,
     )
     return resolve_experiment(document, roots)
 
@@ -797,6 +809,7 @@ def project_experiment(
     on_overtrigger=None,
     *,
     synchronizer_profiles=(),
+    camera_profiles=(),
 ):
     folder = outside_state(folder, app_data_root())
     project = _saved_record(contained_path(folder, 'project.json'))
@@ -842,7 +855,12 @@ def project_experiment(
 
         definitions = with_saved_records(definitions, project)
         ids = catalog_index(definitions)
+        for profile in camera_profiles:
+            if profile['id'] in ids['cameraProfiles']:
+                ids['cameraProfiles'][profile['id']] = profile
+
         document = _project_document(
+            folder,
             project,
             ids,
             destination,

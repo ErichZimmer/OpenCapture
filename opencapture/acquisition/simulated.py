@@ -14,12 +14,26 @@ from .controller import Frame, StreamEvent
 from .sequence import finite_waveform
 
 
+def simulated_region(camera):
+    roi = camera.get('roi')
+    if roi is None:
+        return 0, 0, 2, 2
+
+    for axis in ('x', 'y'):
+        if roi[axis + 'End'] > 2:
+            slot = camera['alias']
+            raise ValueError(f'{slot}: {axis.upper()} end exceeds 2.')
+
+    return roi['xStart'], roi['yStart'], roi['xEnd'], roi['yEnd']
+
+
 class SimulatedCamera:
     def __init__(self, sync, camera):
         self.sync = sync
         self.slot = camera['alias']
         self.serial = camera['serial']
         self.bits = int(camera['pixel_format'].removeprefix('Mono'))
+        self.region = simulated_region(camera)
         self.order = 0
         self.armed = False
         self.end_order = None
@@ -36,7 +50,8 @@ class SimulatedCamera:
         return None
 
     def frame_size_bytes(self):
-        return 4 if self.bits == 8 else 8
+        x, y, right, bottom = self.region
+        return (right - x) * (bottom - y) * (1 if self.bits == 8 else 2)
 
     def read(self):
         if not self.armed:
@@ -58,8 +73,13 @@ class SimulatedCamera:
 
         peak = (1 << self.bits) - 1
         sample = sample_index + 1
+        x, y, right, bottom = self.region
+        pattern = (int(self.slot[3:]), sample & peak, self.order & peak, peak)
         pixels = np.array(
-            [[int(self.slot[3:]), sample & peak], [self.order & peak, peak]],
+            [
+                [pattern[2 * row + col] for col in range(x, right)]
+                for row in range(y, bottom)
+            ],
             dtype=np.uint8 if self.bits == 8 else np.uint16,
         )
 
@@ -85,6 +105,9 @@ class SimulatedDevices:
         self.physical_wait = None
 
     def program(self, plan):
+        for camera in plan['cameras']:
+            simulated_region(camera)
+
         sequence = plan['sequence']
         self.roles = tuple(sequence['frame_roles'])
         events = sequence['events_per_sample']

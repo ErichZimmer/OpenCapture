@@ -70,7 +70,10 @@ def project_cameras(workspace):
         camera = CameraAssignment.from_record(row)
         device = devices[camera.device_id]
         assignments[device['id']] = camera_assignment(
-            camera.slot, device, profiles[camera.profile_id],
+            camera.slot,
+            device,
+            profiles[camera.profile_id],
+            workspace.get('cameraFiles', {}),
         )
 
     return assignments

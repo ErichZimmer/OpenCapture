@@ -68,7 +68,11 @@ tree. Older datasets remain browsable there without migration.
 Run the installed app with the hardware extra and use the project's
 camera profiles, GPIO trigger inputs, synchronizer registration, and
 output assignments. Each slot uses the adapter in its camera profile for
-preview, exposure overrides and Single exposure capture. The selected
+preview, exposure overrides and Single exposure capture. Preview and
+capture use the profile’s **Bit depth** and the **Region of interest**
+saved in the slot’s project file under `devices`. See the
+[camera settings](experiment-yaml.md) for the coordinate convention.
+The selected
 synchronizer adapter programs the camera outputs and
 stays armed until Stop. Timed mode uses the selected rate, and
 On trigger responds to the external input's rising edge.

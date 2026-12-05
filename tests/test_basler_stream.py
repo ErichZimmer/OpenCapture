@@ -13,7 +13,7 @@ import yaml
 
 from opencapture.acquisition.controller import AcquisitionController, StreamEvent
 from opencapture.acquisition.simulated import SimulatedDevices
-from opencapture.adapters.genicam import BaslerStream
+from opencapture.adapters.genicam import BaslerStream, GenICamAdapter
 from opencapture.calibration.hardware import hardware_rig_factory
 from opencapture.dataset import read_frame
 from opencapture.experiment import load_experiment
@@ -58,6 +58,14 @@ class BaslerStreamTests(unittest.TestCase):
             'CounterValue', 'ChunkModeActive', 'ChunkSelector', 'ChunkEnable',
         ):
             setattr(self.camera, name, Feature())
+        self.camera.PixelFormat.Symbolics = ('Mono8', 'Mono10', 'Mono12')
+        for name in ('Width', 'Height', 'OffsetX', 'OffsetY'):
+            node = Feature(0)
+            node.Min = 0 if name.startswith('Offset') else 1
+            node.Max = 64
+            node.Inc = 1
+            setattr(self.camera, name, node)
+
         self.camera.TriggerSelector = Feature('FrameStart', ['FrameStart'])
         self.camera.CounterValue.Value = 20
         self.camera.CounterStatus = Feature('CounterActive')
@@ -79,6 +87,93 @@ class BaslerStreamTests(unittest.TestCase):
         stream = BaslerStream(self.assignment, ('A', 'B'), self.sdk)
         self.addCleanup(stream.close)
         return stream
+
+    def test_camera_increments_readback_and_full_frame(self):
+        self.camera.Width.Min = 4
+        self.camera.Width.Inc = 3
+        self.camera.OffsetX.Inc = 2
+        self.assignment['roi'] = {
+            'xStart': 2, 'yStart': 1, 'xEnd': 9, 'yEnd': 6,
+        }
+        stream = self.open()
+        stream.arm()
+        self.assertEqual(stream.frame_size_bytes(), 7 * 5 * 2)
+        self.assertEqual(self.camera.OffsetX.Value, 2)
+        stream.close()
+
+        del self.assignment['roi']
+        self.assignment['pixel_format'] = 'Mono8'
+        stream = self.open()
+        stream.arm()
+        self.assertEqual(stream.frame_size_bytes(), 64 * 64)
+        self.assertEqual(self.camera.OffsetX.Value, 0)
+        self.assertEqual(self.camera.OffsetY.Value, 0)
+
+    def test_idle_check_restores_existing_crop_and_format(self):
+        camera = self.camera
+
+        class Width(Feature):
+            Min = 2
+            Inc = 2
+
+            @property
+            def Max(self):
+                return 40 - camera.OffsetX.Value
+
+        camera.Width = Width(16)
+        camera.OffsetX.Value = 6
+        camera.Height.Value = 32
+        camera.PixelFormat.Value = 'Mono8'
+        names = ('Width', 'Height', 'OffsetX', 'OffsetY', 'PixelFormat')
+
+        def settings():
+            return [getattr(camera, name).Value for name in names]
+
+        original = settings()
+
+        def restore(*args):
+            for name, value in zip(names, original):
+                getattr(camera, name).SetValue(value)
+
+        self.sdk.FeaturePersistence.Load.side_effect = restore
+        self.enterContext(patch(
+            'opencapture.adapters.genicam._pylon', return_value=self.sdk,
+        ))
+        adapter = GenICamAdapter()
+        with adapter.open(self.assignment):
+            adapter.configure_output(self.assignment)
+            self.assertEqual(settings(), [40, 64, 0, 0, 'Mono12'])
+        self.assertEqual(settings(), original)
+
+        self.assignment['roi'] = {
+            'xStart': 1, 'yStart': 1, 'xEnd': 6, 'yEnd': 4,
+        }
+        with self.assertRaisesRegex(RuntimeError, 'cam7.*Width'):
+            with adapter.open(self.assignment):
+                adapter.configure_output(self.assignment)
+        self.assertEqual(settings(), original)
+        camera.StartGrabbing.assert_not_called()
+        camera.GrabOne.assert_not_called()
+
+    def test_reject_unavailable_and_silently_changed_features(self):
+        self.camera.PixelFormat.Symbolics = ('Mono8', 'Mono12Packed')
+        with self.assertRaisesRegex(RuntimeError, 'cam7.*Bit depth.*Mono12'):
+            self.open().arm()
+
+        self.camera.PixelFormat.Symbolics = ('Mono12',)
+        self.assignment['roi'] = {
+            'xStart': 3, 'yStart': 1, 'xEnd': 11, 'yEnd': 6,
+        }
+        self.camera.OffsetX.Inc = 2
+        with self.assertRaisesRegex(RuntimeError, 'cam7.*OffsetX.*steps'):
+            self.open().arm()
+
+        self.camera.OffsetX.Inc = 1
+        self.camera.Width.Value = 7
+        with patch.object(self.camera.Width, 'SetValue'):
+            with self.assertRaisesRegex(RuntimeError, 'cam7.*Width.*read back'):
+                self.open().arm()
+        self.camera.StartGrabbing.assert_not_called()
 
     def test_serial_configuration_counter_alignment_and_late_frame(self):
         stream = self.open()
@@ -502,7 +597,12 @@ class BaslerStreamTests(unittest.TestCase):
             },
             'opensync': {
                 'cameraDevices': [{'id': device, 'serial': '123'}],
-                'cameraProfiles': [{'id': 'ace', 'adapter': 'genicam', 'triggerInput': 2}],
+                'cameraProfiles': [{
+                    'id': 'ace',
+                    'adapter': 'genicam',
+                    'triggerInput': 2,
+                    'bitDepth': 'Mono12',
+                }],
                 'devices': [{'id': detected['id'], 'serial': 'S123'}],
                 'profiles': [{'id': 'sync', 'adapter': 'opensync'}],
             },

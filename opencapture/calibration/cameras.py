@@ -3,7 +3,7 @@ from contextlib import ExitStack
 
 from PIL import Image
 
-from ..adapters.camera import StreamEvent
+from ..adapters.camera import StreamEvent, validate_frame_pixels
 from ..adapters.registry import selected_camera
 from ..validation import ProjectError
 from .rig import SynchronizationLost
@@ -48,6 +48,7 @@ class CalibrationCameras:
             session = adapter.open(assignment)
             session.__enter__()
             self.sessions[device] = session
+            adapter.configure_output(assignment)
 
     def exposures(self):
         return {key: adapter.exposure_us for key, adapter in self.adapters.items()}
@@ -85,7 +86,6 @@ class CalibrationCameras:
                 'trigger_input': line,
                 'trigger_edge': 'rising',
                 'exposure_us': adapter.exposure_us,
-                'pixel_format': adapter.pixel_format,
             }
             self.assignments[device] = assignment
             stream = adapter.create_stream(assignment, ('single_exposure',))
@@ -134,8 +134,17 @@ class CalibrationCameras:
             if packet.sample != self.expected or packet.role != 'single_exposure':
                 raise SynchronizationLost('A camera skipped or repeated a trigger.')
 
-            image = Image.fromarray(packet.pixels)
             assignment = self.assignments[device]
+            try:
+                validate_frame_pixels(
+                    packet.pixels,
+                    assignment['pixel_format'],
+                    assignment.get('roi'),
+                )
+            except ValueError as error:
+                raise ValueError(f'{stream.slot}: {error}') from error
+
+            image = Image.fromarray(packet.pixels)
             bits = assignment['pixel_format'].removeprefix('Mono')
             image.info['sensorBits'] = int(bits)
             self.pending[device] = {

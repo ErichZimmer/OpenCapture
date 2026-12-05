@@ -58,6 +58,13 @@ function section(title, fields, profile, className = 'oc-two-columns') {
 }
 
 function cameraDetails(profile, adapters) {
+    const depth = document.createElement('select');
+    depth.dataset.key = 'bitDepth';
+    for (const format of ['Mono8', 'Mono10', 'Mono12']) {
+        depth.add(new Option(format, format));
+    }
+    depth.value = profile.bitDepth ?? 'Mono8';
+
     const triggerInput = document.createElement('select');
     triggerInput.dataset.key = 'triggerInput';
     for (let line = 0; line <= 7; line++) {
@@ -68,6 +75,7 @@ function cameraDetails(profile, adapters) {
 
     return [
         adapterField(adapters, profile.adapter),
+        field('Bit depth', depth),
         field('Trigger input', triggerInput),
         section(
             'Measured timing',

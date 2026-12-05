@@ -146,10 +146,14 @@ def _synchronizer_profile(payload, identifier, name, adapter):
 
 
 def _camera_profile(payload, identifier, name, adapter):
-    fields = ('name', 'adapter', 'triggerInput', *CAMERA_VALUES)
+    fields = ('name', 'adapter', 'triggerInput', 'bitDepth', *CAMERA_VALUES)
     object_fields(payload, fields, ('adapter',))
     _check_numbers(payload, CAMERA_VALUES)
     _check_limits(payload, 'minExposureUs', 'maxExposureUs')
+
+    depth = payload.get('bitDepth', 'Mono8')
+    if depth not in ('Mono8', 'Mono10', 'Mono12'):
+        raise ProjectError('Choose Mono8, Mono10 or Mono12 for Bit depth.')
 
     pin = payload.get('triggerInput')
     if 'triggerInput' in payload and (
@@ -162,6 +166,7 @@ def _camera_profile(payload, identifier, name, adapter):
         name=name,
         adapter=adapter,
         trigger_input=pin,
+        bit_depth=depth,
         trigger_delay_us=payload.get('triggerDelayUs'),
         trigger_jitter_us=payload.get('triggerJitterUs'),
         exposure_jitter_us=payload.get('exposureJitterUs'),

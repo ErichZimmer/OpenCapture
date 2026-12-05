@@ -2,6 +2,7 @@
   "type": "camera",
   "id": "camera-aca2500-60um",
   "name": "acA2500-60um",
+  "bitDepth": "Mono8",
   "adapter": "genicam",
   "triggerInput": 1,
   "triggerDelayUs": 17,

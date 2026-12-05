@@ -235,10 +235,29 @@ those in the local `opensync.json` catalog. Within each source, an
 equipment ID must be unique in its category. V2 projects can supply all
 assigned equipment in `setupRecords` alone. Existing projects supply
 the exposure, sample timing, slot and output assignments. The browser
-plan uses Mono8 and a rising edge. The assigned Camera Profile's
+plan uses a rising edge. **Profiles → Camera Profiles → Bit depth**
+selects unpacked Mono8 (default), Mono10 or Mono12. The browser uses
+the current shared camera profile, falling back to the saved profile
+if it has been removed. Explicit YAML `pixel_format` takes precedence
+over the profile and also supports Mono16. The assigned Camera Profile's
 **Trigger input** (0–7) selects the camera line. For example, 0 freezes
 as `trigger_input: Line0`. Simulation uses Line1 for older profiles
 without a selection. Physical browser capture requires an explicit input.
+
+Assign cameras through **Devices → Assign Cameras**. Click
+`devices/cam0.json` (or another slot) in the project tree to edit that
+camera's **Region of interest**. X and Y start at zero in the top-left
+corner. X end and Y end are exclusive. Enter four nonnegative integers
+or clear all four to request the full frame. The same optional `roi`
+in a YAML camera entry uses `xStart`, `yStart`, `xEnd` and `yEnd`.
+Older assignments without a camera file use the full frame.
+
+Save checks geometry without opening devices. Send checks every
+camera and restores its settings before loading synchronizer timing.
+Capture and Sharpness check again on the camera used for acquisition.
+The adapter checks the selectable format, dimensions and increments
+and rejects any change the camera rounds. The PIV simulator has a
+2 × 2 test pattern. Calibration uses a 640 × 384 fixture.
 
 Legacy scalar trigger and gate assignments select the first available
 input. Additional inputs default to disabled. When the profile has zero

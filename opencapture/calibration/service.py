@@ -76,6 +76,7 @@ class CalibrationService:
                 self.host.release()
                 raise
 
+            self.workspace = workspace
             self.owner = (project_id, token)
             self.state = 'idle'
             self.ready = False
@@ -416,6 +417,56 @@ class CalibrationService:
         self.units = units
         self._remember_capture_settings()
 
+    def _refresh_camera_settings(self):
+        current = self.projects.load(self.owner[0])
+        previous = self.workspace
+        cameras = previous['project']['cameras']
+        if current['project']['cameras'] != cameras:
+            message = 'Camera assignments changed. Reopen Calibration Images.'
+            raise ProjectError(message, 409)
+
+        used = {row['profileId'] for row in cameras}
+
+        def profiles(workspace):
+            return {
+                row['id']: row
+                for row in workspace['opensync']['cameraProfiles']
+                if row['id'] in used
+            }
+
+        if (
+            current['cameraFiles'] == previous['cameraFiles']
+            and profiles(current) == profiles(previous)
+        ):
+            return
+
+        # Keep the session's wiring and device identities pinned.
+        updated = {
+            **previous,
+            'cameraFiles': current['cameraFiles'],
+            'opensync': {
+                **previous['opensync'],
+                'cameraProfiles': current['opensync']['cameraProfiles'],
+            },
+        }
+        rig = self.rig_factory(updated)
+        self.rig.close()
+        try:
+            rig.open()
+            rig.set_exposures(self.requested_exposures)
+        except Exception as error:
+            try:
+                rig.close()
+            except Exception as cleanup:
+                self.rig = rig
+                self.ready = False
+                message = f'{error}. Camera cleanup failed: {cleanup}'
+                raise ProjectError(message, 503) from cleanup
+            raise
+
+        self.rig = rig
+        self.workspace = updated
+
     def _start_acquisition(self, data):
         object_fields(data, ('mode', 'rate'), ('mode', 'rate'))
 
@@ -445,10 +496,13 @@ class CalibrationService:
         self.capture_history = [(0, self._retained_pose())]
 
         try:
+            self._refresh_camera_settings()
             self.rig.start(mode, self.rate)
         except Exception as error:
             self._fault(error)
-            raise
+            if isinstance(error, ProjectError):
+                raise
+            raise ProjectError(self.error, 503) from error
 
         self.state = mode
         self.last_trigger = None

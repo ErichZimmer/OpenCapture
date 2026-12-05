@@ -44,16 +44,12 @@ class PylonCamera:
         camera.Open()
         return camera
 
-    def open(self, *, calibration=False):
+    def open(self):
         camera = self._attach(camera_events=True)
         self.folder = tempfile.TemporaryDirectory(prefix='opencapture-camera-settings-')
         snapshot = Path(self.folder.name) / 'camera.pfs'
         self.pylon.FeaturePersistence.Save(str(snapshot), camera.GetNodeMap())
         self.snapshot = snapshot
-
-        monochrome = ('Mono8', 'Mono10', 'Mono12', 'Mono16')
-        if calibration and camera.PixelFormat.Value not in monochrome:
-            raise RuntimeError(f'{self.serial} requires an unpacked monochrome pixel format.')
 
         if camera.GetNodeMap().GetNode('ExposureAuto') is not None:
             camera.ExposureAuto.SetValue('Off')
@@ -214,6 +210,9 @@ class BaslerStream:
             # Retain the connection for cleanup even if open fails partway.
             self.connection = PylonCamera(self.pylon, self.serial)
             self.camera = self.connection.open()
+            adapter = GenICamAdapter()
+            adapter.camera = self.camera
+            adapter.configure_output(self.assignment)
 
         if self.cancel_preparation is not None and self.cancel_preparation.is_set():
             return
@@ -504,7 +503,65 @@ class GenICamAdapter(CameraAdapter):
 
     def connect(self, assignment):
         self.connection = PylonCamera(_pylon(assignment), assignment['serial'])
-        self.camera = self.connection.open(calibration=True)
+        self.camera = self.connection.open()
+
+    def _check_bit_depth(self, pixel_format):
+        feature = self.camera.PixelFormat
+        if pixel_format not in feature.Symbolics:
+            raise ValueError(f'PixelFormat {pixel_format} is unavailable.')
+        if feature.Value != pixel_format:
+            feature.SetValue(pixel_format)
+        if feature.Value != pixel_format:
+            raise ValueError(f'PixelFormat did not accept {pixel_format}.')
+
+    def _set_dimension(self, name, value):
+        try:
+            node = getattr(self.camera, name)
+            low, high, step = node.Min, node.Max, node.Inc
+            if not low <= value <= high or (value - low) % step:
+                message = f'expected {low} to {high} in steps of {step}'
+                raise ValueError(message)
+
+            if node.Value != value:
+                node.SetValue(value)
+            if node.Value != value:
+                raise ValueError(f'read back {node.Value}')
+        except Exception as error:
+            raise ValueError(f'{name}={value}: {error}') from error
+
+    def _check_resolution(self):
+        # Size maxima depend on the current origin.
+        self._set_dimension('OffsetX', 0)
+        self._set_dimension('OffsetY', 0)
+        return self.camera.Width.Max, self.camera.Height.Max
+
+    def _check_roi(self, roi, resolution):
+        width, height = resolution
+        x = y = 0
+        if roi is not None:
+            if roi['xEnd'] > width:
+                raise ValueError(f'X end exceeds {width}.')
+            if roi['yEnd'] > height:
+                raise ValueError(f'Y end exceeds {height}.')
+            x, y = roi['xStart'], roi['yStart']
+            width = roi['xEnd'] - x
+            height = roi['yEnd'] - y
+
+        # Size determines the available offset range. Later writes may
+        # change an earlier feature, so verify the complete rectangle.
+        requested = {
+            'Width': width,
+            'Height': height,
+            'OffsetX': x,
+            'OffsetY': y,
+        }
+        for name, value in requested.items():
+            self._set_dimension(name, value)
+
+        for name, value in requested.items():
+            actual = getattr(self.camera, name).Value
+            if actual != value:
+                raise ValueError(f'{name}={value} read back {actual}.')
 
     @property
     def exposure_us(self):

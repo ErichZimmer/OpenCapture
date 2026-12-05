@@ -345,6 +345,10 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
         await triggerInput.locator('option').allTextContents(),
         ['0', '1', '2', '3', '4', '5', '6', '7']
     );
+    const depth = profiles.getByRole('combobox', {name: 'Bit depth'});
+    assert.deepEqual(await depth.locator('option').allTextContents(), ['Mono8', 'Mono10', 'Mono12']);
+    assert.equal(await depth.inputValue(), 'Mono8');
+    await depth.selectOption('Mono12');
     await triggerInput.selectOption('3');
     await profiles.getByLabel('Maximum frame rate (fps)').fill('50');
     await save(profiles);
@@ -449,6 +453,28 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await projectSlot.selectOption('cam0');
     await save(cameras, 'Save Assignments');
     await cameraEntry.waitFor();
+    await cameraEntry.click();
+    const region = page.locator('html-import.oc-roi');
+    await region.getByLabel('X start').fill('0');
+    await region.getByRole('button', {name: 'Save'}).click();
+    const error = page.locator('html-import.oc-error');
+    await error.getByText(/cam0.*Y start/).waitFor();
+    await error.getByRole('button', {name: 'OK'}).click();
+    assert.equal(await region.getByLabel('X start').inputValue(), '0');
+
+    await region.getByLabel('Y start').fill('2');
+    await region.getByLabel('X end').fill('19');
+    await region.getByLabel('Y end').fill('17');
+    await save(region, 'Save');
+    const cameraFile = path.join(path.dirname(file), 'devices', 'cam0.json');
+    assert.equal(JSON.parse(await readFile(cameraFile)).roi.xEnd, 19);
+
+    await page.reload();
+    await cameraEntry.click();
+    assert.equal(await region.getByLabel('Y end').inputValue(), '17');
+    await region.getByRole('button', {name: 'Clear'}).click();
+    await save(region, 'Save');
+    assert.equal(JSON.parse(await readFile(cameraFile)).roi, null);
     assert.equal(await syncEntry.count(), 0);
     await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
     const sync = page.locator('html-import.oc-sync');

@@ -4,6 +4,7 @@ from ..adapters.registry import selected_camera
 class HardwareDevices:
     def __init__(self, selector, transcript=None, *, adapter_class, registry=None):
         self.registry = registry
+        self.idle_camera = None
         self.synchronizer = adapter_class(transcript=transcript)
         self.transcript = self.synchronizer.transcript
         self.connection = self.synchronizer.open(selector)
@@ -21,10 +22,11 @@ class HardwareDevices:
             message = 'The synchronizer does not support the selected start mode.'
             raise ValueError(message)
 
-        self.cameras = {}
+        self.camera_adapters = {}
         for camera in plan['cameras']:
             identifier = camera['profile']['adapter']
-            self.cameras[camera['alias']] = selected_camera(identifier, self.registry)()
+            driver = selected_camera(identifier, self.registry)
+            self.camera_adapters[camera['alias']] = driver()
 
         self.cancel_preparation = stop_requested
         self.roles = plan['sequence']['frame_roles']
@@ -37,12 +39,42 @@ class HardwareDevices:
 
     def apply_idle(self, plan):
         try:
-            self.load_timing(plan['sequence'])
+            self.send(plan)
         finally:
             self.close()
 
+    def send(self, plan, cancelled=None):
+        for camera in plan['cameras']:
+            if cancelled is not None and cancelled.is_set():
+                return
+
+            identifier = camera['profile']['adapter']
+            driver = selected_camera(identifier, self.registry)
+            self.idle_camera = driver()
+            rejected = None
+            try:
+                with self.idle_camera.open(camera):
+                    try:
+                        self.idle_camera.configure_output(camera)
+                    except Exception as error:
+                        rejected = error
+            except Exception as error:
+                slot = camera['alias']
+                message = f'{slot} camera session: {error}'
+                if rejected is not None:
+                    message = f'{rejected}. {message}'
+                raise RuntimeError(message) from error
+
+            # Only retry cleanup if the session failed to exit.
+            self.idle_camera = None
+            if rejected is not None:
+                raise rejected
+
+        if cancelled is None or not cancelled.is_set():
+            self.load_timing(plan['sequence'], cancelled)
+
     def open_camera(self, assignment):
-        adapter = self.cameras[assignment['alias']]
+        adapter = self.camera_adapters[assignment['alias']]
         stream = adapter.create_stream(assignment, self.roles, self.cancel_preparation)
         self.diagnostics[stream.slot] = getattr(stream, 'diagnostics', {})
         return stream
@@ -73,6 +105,14 @@ class HardwareDevices:
             return disarm()
 
     def close(self):
+        try:
+            return self._close_synchronizer()
+        finally:
+            if self.idle_camera is not None:
+                self.idle_camera.close()
+                self.idle_camera = None
+
+    def _close_synchronizer(self):
         if self.closed:
             return self.synchronizer.closed_status
 

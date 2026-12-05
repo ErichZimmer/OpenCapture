@@ -41,13 +41,18 @@ class PatternStream:
         self.camera.events.append(('arm', self.slot))
 
     def frame_size_bytes(self):
-        return 16 * 16
+        width, height = self.camera.size
+        return width * height * self.camera.dtype.itemsize
 
     def read(self):
         sample, role = divmod(self.order, len(self.roles))
         if sample < BenchClock.samples:
             self.order += 1
-            pixels = np.full((16, 16), self.camera.marker + role, np.uint8)
+            pixels = np.full(
+                self.camera.size[::-1],
+                self.camera.marker + role,
+                self.camera.dtype,
+            )
             return Frame(sample + 1, self.roles[role], pixels)
         if self.finished:
             return StreamEvent.DRAINED
@@ -66,6 +71,24 @@ class PatternStream:
 class PatternCamera(CameraAdapter):
     exposure_limits = (10, 1000)
     pixel_format = 'Mono8'
+    events = []
+
+    def _check_bit_depth(self, pixel_format):
+        self.pixel_format = pixel_format
+        self.dtype = np.dtype('uint8' if pixel_format == 'Mono8' else 'uint16')
+
+    def _check_resolution(self):
+        return 16, 16
+
+    def _check_roi(self, roi, resolution):
+        self.size = resolution
+        if roi is not None:
+            if roi['xEnd'] > resolution[0] or roi['yEnd'] > resolution[1]:
+                raise ValueError('X end or Y end outside the sensor.')
+            self.size = (
+                roi['xEnd'] - roi['xStart'],
+                roi['yEnd'] - roi['yStart'],
+            )
 
     @classmethod
     def scan(cls):
@@ -84,7 +107,7 @@ class PatternCamera(CameraAdapter):
         return PatternStream(self, assignment, roles)
 
     def connect(self, assignment):
-        self.events.append(('open', assignment['device_id']))
+        self.events.append(('open', assignment.get('device_id')))
         self.exposure_us = 300
 
     exposure_us = 300
@@ -93,7 +116,8 @@ class PatternCamera(CameraAdapter):
         self.exposure_us = exposure_us
 
     def preview(self):
-        return Image.new('L', (16, 16), self.marker)
+        pixels = np.full(self.size[::-1], self.marker, self.dtype)
+        return Image.fromarray(pixels)
 
     def close(self):
         self.set_exposure(300)

@@ -12,6 +12,7 @@ from uuid import uuid4
 import yaml
 
 from opencapture.__main__ import main
+from fixtures.camera_bench import PatternCamera
 from opencapture.acquisition.hardware import HardwareDevices
 from opencapture.adapters.discovery import DeviceInventory
 from opencapture.adapters.opensync import OpenSyncAdapter
@@ -112,6 +113,10 @@ class SynchronizerContractTests(unittest.TestCase):
         return url, workspace
 
     def test_import_discover_register_and_send(self):
+        self.enterContext(patch(
+            'opencapture.acquisition.hardware.selected_camera',
+            return_value=PatternCamera,
+        ))
         inventory = self.inventory.snapshot(refresh=True)
         self.assertEqual(inventory['issues'], [])
         self.assertEqual(inventory['devices'][0]['adapter'], 'bench')

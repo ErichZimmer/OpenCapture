@@ -2,6 +2,7 @@ import math
 import time
 from collections import deque
 
+import numpy as np
 from PIL import Image, ImageDraw
 
 
@@ -21,6 +22,21 @@ class FixtureRig:
         self.exposures = {camera['deviceId']: 300.0 for camera in self.cameras}
         self.limits = {device: (1.0, 1_000_000.0) for device in self.exposures}
         self.original = self.exposures.copy()
+        profiles = {
+            row['id']: row for row in workspace['opensync']['cameraProfiles']
+        }
+        self.outputs = {}
+        for camera in workspace['project']['cameras']:
+            slot = camera['slot']
+            profile = profiles[camera['profileId']]
+            bits = int(profile.get('bitDepth', 'Mono8')[4:])
+            record = workspace.get('cameraFiles', {}).get(slot, {})
+            roi = record.get('roi') or {
+                'xStart': 0, 'yStart': 0, 'xEnd': 640, 'yEnd': 384,
+            }
+            if roi['xEnd'] > 640 or roi['yEnd'] > 384:
+                raise ValueError(f'{slot}: X end or Y end outside the frame.')
+            self.outputs[camera['deviceId']] = roi, bits
 
         self.trigger_count = 0
         self.pending = deque()
@@ -42,7 +58,12 @@ class FixtureRig:
         dy = 5 * math.cos(phase) - index * 3
 
         gain = min(2.1, max(0.08, math.sqrt(self.exposures[device_id] / 300)))
-        image = Image.new('L', (640, 384), 34)
+        roi, bits = self.outputs[device_id]
+        width = roi['xEnd'] - roi['xStart']
+        height = roi['yEnd'] - roi['yStart']
+        dx -= roi['xStart']
+        dy -= roi['yStart']
+        image = Image.new('L', (width, height), 34)
         drawing = ImageDraw.Draw(image)
 
         def project(x, y):
@@ -69,7 +90,13 @@ class FixtureRig:
 
         levels = [min(255, round(value * gain)) for value in range(256)]
 
-        return image.point(levels)
+        image = image.point(levels)
+        if bits > 8:
+            pixels = np.asarray(image, dtype=np.uint16) << (bits - 8)
+            image = Image.fromarray(pixels)
+            image.info['sensorBits'] = bits
+
+        return image
 
     def start(self, mode, rate):
         self.pending.clear()
