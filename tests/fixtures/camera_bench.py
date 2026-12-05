@@ -77,8 +77,16 @@ class PatternCamera(CameraAdapter):
         self.pixel_format = pixel_format
         self.dtype = np.dtype('uint8' if pixel_format == 'Mono8' else 'uint16')
 
+    def _check_gain(self, gain_db):
+        type(self).last_gain = gain_db
+
+    def _check_binning(self, sensor, pixel):
+        type(self).last_stages = (sensor, pixel)
+        self.factor = 2 ** (sensor + pixel)
+
     def _check_resolution(self):
-        return 16, 16
+        size = 16 // self.factor
+        return size, size
 
     def _check_roi(self, roi, resolution):
         self.size = resolution

@@ -8,8 +8,10 @@ from PIL import Image, ImageDraw
 from ..validation import (
     ProjectError,
     camera_exposure,
+    check_camera_output,
     check_device_exposure,
     saved_camera_exposure,
+    saved_camera_output,
 )
 
 
@@ -51,13 +53,17 @@ class FixtureRig:
         profiles = {
             row['id']: row for row in workspace['opensync']['cameraProfiles']
         }
-        width, height = 640, 384
         self.outputs = {}
         for camera in workspace['project']['cameras']:
             slot = camera['slot']
             profile = profiles[camera['profileId']]
-            bits = int(profile.get('bitDepth', 'Mono8')[4:])
             record = workspace.get('cameraFiles', {}).get(slot, {})
+            output = saved_camera_output(record, profile)
+            check_camera_output(slot, output, profile)
+            bits = int(output['bitDepth'][4:])
+            stages = output['sensorBinning'] + output['pixelBinning']
+            factor = 2 ** stages
+            width, height = 640 // factor, 384 // factor
             roi = record.get('roi') or {
                 'xStart': 0,
                 'yStart': 0,
@@ -69,7 +75,8 @@ class FixtureRig:
             if roi['yEnd'] > height:
                 raise ProjectError(f'{slot}: Y end exceeds {height}.')
 
-            self.outputs[camera['deviceId']] = roi, bits
+            gain_db = max(-120, min(120, output['gainDb']))
+            self.outputs[camera['deviceId']] = roi, bits, factor, gain_db
 
         self.trigger_count = 0
         self.pending = deque()
@@ -88,18 +95,19 @@ class FixtureRig:
         dy = 5 * math.cos(phase) - index * 3
 
         gain = min(2.1, max(0.08, math.sqrt(self.exposures[device_id] / 300)))
-        roi, bits = self.outputs[device_id]
+        roi, bits, factor, gain_db = self.outputs[device_id]
+        gain *= 10 ** (gain_db / 20)
         width = roi['xEnd'] - roi['xStart']
         height = roi['yEnd'] - roi['yStart']
-        dx -= roi['xStart']
-        dy -= roi['yStart']
+        dx -= roi['xStart'] * factor
+        dy -= roi['yStart'] * factor
         image = Image.new('L', (width, height), 34)
         drawing = ImageDraw.Draw(image)
 
         def project(x, y):
             projected_x = 78 + x * (1 - y * 0.00024) + y * 0.12 + dx
             projected_y = 36 + y - x * 0.032 + dy
-            return projected_x, projected_y
+            return projected_x / factor, projected_y / factor
 
         corners = [
             project(0, 0),
@@ -112,7 +120,7 @@ class FixtureRig:
         for row in range(9):
             for col in range(14):
                 x, y = project(24 + 34 * col, 23 + 34 * row)
-                r = 7.3 - 0.09 * row
+                r = (7.3 - 0.09 * row) / factor
                 drawing.ellipse((x - r, y - r, x + r, y + r), fill=26)
                 if row == 4 and col == 6:
                     drawing.line((x - r * 1.8, y, x + r * 1.8, y), fill=26, width=3)

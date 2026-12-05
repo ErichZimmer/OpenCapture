@@ -163,7 +163,8 @@ installed driver. To replay an exact discovery selection, include its
 native `device_id` alongside the serial. When one driver handles two
 cameras with the same serial, give each its own `device_id`.
 
-Supported unpacked formats are Mono8, Mono10, Mono12 and Mono16.
+Choose an unpacked format declared in the camera profile. Older YAML
+profiles without a format list also allow Mono16.
 Each camera has a numbered input such as Line1 and a `rising` or
 `falling` activation edge. Give the corresponding `camera-0` through
 `camera-7` function exactly one position in the OpenSync outputs list.
@@ -235,11 +236,9 @@ those in the local `opensync.json` catalog. Within each source, an
 equipment ID must be unique in its category. V2 projects can supply all
 assigned equipment in `setupRecords` alone. Existing projects supply
 the exposure, sample timing, slot and output assignments. The browser
-plan uses a rising edge. **Profiles → Camera Profiles → Bit depth**
-selects unpacked Mono8 (default), Mono10 or Mono12. The browser uses
-the current shared camera profile, falling back to the saved profile
-if it has been removed. Explicit YAML `pixel_format` takes precedence
-over the profile and also supports Mono16. The assigned Camera Profile's
+plan uses a rising edge. The browser uses the current shared camera
+profile, falling back to the saved profile if it has been removed.
+The assigned Camera Profile's
 **Trigger input** (0–7) selects the camera line. For example, 0 freezes
 as `trigger_input: Line0`. Simulation uses Line1 for older profiles
 without a selection. Physical browser capture requires an explicit input.
@@ -247,6 +246,34 @@ without a selection. Physical browser capture requires an explicit input.
 Open **Assign Cameras** from the **Devices** menu or click a camera
 card under **Assigned Devices**. To open **Camera Parameters** for a
 slot, click its `devices/camN.json` file in the project tree.
+
+In **Profiles → Camera Profiles**, declare capabilities offline using
+the model specifications. Mono8 is required. Check Mono10 and Mono12
+only if supported. Enter finite, inclusive minimum and maximum gain in
+dB. Check each supported 2×2 stage independently. No camera is queried
+and opening a deployed profile leaves it unchanged.
+
+| Model | Bit Depth | Gain | 2×2 stages |
+| --- | --- | --- | --- |
+| acA2500-60um | Mono8, Mono10 | 0–12 dB | Pixel |
+| a2A1920-160umBAS | Mono8, Mono10, Mono12 | 0–48 dB | Sensor and Pixel |
+
+See Basler's [pixel format](https://docs.baslerweb.com/pixel-format),
+[gain](https://docs.baslerweb.com/gain) and
+[binning](https://docs.baslerweb.com/binning) tables.
+
+In **Camera Parameters**, choose **Bit Depth**, **Gain (dB)** and either
+or both supported stages. Each Reset changes only its own draft value.
+Defaults are Mono8, 0 dB (unity) and both stages off. An older device
+file without a format inherits any explicit legacy profile selection.
+If a profile no longer supports a saved value, select a supported
+value or reset that field before saving or using the camera.
+
+YAML camera entries use `pixel_format`, `gain_db`, `sensor_binning` and
+`pixel_binning`, with the same neutral defaults when omitted. The profile
+uses `bitDepths` (a list including Mono8), `minGainDb`, `maxGainDb`,
+`sensorBinning` and `pixelBinning`. Binning fields are booleans.
+Omitted gain limits allow only 0 dB. Omitted stages are unsupported.
 
 In **Camera Profiles**, set **Default exposure (µs)** and optional
 minimum and maximum limits. Both limits are inclusive. Each newly
@@ -270,15 +297,22 @@ in a YAML camera entry uses `xStart`, `yStart`, `xEnd` and `yEnd`.
 Older assignments without a camera file use the full frame.
 
 **Reset** beside the ROI heading clears only the coordinates.
-**Cancel** discards both edits. **Save** checks exposure and geometry
-and stores `exposureUs` and `roi` together without opening devices.
+**Cancel** discards the draft. **Save** checks the current profile and
+stores `exposureUs`, `bitDepth`, `gainDb`, `sensorBinning`,
+`pixelBinning` and `roi` together without opening devices.
 
 **Send** checks every camera and restores its settings before loading
-synchronizer timing.
-Capture and Sharpness check again on the camera used for acquisition.
-The adapter checks the selectable format, dimensions and increments
-and rejects any change the camera rounds. The PIV simulator has a
-2 × 2 test pattern. Calibration uses a 640 × 384 fixture.
+synchronizer timing. Capture and Sharpness check again when arming.
+GenICam disables automatic gain where available and checks gain readback
+to camera precision. Sensor uses Sum, Pixel uses FPGA Average. Each
+enabled stage halves the width and height. Together they give 4×4
+binning when the camera accepts the combination. Coordinates refer to
+this effective output. Blank ROI requests its full extent. The adapter
+checks dimensions, increments and readback before triggering. It leaves
+raw ADC settings alone and performs no software binning.
+
+The PIV simulator uses a 2 × 2 test pattern with a minimum binned size
+of 1 × 1. Calibration uses a 640 × 384 fixture before binning.
 
 Legacy scalar trigger and gate assignments select the first available
 input. Additional inputs default to disabled. When the profile has zero

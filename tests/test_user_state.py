@@ -51,6 +51,15 @@ class UserStateTests(unittest.TestCase):
             path = self.file_for(manifest, file)
             profile = read_record(path)
             self.assertEqual(profile.pop('defaultExposureUs'), 300)
+            for field in (
+                'bitDepths',
+                'minGainDb',
+                'maxGainDb',
+                'sensorBinning',
+                'pixelBinning',
+            ):
+                del profile[field]
+            profile['bitDepth'] = 'Mono10'
             write_record(path, profile)
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
             manifest['files'][file] = digest
@@ -59,6 +68,10 @@ class UserStateTests(unittest.TestCase):
         library = ProfileLibrary(state=UserState(self.root)).read()
         for profile in library['cameraProfiles']:
             self.assertEqual(profile['defaultExposureUs'], 300)
+            self.assertEqual(profile['bitDepth'], 'Mono10')
+            self.assertEqual(profile['maxGainDb'], 0)
+            self.assertFalse(profile['sensorBinning'])
+            self.assertFalse(profile['pixelBinning'])
             self.file_for(manifest, files[profile['id']])
         self.assertEqual(state.manifest(), manifest)
 

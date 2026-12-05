@@ -1,3 +1,4 @@
+import math
 import tempfile
 import time
 from collections import deque
@@ -513,6 +514,107 @@ class GenICamAdapter(CameraAdapter):
             feature.SetValue(pixel_format)
         if feature.Value != pixel_format:
             raise ValueError(f'PixelFormat did not accept {pixel_format}.')
+
+    def _feature(self, name, value, *, verify=False):
+        node = self.camera.GetNodeMap().GetNode(name)
+        if node is None:
+            raise ValueError(f'{name} is unavailable.')
+        try:
+            if not verify and node.Value != value:
+                node.SetValue(value)
+            if node.Value != value:
+                raise ValueError(f'read back {node.Value!r}')
+        except Exception as error:
+            raise ValueError(f'{name}={value}: {error}') from error
+
+    def _check_gain(self, gain_db):
+        nodes = self.camera.GetNodeMap()
+        auto = nodes.GetNode('GainAuto')
+        if auto is not None:
+            self._feature('GainAuto', 'Off')
+
+        gain = nodes.GetNode('Gain')
+        if gain is None:
+            if gain_db != 0:
+                raise ValueError('Manual Gain is unavailable.')
+            return
+        if not gain.Min <= gain_db <= gain.Max:
+            message = f'{gain_db} dB outside {gain.Min} to {gain.Max} dB.'
+            raise ValueError(message)
+
+        if gain.Value != gain_db:
+            gain.SetValue(gain_db)
+        if auto is not None:
+            self._feature('GainAuto', 'Off', verify=True)
+
+        # Float nodes may quantize without advertising an increment.
+        step = 0.1
+        if not hasattr(gain, 'HasInc') or gain.HasInc():
+            increment = getattr(gain, 'Inc', None)
+            if increment and math.isfinite(increment) and increment > 0:
+                step = increment
+        actual = gain.Value
+        if not math.isclose(actual, gain_db, abs_tol=step / 2 + 1e-6):
+            raise ValueError(f'{gain_db} dB read back {actual} dB.')
+
+    def _check_binning(self, sensor, pixel):
+        nodes = self.camera.GetNodeMap()
+        selector = nodes.GetNode('BinningSelector')
+        choices = selector.Symbolics if selector is not None else ()
+        self.stages = []
+        if 'Sensor' in choices:
+            self.stages.append(('Sensor', sensor, 'Sum'))
+        elif sensor:
+            raise ValueError('Sensor Binning is unavailable.')
+
+        if selector is None:
+            self.stages.append((None, pixel, 'Average'))
+        else:
+            regions = ('Region1', 'Region0', 'Region')
+            region = next((r for r in regions if r in choices), None)
+            if region:
+                self.stages.append((region, pixel, 'Average'))
+            elif pixel or not self.stages:
+                raise ValueError('Pixel Binning selector is unavailable.')
+
+        # Clear unwanted stages first when switching between exclusive
+        # modes. A previous crop can obstruct changing the factors.
+        self.stages.sort(key=lambda stage: stage[1])
+        for stage in self.stages:
+            self._binning_stage(*stage)
+
+    def _binning_stage(self, selector, enabled, mode, *, verify=False):
+        if selector is not None:
+            self._feature('BinningSelector', selector)
+
+        nodes = self.camera.GetNodeMap()
+        factor = 2 if enabled else 1
+        axes = ('BinningHorizontal', 'BinningVertical')
+        present = [axis for axis in axes if nodes.GetNode(axis) is not None]
+        if enabled and len(present) != 2:
+            stage = selector or 'Pixel'
+            raise ValueError(f'{stage} needs both binning axes.')
+
+        changing = any(nodes.GetNode(axis).Value != factor for axis in present)
+        if changing and not verify:
+            self._check_resolution()
+            for size in ('Width', 'Height'):
+                self._set_dimension(size, getattr(self.camera, size).Min)
+
+        for axis in present:
+            self._feature(axis, factor, verify=verify)
+        if enabled:
+            for axis in axes:
+                name = axis + 'Mode'
+                # Ace 2 sensor binning is fixed to Sum.
+                if selector == 'Sensor' and nodes.GetNode(name) is None:
+                    continue
+                self._feature(name, mode, verify=verify)
+
+    def _verify_binning(self):
+        # Setting one stage may invalidate another on the same device.
+        for stage in self.stages:
+            self._binning_stage(*stage, verify=True)
 
     def _set_dimension(self, name, value):
         try:

@@ -37,7 +37,25 @@
 
 .oc-dialog-body { padding: 16px 20px; }
 .oc-roi { --modal-width: min(480px, calc(100vw - 32px)); }
-.oc-roi .oc-dialog-body { display: grid; gap: 14px; }
+.oc-roi::part(body) { overflow-y: auto; }
+.oc-roi .oc-dialog-body { display: grid; gap: 8px; }
+.oc-roi .oc-camera-parameter {
+    display: grid;
+    grid-template-columns: 1fr minmax(0, 1fr) auto;
+    gap: 8px;
+    align-items: center;
+    padding-block: 6px;
+}
+.oc-roi .oc-camera-parameter > h3 { margin: 0; }
+.oc-camera-choice { display: inline-flex; align-items: center; gap: 6px; }
+.oc-profiles .oc-camera-choice { margin: 3px 16px 3px 0; }
+.oc-dialog .oc-camera-choice input[type='checkbox'] {
+    width: 18px;
+    height: 18px;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+}
 .oc-roi-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .oc-roi .oc-message { margin: 0; overflow-wrap: anywhere; }
 .oc-dialog-actions { display: flex; align-items: center; justify-content: flex-end; gap: 10px; padding: 13px 20px; background: #fcfdff; }

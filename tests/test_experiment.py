@@ -624,6 +624,37 @@ class ExperimentTests(unittest.TestCase):
                     self.assertEqual(capture['start'], start)
                     self.assertEqual(capture['on_overtrigger'], 'continue')
 
+    def test_output_defaults_and_profile_limits_in_yaml(self):
+        camera = self.document['cameras'][0]
+        camera['profile'].update(
+            bitDepths=['Mono8', 'Mono10'],
+            minGainDb=0,
+            maxGainDb=12,
+            pixelBinning=True,
+        )
+        del camera['pixel_format']
+        resolved = self.resolve().as_dict()['cameras'][0]
+        self.assertEqual(resolved['pixel_format'], 'Mono8')
+        self.assertEqual(resolved['gain_db'], 0)
+        self.assertFalse(resolved['sensor_binning'])
+        self.assertFalse(resolved['pixel_binning'])
+
+        camera.update(pixel_format='Mono10', gain_db=2.25, pixel_binning=True)
+        resolved = self.resolve().as_dict()['cameras'][0]
+        self.assertEqual(resolved['gain_db'], 2.25)
+        self.assertTrue(resolved['pixel_binning'])
+        for key, value in (
+            ('gain_db', 12.1),
+            ('gain_db', True),
+            ('pixel_format', 'Mono12'),
+            ('sensor_binning', True),
+            ('pixel_binning', 1),
+        ):
+            with self.subTest(key=key, value=value):
+                self.document['cameras'][0] = {**camera, key: value}
+                with self.assertRaisesRegex(ProjectError, 'cam7'):
+                    self.resolve()
+
     def test_eight_slots_with_individual_pixel_formats_and_inputs(self):
         prototype = self.document['cameras'][0]
         formats = ('Mono8', 'Mono10', 'Mono12', 'Mono16')

@@ -61,6 +61,11 @@ restored = read_frame(path)
 uncompressed grayscale image and preserves the original sample values,
 including higher-depth samples in their 16-bit container. TIFF tag 270 (ImageDescription) contains JSON with the frame's index fields and the requested pixel format.
 
+The resolved experiment records each camera's requested `pixel_format`,
+`gain_db`, `sensor_binning`, `pixel_binning` and optional `roi`.
+Dimensions refer to the output after camera binning. The TIFF writer
+does not bin or rescale the samples.
+
 ## Frame identity and filenames
 
 The capture controller supplies each frame's assigned slot, acquisition

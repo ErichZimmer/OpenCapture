@@ -16,15 +16,18 @@ from filelock import Timeout
 from ..profiles.definitions import PROFILE_TYPES
 from ..validation import (
     ACQUISITION_DEFAULTS,
+    OUTPUT_FIELDS,
     SETTINGS,
     ProjectError,
     acquisition_settings,
     camera_exposure,
+    check_camera_output,
     camera_roi,
     catalog_index,
     object_fields,
     saved_acquisition_settings,
     saved_camera_exposure,
+    saved_camera_output,
     settings_changes,
 )
 from .assignments import (
@@ -191,10 +194,12 @@ def camera_files(folder, cameras, reader=read_record):
             message = f'{slot}.json does not match the assigned camera.'
             raise ProjectError(message, 409)
 
-        object_fields(record, (*identity, 'roi', 'exposureUs'), ('roi',))
+        allowed = (*identity, 'roi', 'exposureUs', *OUTPUT_FIELDS)
+        object_fields(record, allowed, ('roi',))
         if 'exposureUs' in record:
             camera_exposure(record['exposureUs'], f'{slot} exposure')
         camera_roi(record['roi'], slot)
+        check_camera_output(slot, saved_camera_output(record, {}))
         records[slot] = record
 
     return records
@@ -228,6 +233,7 @@ def write_camera_files(folder, before, after, rollback):
 def _camera_file(camera, profile, record):
     return {
         **camera,
+        **saved_camera_output(record, profile),
         'roi': record.get('roi'),
         'exposureUs': saved_camera_exposure(record, profile),
     }
@@ -739,7 +745,7 @@ class ProjectStore:
                 }
             elif section == 'roi':
                 fields = ('slot', 'deviceId', 'bounds', 'exposureUs')
-                object_fields(changes, fields, fields)
+                object_fields(changes, (*fields, *OUTPUT_FIELDS), fields)
                 for camera in project['cameras']:
                     if (camera.slot, camera.device_id) == (
                         changes['slot'], changes['deviceId']
@@ -754,20 +760,46 @@ class ProjectStore:
                     f'{camera.slot} exposure',
                     profile,
                 )
+                record = {**before.get(camera.slot, {}), **changes}
+                output = saved_camera_output(record, profile)
+                check_camera_output(camera.slot, output, profile)
+
+                # Keep the profile used to validate this choice available
+                # when exporting or reopening without the shared library.
+                saved = project.setdefault('setupRecords', {})
+                profiles = saved.setdefault('cameraProfiles', [])
+                snapshot = dict(profile)
+                snapshot.pop('archived', None)
+                profiles[:] = [
+                    row for row in profiles if row['id'] != camera.profile_id
+                ]
+                profiles.append(snapshot)
+
                 after[camera.slot] = {
                     **camera.as_record(),
+                    **output,
                     'roi': camera_roi(changes['bounds'], camera.slot),
                     'exposureUs': exposure,
                 }
             else:
+                previous = {}
+                if section == 'cameras':
+                    for camera in project['cameras']:
+                        old = ids['cameraProfiles'][camera.profile_id]
+                        record = before.get(camera.slot, {})
+                        previous[camera.device_id] = {
+                            **record,
+                            **saved_camera_output(record, old),
+                        }
+
                 self._update_assignment(identifier, folder, section, workspace, ids, body)
                 if section == 'cameras':
-                    previous = {
-                        row['deviceId']: row for row in before.values()
-                    }
                     after = {}
                     for camera in project['cameras']:
-                        record = previous.get(camera.device_id, {})
+                        record = previous.get(
+                            camera.device_id,
+                            {'bitDepth': 'Mono8'},
+                        )
                         profile = ids['cameraProfiles'][camera.profile_id]
                         assigned = _camera_file(
                             camera.as_record(),

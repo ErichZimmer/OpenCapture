@@ -170,6 +170,11 @@
   "cameraProfiles": [
     {
       "id": "camera-a2a1920-160umbas",
+      "bitDepths": ["Mono8", "Mono10", "Mono12"],
+      "minGainDb": 0,
+      "maxGainDb": 48,
+      "sensorBinning": true,
+      "pixelBinning": true,
       "name": "a2a1920-160umBAS",
       "adapter": "genicam",
       "triggerDelayUs": 17,
@@ -184,6 +189,11 @@
     },
     {
       "id": "camera-aca2500-60um",
+      "bitDepths": ["Mono8", "Mono10"],
+      "minGainDb": 0,
+      "maxGainDb": 12,
+      "sensorBinning": false,
+      "pixelBinning": true,
       "name": "acA2500-60um",
       "adapter": "genicam",
       "triggerDelayUs": 17,

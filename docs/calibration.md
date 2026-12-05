@@ -70,9 +70,10 @@ tree. Older datasets remain browsable there without migration.
 Run the installed app with the hardware extra and use the project's
 camera profiles, GPIO trigger inputs, synchronizer registration, and
 output assignments. Each slot uses the adapter in its camera profile for
-preview and Single exposure capture. Preview and
-capture use the profile’s **Bit depth** and the **Region of interest**
-saved in the slot’s project file under `devices`. See the
+preview and Single exposure capture. Both use the slot's saved
+**Exposure (µs)**, **Bit Depth**, **Gain (dB)**, **Sensor Binning**,
+**Pixel Binning** and **Region of interest**. Edit these together in
+Camera Parameters. ROI coordinates refer to the binned output. See the
 [camera settings](experiment-yaml.md) for the coordinate convention.
 The selected
 synchronizer adapter programs the camera outputs and
