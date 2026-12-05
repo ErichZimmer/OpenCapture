@@ -1,4 +1,4 @@
-import {button, element, field, input} from './controls.js';
+import {button, element, field, input, region} from './controls.js';
 import {addSaveActions, createDialog} from './dialog.js';
 
 const bounds = [
@@ -19,7 +19,7 @@ export async function showRegion(workspace, slot, save, trigger) {
     }
 
     const roi = workspace.cameraFiles[slot]?.roi;
-    const dialog = await createDialog(`Region of interest · ${slot}`, 'roi', trigger);
+    const dialog = await createDialog(`Camera Parameters · ${slot}`, 'roi', trigger);
     const grid = element('div', 'oc-two-columns');
     const controls = {};
     for (const [key, label] of bounds) {
@@ -30,9 +30,10 @@ export async function showRegion(workspace, slot, save, trigger) {
         grid.append(field(label, control));
     }
 
-    const hint = 'Coordinates start at zero in the top-left corner. Ends are exclusive. '
-        + 'Leave all four blank for the full frame.';
-    dialog.body.append(element('p', 'oc-message', camera.deviceId), grid, element('p', 'oc-message', hint));
+    const section = region('Region of interest');
+    const hint = 'Coordinates start at zero in the top-left corner. Leave all four blank for the full frame.';
+    section.append(grid, element('p', 'oc-message', hint));
+    dialog.body.append(element('p', 'oc-message', camera.deviceId), section);
 
     function clearRegion() {
         for (const control of Object.values(controls)) {

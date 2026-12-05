@@ -452,9 +452,20 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     );
     await projectSlot.selectOption('cam0');
     await save(cameras, 'Save Assignments');
-    await cameraEntry.waitFor();
+
+    await page.locator('#assigned-devices').getByRole('button', {name: /cam0/}).click();
+    await cameras.getByRole('heading', {name: /^Assign Cameras$/}).waitFor();
+    await save(cameras, 'Cancel');
+
+    assert.equal(await cameraEntry.getAttribute('title'), 'Open Camera Parameters for cam0');
     await cameraEntry.click();
     const region = page.locator('html-import.oc-roi');
+    await region.getByRole('heading', {name: /^Camera Parameters · cam0$/}).waitFor();
+    await region.getByRole('heading', {name: /^Region of interest$/}).waitFor();
+    const hint = 'Coordinates start at zero in the top-left corner. Leave all four blank for the full frame.';
+    await region.getByText(hint, {exact: true}).waitFor();
+    assert.equal(await region.getByRole('spinbutton').count(), 4);
+
     await region.getByLabel('X start').fill('0');
     await region.getByRole('button', {name: 'Save'}).click();
     const error = page.locator('html-import.oc-error');

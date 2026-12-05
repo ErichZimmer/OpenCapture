@@ -49,7 +49,7 @@ function renderDeviceFiles(list, cameras, synchronizer) {
     }
 
     for (const {slot} of cameras) {
-        addFile(slot, `${slot}.json`, 'roi', `Edit region of interest for ${slot}`);
+        addFile(slot, `${slot}.json`, 'roi', `Open Camera Parameters for ${slot}`);
     }
 
     if (synchronizer) {

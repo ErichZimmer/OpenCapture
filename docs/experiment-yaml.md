@@ -244,9 +244,11 @@ over the profile and also supports Mono16. The assigned Camera Profile's
 as `trigger_input: Line0`. Simulation uses Line1 for older profiles
 without a selection. Physical browser capture requires an explicit input.
 
-Assign cameras through **Devices → Assign Cameras**. Click
-`devices/cam0.json` (or another slot) in the project tree to edit that
-camera's **Region of interest**. X and Y start at zero in the top-left
+Open **Assign Cameras** from the **Devices** menu or click a camera
+card under **Assigned Devices**. To open **Camera Parameters** for a
+slot, click its `devices/camN.json` file in the project tree.
+
+Under **Region of interest**, X and Y start at zero in the top-left
 corner. X end and Y end are exclusive. Enter four nonnegative integers
 or clear all four to request the full frame. The same optional `roi`
 in a YAML camera entry uses `xStart`, `yStart`, `xEnd` and `yEnd`.
