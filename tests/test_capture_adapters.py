@@ -171,16 +171,20 @@ class AdapterTests(unittest.TestCase):
     def test_known_opensync_triggers_time_out_even_if_no_camera_saw_an_edge(self):
         workspace = {
             'project': {
-                'cameras': [{'slot': 'cam0', 'deviceId': 'left'}],
+                'cameras': [{'slot': 'cam0', 'deviceId': 'left', 'profileId': 'p'}],
                 'synchronizer': {'deviceId': 'timer'},
             },
-            'opensync': {'cameraDevices': [{'id': 'left', 'serial': '123'}]},
+            'opensync': {
+                'cameraDevices': [{'id': 'left', 'serial': '123'}],
+                'cameraProfiles': [{'id': 'p'}],
+            },
         }
         camera, sync = Mock(), Mock()
         camera.poll_trigger_group.return_value = None
         camera.drain_trigger_groups.return_value = ()
         rig = HardwareCaptureRig(workspace, camera, sync)
         camera.exposures.return_value = {'left': 300}
+        camera.exposure_limits.return_value = {'left': (10, 1000)}
         sync.supports_trigger = True
         sync.rate_limits.return_value = (0.1, 30)
         rig.open()

@@ -19,9 +19,12 @@ from ..validation import (
     SETTINGS,
     ProjectError,
     acquisition_settings,
+    camera_exposure,
     camera_roi,
     catalog_index,
     object_fields,
+    saved_acquisition_settings,
+    saved_camera_exposure,
     settings_changes,
 )
 from .assignments import (
@@ -188,7 +191,9 @@ def camera_files(folder, cameras, reader=read_record):
             message = f'{slot}.json does not match the assigned camera.'
             raise ProjectError(message, 409)
 
-        object_fields(record, (*identity, 'roi'), ('roi',))
+        object_fields(record, (*identity, 'roi', 'exposureUs'), ('roi',))
+        if 'exposureUs' in record:
+            camera_exposure(record['exposureUs'], f'{slot} exposure')
         camera_roi(record['roi'], slot)
         records[slot] = record
 
@@ -220,8 +225,27 @@ def write_camera_files(folder, before, after, rollback):
             rollback.callback(path.unlink)
 
 
+def _camera_file(camera, profile, record):
+    return {
+        **camera,
+        'roi': record.get('roi'),
+        'exposureUs': saved_camera_exposure(record, profile),
+    }
+
+
 def _workspace_record(workspace):
-    return {**workspace, 'project': project_record(workspace['project'])}
+    project = project_record(workspace['project'])
+    profiles = {
+        row['id']: row for row in workspace['opensync']['cameraProfiles']
+    }
+    files = {}
+    for camera in project['cameras']:
+        slot = camera['slot']
+        profile = profiles[camera['profileId']]
+        record = workspace['cameraFiles'].get(slot, {})
+        files[slot] = _camera_file(camera, profile, record)
+
+    return {**workspace, 'project': project, 'cameraFiles': files}
 
 
 class ProjectStore:
@@ -408,7 +432,9 @@ class ProjectStore:
             settings_changes(settings)
 
             if 'acquisition' in project:
-                acquisition_settings(project['acquisition'])
+                project['acquisition'] = saved_acquisition_settings(
+                    project['acquisition'],
+                )
 
             project['synchronizer'] = read_synchronizer_assignment(
                 project['synchronizer'], ids, allow_legacy_inputs=True,
@@ -589,9 +615,11 @@ class ProjectStore:
             if sample_frames:
                 write_record(stage / 'opensync.json', self.default_definitions)
                 (stage / 'devices').mkdir()
+                profiles = catalog_index(self.default_definitions)['cameraProfiles']
                 for camera in project['cameras']:
                     path = stage / 'devices' / (camera['slot'] + '.json')
-                    write_record(path, {**camera, 'roi': None})
+                    profile = profiles[camera['profileId']]
+                    write_record(path, _camera_file(camera, profile, {}))
 
             self._publish(stage, destination, identifier)
 
@@ -678,6 +706,16 @@ class ProjectStore:
                 )
                 raise ProjectError(message, 409)
 
+            if section in ('roi', 'cameras', 'synchronizer'):
+                current = workspace['profileRevision']
+                revision = body.get('profileRevision', current)
+                if type(revision) is not int or revision != current:
+                    message = (
+                        'The profile library changed. '
+                        'Reopen the window to load the latest profiles.'
+                    )
+                    raise ProjectError(message, 409)
+
             before = workspace['cameraFiles']
             after = before.copy()
             changes = body[section]
@@ -700,7 +738,7 @@ class ProjectStore:
                     'sendLive': False,
                 }
             elif section == 'roi':
-                fields = ('slot', 'deviceId', 'bounds')
+                fields = ('slot', 'deviceId', 'bounds', 'exposureUs')
                 object_fields(changes, fields, fields)
                 for camera in project['cameras']:
                     if (camera.slot, camera.device_id) == (
@@ -710,23 +748,40 @@ class ProjectStore:
                 else:
                     raise ProjectError('The camera assignment changed.', 409)
 
+                profile = ids['cameraProfiles'][camera.profile_id]
+                exposure = camera_exposure(
+                    changes['exposureUs'],
+                    f'{camera.slot} exposure',
+                    profile,
+                )
                 after[camera.slot] = {
                     **camera.as_record(),
                     'roi': camera_roi(changes['bounds'], camera.slot),
+                    'exposureUs': exposure,
                 }
             else:
                 self._update_assignment(identifier, folder, section, workspace, ids, body)
                 if section == 'cameras':
-                    crops = {
-                        row['deviceId']: row['roi'] for row in before.values()
+                    previous = {
+                        row['deviceId']: row for row in before.values()
                     }
-                    after = {
-                        camera.slot: {
-                            **camera.as_record(),
-                            'roi': crops.get(camera.device_id),
-                        }
-                        for camera in project['cameras']
-                    }
+                    after = {}
+                    for camera in project['cameras']:
+                        record = previous.get(camera.device_id, {})
+                        profile = ids['cameraProfiles'][camera.profile_id]
+                        assigned = _camera_file(
+                            camera.as_record(),
+                            profile,
+                            record,
+                        )
+                        if 'exposureUs' not in record:
+                            camera_exposure(
+                                assigned['exposureUs'],
+                                'Default exposure',
+                                profile,
+                            )
+
+                        after[camera.slot] = assigned
 
             project['revision'] += 1
             path = contained_path(folder, 'project.json')
@@ -741,18 +796,6 @@ class ProjectStore:
             return _workspace_record(saved)
 
     def _update_assignment(self, identifier, folder, section, workspace, ids, body):
-        if 'profileRevision' in body:
-            profile_revision = body['profileRevision']
-            if (
-                type(profile_revision) is not int
-                or profile_revision != workspace['profileRevision']
-            ):
-                message = (
-                    'The profile library changed. '
-                    'Reopen the assignment to load the latest profiles.'
-                )
-                raise ProjectError(message, 409)
-
         project = workspace['project']
         changes = body[section]
         registration_only = False

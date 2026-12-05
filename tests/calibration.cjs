@@ -29,6 +29,22 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     const cameras = [...current.cameras, {deviceId: 'camera-device-02', profileId: 'camera-a2a1920-160umbas', slot: 'cam1'}];
     const updated = await page.request.put(projectUrl + '/cameras', {data: {revision: current.revision, cameras}});
     assert.ok(updated.ok());
+    const workspace = await updated.json();
+    const configured = await page.request.put(
+        projectUrl + '/roi',
+        {
+            data: {
+                revision: workspace.project.revision,
+                roi: {
+                    slot: 'cam1',
+                    deviceId: 'camera-device-02',
+                    bounds: null,
+                    exposureUs: 550
+                }
+            }
+        }
+    );
+    assert.ok(configured.ok());
 
     await page.clock.install();
     await page.goto(host.url);
@@ -89,12 +105,7 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     assert.equal(await rate.inputValue(), '1');
     assert.equal(await groupRows.count(), 0);
     await camera.selectOption('cam1');
-    await exposure.fill('550');
-    await exposure.press('Tab');
-    await camera.selectOption('cam0');
-    assert.equal(await exposure.inputValue(), '300');
-    await camera.selectOption('cam1');
-    assert.equal(await exposure.inputValue(), '550');
+    assert.equal(await exposure.count(), 0);
     await rate.fill('3');
     await rate.press('Tab');
 
@@ -148,7 +159,6 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     await camera.selectOption('cam1');
     await image.waitFor();
     assert.notEqual(await image.getAttribute('src'), firstSource);
-    assert.equal(await exposure.inputValue(), '550');
 
     if (process.env.OPENCAPTURE_SCREENSHOTS) {
         await mkdir(process.env.OPENCAPTURE_SCREENSHOTS, {recursive: true});
@@ -239,7 +249,6 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     await dialog.getByRole('button', {name: 'Live Preview'}).click();
     assert.ok(await retain.isChecked());
     assert.equal(await groupRows.count(), count);
-    assert.equal(await exposure.inputValue(), '300');
     await dialog.getByRole('button', {name: 'Exit'}).click();
     await dialog.waitFor({state: 'detached'});
     await page.route('**/calibration/*', function disconnect(route) {
@@ -264,9 +273,8 @@ test('calibration preview, timed and triggered groups, review, removal and confi
         return reply.json();
     }
 
-    const session = await captureAction('');
+    await captureAction('');
     await captureAction('/settings', {
-        exposures: session.exposures,
         z: 2,
         units: 'mm'
     });

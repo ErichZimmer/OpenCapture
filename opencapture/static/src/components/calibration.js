@@ -37,7 +37,6 @@ export async function showCalibration(projectId, trigger) {
     const timings = dialog.body.querySelectorAll('[name="cal-timing"]');
     const retain = dialog.body.querySelector('#cal-retain');
     const rate = dialog.body.querySelector('#cal-rate');
-    const exposure = dialog.body.querySelector('#cal-exposure');
     const z = dialog.body.querySelector('#cal-z');
     const units = dialog.body.querySelector('#cal-units');
     const camera = dialog.body.querySelector('#cal-camera');
@@ -75,7 +74,6 @@ export async function showCalibration(projectId, trigger) {
     let polling = false;
 
     let settingsWrite = Promise.resolve();
-    const exposures = {};
 
     function post(action, data = {}) {
         return request(base + '/' + action, 'POST', data);
@@ -107,12 +105,6 @@ export async function showCalibration(projectId, trigger) {
         const entry = entries.find(function matches(item) {
             return item.slot === slot;
         });
-
-        const bounds = entry && snapshot.limits[entry.deviceId];
-        if (bounds) {
-            [exposure.min, exposure.max] = bounds;
-        }
-        exposure.value = group ? entry?.exposureUs ?? '' : exposures[entry?.deviceId] ?? '';
 
         title.textContent = group ? captureLabel(group.number) : 'Live Preview';
         const source = dialog.body.querySelector('[data-role="source"]');
@@ -190,7 +182,6 @@ export async function showCalibration(projectId, trigger) {
         retain.checked = snapshot.retain;
         rate.closest('label').hidden = timing === 'triggered';
         rate.disabled = running;
-        exposure.disabled = running || selected !== null || !camera.value;
 
         back.disabled = offline || selected === null;
         remove.disabled = running || selected === null || reviewingSaved;
@@ -219,11 +210,14 @@ export async function showCalibration(projectId, trigger) {
             throw new Error('Enter a numeric Z position or leave it blank.');
         }
 
-        return {exposures, z: z.value === '' ? null : z.valueAsNumber, units: units.value};
+        return {
+            z: z.value === '' ? null : z.valueAsNumber,
+            units: units.value
+        };
     }
 
     async function applySettings() {
-        const draft = structuredClone(settings());
+        const draft = settings();
         const saved = settingsWrite.then(function saveInOrder() {
             return post('settings', draft);
         });
@@ -232,14 +226,7 @@ export async function showCalibration(projectId, trigger) {
             // The caller reports this failure. A corrected draft can still be saved.
         });
 
-        const fresh = await saved;
-        for (const [device, requested] of Object.entries(draft.exposures)) {
-            if (exposures[device] === requested) {
-                exposures[device] = fresh.exposures[device];
-            }
-        }
-
-        return fresh;
+        return saved;
     }
 
     async function run(action, focus) {
@@ -435,14 +422,6 @@ export async function showCalibration(projectId, trigger) {
         render();
     });
 
-    exposure.addEventListener('change', function changeExposure() {
-        const item = snapshot.cameras.find(function forSlot(entry) {
-            return entry.slot === camera.value;
-        });
-        exposures[item.deviceId] = exposure.valueAsNumber;
-        persistField(exposure);
-    });
-
     async function persistField(control) {
         const revision = version;
         try {
@@ -635,7 +614,6 @@ export async function showCalibration(projectId, trigger) {
             snapshot = {
                 state: 'idle',
                 groups: [],
-                limits: {},
                 cameras: []
             };
             dialog.body.querySelector('.cal-settings').inert = true;
@@ -643,8 +621,6 @@ export async function showCalibration(projectId, trigger) {
             await showError('Acquisition unavailable', error, exit);
             return;
         }
-
-        Object.assign(exposures, snapshot.exposures);
 
         liveSlot = snapshot.cameras[0]?.slot;
 

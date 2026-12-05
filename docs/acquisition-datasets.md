@@ -1,6 +1,10 @@
 # Acquisition TIFFs and frame index
 
-Open **Acquisition → PIV Images** to configure the current project.
+Set each camera's **Exposure (µs)** in **Camera Parameters** by opening
+its `devices/camN.json` in the project tree. The run's `experiment.yaml`
+records each value in `cameras[].exposure_us`.
+
+Open **Acquisition → PIV Images** to set interframe time and run options.
 **Save** stores the settings, including the Start selector, in
 `project.json` and works without assigned devices. **Send** also
 sends settings to the assigned synchronizer. With **Save TIFFs** selected,

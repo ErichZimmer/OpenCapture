@@ -1,7 +1,9 @@
 from ..validation import (
     ADAPTER_ID,
+    DEFAULT_EXPOSURE_US,
     MAX_PROFILE_CHANNELS,
     ProjectError,
+    camera_exposure,
     check_trigger_limits,
     object_fields,
 )
@@ -21,6 +23,7 @@ CAMERA_VALUES = (
     'minInterframeUs',
     'minExposureUs',
     'maxExposureUs',
+    'defaultExposureUs',
     'maxFrameRateHz',
 )
 CHANNEL_COUNTS = ('outputChannels', 'triggerChannels', 'gateChannels')
@@ -50,7 +53,7 @@ def parse_profile_record(category, record):
         raise ProjectError('Invalid profile ID.', 409)
 
     fields = {key: value for key, value in record.items() if key != 'id'}
-    return parse_profile(category, fields, record['id'])
+    return parse_profile(category, fields, record['id'], reading=True)
 
 
 def check_profile_record(category, record):
@@ -80,7 +83,7 @@ def _check_limits(source, low, high):
         raise ProjectError(f'{low} cannot exceed {high}.')
 
 
-def parse_profile(category, payload, identifier):
+def parse_profile(category, payload, identifier, *, reading=False):
     if category not in PROFILE_TYPES:
         raise ProjectError('Unknown profile type.', 404)
     if not isinstance(payload, dict):
@@ -102,7 +105,7 @@ def parse_profile(category, payload, identifier):
     if category == 'profiles':
         return _synchronizer_profile(payload, identifier, name, adapter_id)
 
-    return _camera_profile(payload, identifier, name, adapter_id)
+    return _camera_profile(payload, identifier, name, adapter_id, reading)
 
 
 def current_trigger_profile(saved, profiles):
@@ -145,11 +148,26 @@ def _synchronizer_profile(payload, identifier, name, adapter):
     )
 
 
-def _camera_profile(payload, identifier, name, adapter):
+def _camera_profile(payload, identifier, name, adapter, reading):
     fields = ('name', 'adapter', 'triggerInput', 'bitDepth', *CAMERA_VALUES)
     object_fields(payload, fields, ('adapter',))
     _check_numbers(payload, CAMERA_VALUES)
     _check_limits(payload, 'minExposureUs', 'maxExposureUs')
+
+    if not reading:
+        for key in ('minExposureUs', 'maxExposureUs'):
+            limit = payload.get(key)
+            if limit is not None and (type(limit) is not int or limit < 1):
+                message = f'{key} must be positive whole µs or blank.'
+                raise ProjectError(message)
+
+    # A legacy range may exclude 300. Check the actual camera setting
+    # against that range without invalidating an independent YAML exposure.
+    default = camera_exposure(
+        payload.get('defaultExposureUs', DEFAULT_EXPOSURE_US),
+        'Default exposure',
+        None if reading else payload,
+    )
 
     depth = payload.get('bitDepth', 'Mono8')
     if depth not in ('Mono8', 'Mono10', 'Mono12'):
@@ -174,6 +192,7 @@ def _camera_profile(payload, identifier, name, adapter):
         min_interframe_us=payload.get('minInterframeUs'),
         min_exposure_us=payload.get('minExposureUs'),
         max_exposure_us=payload.get('maxExposureUs'),
+        default_exposure_us=default,
         max_frame_rate_hz=payload.get('maxFrameRateHz'),
     )
 

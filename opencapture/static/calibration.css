@@ -28,7 +28,7 @@
 .cal-kinds label { display: flex; gap: 5px; align-items: center; }
 .cal-save { margin-inline-start: auto; }
 .oc-calibration .cal-save input[type="checkbox"] { width: 17px; height: 17px; min-height: 0; margin: 0; padding: 0; accent-color: var(--oc-blue); }
-.cal-fields { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 10px; }
+.cal-fields { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 10px; }
 .cal-status { margin-right: auto; color: var(--oc-muted); font-size: 13px; }
 @media (max-width: 580px), (max-width: 680px) and (orientation: portrait) {
     .cal-layout { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) auto; }

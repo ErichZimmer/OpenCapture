@@ -43,6 +43,25 @@ class UserStateTests(unittest.TestCase):
         self.assertNotIn("manifest.json", manifest["files"])
         self.assertFalse((self.root / "profiles" / "catalog.json").exists())
 
+    def test_deployed_camera_profile_without_default_is_read_only(self):
+        state = UserState(self.root)
+        manifest = state.manifest()
+        files = manifest['profiles']['camera']
+        for file in files.values():
+            path = self.file_for(manifest, file)
+            profile = read_record(path)
+            self.assertEqual(profile.pop('defaultExposureUs'), 300)
+            write_record(path, profile)
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            manifest['files'][file] = digest
+        write_record(self.root / 'manifest.json', manifest)
+
+        library = ProfileLibrary(state=UserState(self.root)).read()
+        for profile in library['cameraProfiles']:
+            self.assertEqual(profile['defaultExposureUs'], 300)
+            self.file_for(manifest, files[profile['id']])
+        self.assertEqual(state.manifest(), manifest)
+
     def test_bootstrap_indexes_other_app_data_already_in_the_tree(self):
         logs = self.root / "logs"
         logs.mkdir(parents=True)

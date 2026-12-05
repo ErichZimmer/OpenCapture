@@ -103,6 +103,7 @@ class PatternCamera(CameraAdapter):
         }], []
 
     def create_stream(self, assignment, roles, cancelled=None):
+        type(self).stream_exposure = assignment['exposure_us']
         self.events.append(('stream', assignment['device_id'], tuple(roles)))
         return PatternStream(self, assignment, roles)
 
@@ -116,11 +117,13 @@ class PatternCamera(CameraAdapter):
         self.exposure_us = exposure_us
 
     def preview(self):
+        type(self).preview_exposure = self.exposure_us
         pixels = np.full(self.size[::-1], self.marker, self.dtype)
         image = Image.fromarray(pixels)
         image.info['sensorBits'] = int(self.pixel_format.removeprefix('Mono'))
         return image
 
     def close(self):
+        type(self).closing_exposure = self.exposure_us
         self.set_exposure(300)
         self.events.append(('close session', self.exposure_us))

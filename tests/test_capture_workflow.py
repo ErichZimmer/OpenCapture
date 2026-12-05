@@ -55,6 +55,19 @@ class CaptureWorkflowTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.data)
         self.revision = response.get_json()['project']['revision']
 
+    def set_exposure(self, slot, device, exposure):
+        response = self.client.put(self.project + '/roi', json={
+            'revision': self.revision,
+            'roi': {
+                'slot': slot,
+                'deviceId': device,
+                'bounds': None,
+                'exposureUs': exposure,
+            },
+        })
+        self.assertEqual(response.status_code, 200, response.json)
+        self.revision = response.json['project']['revision']
+
     def start(self, **options):
         url = self.project + '/capture/' + str(uuid4())
         response = self.client.post(url, json={'revision': self.revision, **options})
@@ -258,6 +271,7 @@ class CaptureWorkflowTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.data)
         self.revision = response.get_json()['project']['revision']
 
+        self.set_exposure('cam1', peer['id'], 390)
         assignment = project['synchronizer']
         index = assignment['outputs'].index('unassigned')
         assignment['outputs'][index] = 'camera-1'
@@ -276,6 +290,9 @@ class CaptureWorkflowTests(unittest.TestCase):
         self.assertEqual(status['completed_samples'], 2)
         self.assertEqual([row['received'] for row in status['cameras']], [4, 4])
         folder = Path(status['output_directory'])
+        plan = yaml.safe_load((folder / 'experiment.yaml').read_bytes())
+        exposures = [camera['exposure_us'] for camera in plan['cameras']]
+        self.assertEqual(exposures, [300, 390])
         self.assertEqual(list(folder.rglob('*.tif')), [])
 
         review = self.client.get(url + '/review').get_json()
@@ -410,7 +427,7 @@ class CaptureWorkflowTests(unittest.TestCase):
 
         del self.settings['onOvertrigger']
         del self.settings['keepIncompleteCapture']
-        self.settings['exposureUs'] = 350
+        self.settings['interframeUs'] = 350
         self.save()
         project = self.client.get(self.project).get_json()['project']
         self.assertEqual(project['acquisition']['onOvertrigger'], 'continue')
@@ -788,8 +805,7 @@ class CaptureWorkflowTests(unittest.TestCase):
         definitions = json.loads(catalog.read_bytes())
         definitions['cameraProfiles'][0].update(blindTimeUs=100_000, maxExposureUs=500_000)
         catalog.write_text(json.dumps(definitions), encoding='utf-8')
-        self.settings.update(exposureUs=500_000)
-        self.save()
+        self.set_exposure('cam0', 'camera-device-01', 500_000)
 
         url = self.start(focus_camera='cam0')
         try:

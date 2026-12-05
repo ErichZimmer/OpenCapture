@@ -257,7 +257,6 @@ export function mountWorkspace(element, actions) {
     const form = document.querySelector('#sample-capture');
     const controls = form.elements;
     const acquisitionNumbers = {
-        exposureUs: controls.namedItem('exposure'),
         interframeUs: controls.namedItem('spacing'),
         pulseEnergyPercent: controls.namedItem('energy'),
         sampleCount: controls.namedItem('samples'),

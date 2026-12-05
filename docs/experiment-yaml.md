@@ -248,14 +248,33 @@ Open **Assign Cameras** from the **Devices** menu or click a camera
 card under **Assigned Devices**. To open **Camera Parameters** for a
 slot, click its `devices/camN.json` file in the project tree.
 
+In **Camera Profiles**, set **Default exposure (µs)** and optional
+minimum and maximum limits. Both limits are inclusive. Each newly
+assigned device starts with its profile default. Both shipped Basler
+profiles default to 300 µs.
+
+In **Camera Parameters**, set **Exposure (µs)** for this camera.
+Its **Reset** restores the current profile default. Saved values follow
+the device across slot changes and survive edits to the profile default.
+PIV, Sharpness and calibration use the saved value. In YAML, set
+`cameras[].exposure_us` independently for each camera.
+
+Older profiles without a default use 300 µs. A missing camera exposure
+uses the assigned profile default. Opening a project leaves its files
+unchanged and ignores any old shared acquisition exposure.
+
 Under **Region of interest**, X and Y start at zero in the top-left
 corner. X end and Y end are exclusive. Enter four nonnegative integers
 or clear all four to request the full frame. The same optional `roi`
 in a YAML camera entry uses `xStart`, `yStart`, `xEnd` and `yEnd`.
 Older assignments without a camera file use the full frame.
 
-Save checks geometry without opening devices. Send checks every
-camera and restores its settings before loading synchronizer timing.
+**Reset** beside the ROI heading clears only the coordinates.
+**Cancel** discards both edits. **Save** checks exposure and geometry
+and stores `exposureUs` and `roi` together without opening devices.
+
+**Send** checks every camera and restores its settings before loading
+synchronizer timing.
 Capture and Sharpness check again on the camera used for acquisition.
 The adapter checks the selectable format, dimensions and increments
 and rejects any change the camera rounds. The PIV simulator has a

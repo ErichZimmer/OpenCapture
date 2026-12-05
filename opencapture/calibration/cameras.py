@@ -85,7 +85,6 @@ class CalibrationCameras:
                 **self.assignments[device],
                 'trigger_input': line,
                 'trigger_edge': 'rising',
-                'exposure_us': adapter.exposure_us,
             }
             self.assignments[device] = assignment
             stream = adapter.create_stream(assignment, ('single_exposure',))

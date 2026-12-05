@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 from typing import ClassVar
 
+from ..validation import DEFAULT_EXPOSURE_US
+
 TimingValue = int | float | None
 
 
@@ -19,6 +21,7 @@ class CameraProfile:
     max_exposure_us: TimingValue = None
     max_frame_rate_hz: TimingValue = None
     bit_depth: str = 'Mono8'
+    default_exposure_us: int = DEFAULT_EXPOSURE_US
 
     def as_record(self):
         record = {
@@ -33,6 +36,7 @@ class CameraProfile:
             'minInterframeUs': self.min_interframe_us,
             'minExposureUs': self.min_exposure_us,
             'maxExposureUs': self.max_exposure_us,
+            'defaultExposureUs': self.default_exposure_us,
             'maxFrameRateHz': self.max_frame_rate_hz,
         }
         if self.trigger_input is not None:
