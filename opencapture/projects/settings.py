@@ -3,7 +3,6 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True, slots=True)
 class AcquisitionSettings:
-    exposure_us: int = 300
     interframe_us: int | None = 60
     pulse_energy_percent: int = 25
     sample_count: int = 100
@@ -22,7 +21,6 @@ class AcquisitionSettings:
     @classmethod
     def from_record(cls, record):
         return cls(
-            exposure_us=record['exposureUs'],
             interframe_us=record['interframeUs'],
             pulse_energy_percent=record['pulseEnergyPercent'],
             sample_count=record['sampleCount'],
@@ -41,7 +39,6 @@ class AcquisitionSettings:
 
     def as_record(self):
         return {
-            'exposureUs': self.exposure_us,
             'interframeUs': self.interframe_us,
             'pulseEnergyPercent': self.pulse_energy_percent,
             'sampleCount': self.sample_count,

@@ -99,7 +99,6 @@ class CalibrationService:
 
             try:
                 self.rig.open()
-                self.requested_exposures = self.rig.exposures.copy()
                 self.ready = True
             except Exception:
                 try:
@@ -383,15 +382,8 @@ class CalibrationService:
         self.pending.clear()
 
     def _apply_settings(self, data):
-        fields = ('exposures', 'z', 'units')
+        fields = ('z', 'units')
         object_fields(data, fields, fields)
-
-        exposures = data['exposures']
-        if not isinstance(exposures, dict) or exposures.keys() != self.rig.exposures.keys():
-            raise ProjectError('Set an exposure for each participating camera.')
-
-        for key, value in exposures.items():
-            number(value, 'Exposure (µs)', *self.rig.limits[key])
 
         z = data['z']
         if z is not None and (type(z) not in (int, float) or not -1e308 <= z <= 1e308):
@@ -401,18 +393,6 @@ class CalibrationService:
         if units not in ('mm', 'µm', 'cm', 'm', 'in'):
             raise ProjectError('Choose a supported Z unit.')
 
-        exposure_changed = exposures != self.requested_exposures and exposures != self.rig.exposures
-        if exposure_changed:
-            if self.state != 'idle':
-                raise ProjectError('Stop acquisition to change a camera exposure.', 409)
-            try:
-                self.rig.set_exposures(exposures)
-            except Exception as error:
-                self.state = 'fault'
-                self._report(error)
-                raise ProjectError(self.error, 503) from error
-
-        self.requested_exposures = exposures.copy()
         self.z = z
         self.units = units
         self._remember_capture_settings()
@@ -453,7 +433,6 @@ class CalibrationService:
         self.rig.close()
         try:
             rig.open()
-            rig.set_exposures(self.requested_exposures)
         except Exception as error:
             try:
                 rig.close()

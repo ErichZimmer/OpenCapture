@@ -20,6 +20,16 @@ function numericControl(value, key, placeholder = '—') {
         control.required = true;
     }
 
+    if (key.endsWith('ExposureUs')) {
+        control.min = '1';
+        control.step = '1';
+        if (key === 'defaultExposureUs') {
+            control.required = true;
+            control.max = '1000000';
+            control.value = value ?? 300;
+        }
+    }
+
     control.placeholder = placeholder;
     return control;
 }
@@ -94,10 +104,10 @@ function cameraDetails(profile, adapters) {
             [
                 ['minExposureUs', 'Minimum exposure (µs)'],
                 ['maxExposureUs', 'Maximum exposure (µs)'],
+                ['defaultExposureUs', 'Default exposure (µs)'],
                 ['maxFrameRateHz', 'Maximum frame rate (fps)']
             ],
-            profile,
-            'oc-three-columns'
+            profile
         )
     ];
 }

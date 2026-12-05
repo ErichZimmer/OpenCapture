@@ -68,6 +68,7 @@ class CalibrationTests(unittest.TestCase):
                         'slot': camera['slot'],
                         'deviceId': camera['deviceId'],
                         'bounds': bounds,
+                        'exposureUs': 300,
                     },
                 })
                 self.assertEqual(saved.status_code, 200, saved.json)
@@ -154,11 +155,9 @@ class CalibrationTests(unittest.TestCase):
         self.fail(f"Timed out waiting for capture state: {snapshot}")
 
     def acquire(self, positions, units='mm'):
-        exposures = self.client.get(self.url).json['exposures']
         self.good('start', {'mode': 'triggered', 'rate': 1})
         for z in positions:
             self.good('settings', {
-                'exposures': exposures,
                 'z': z,
                 'units': units,
             })
@@ -177,11 +176,21 @@ class CalibrationTests(unittest.TestCase):
     def test_review_remove_save_and_reopen_without_cameras(self):
         original = self.good('')['exposures']
         exposures = dict(zip(original, [240, 580]))
-        self.good('settings', {
-            'exposures': exposures,
-            'z': None,
-            'units': 'mm',
-        })
+        project = '/api/projects/jet-experiment'
+        workspace = self.client.get(project).json
+        for camera in self.cameras:
+            device = camera['deviceId']
+            saved = self.client.put(project + '/roi', json={
+                'revision': workspace['project']['revision'],
+                'roi': {
+                    'slot': camera['slot'],
+                    'deviceId': device,
+                    'bounds': None,
+                    'exposureUs': exposures[device],
+                },
+            })
+            self.assertEqual(saved.status_code, 200, saved.json)
+            workspace = saved.json
 
         groups = self.acquire([None, 99, 0, -2, 1.25], 'µm')
         self.assertEqual(len(groups), 5)
@@ -379,21 +388,24 @@ class CalibrationTests(unittest.TestCase):
         other_url = self.prefix + str(uuid4())
         self.assertEqual(other.post(other_url, json={}).status_code, 409)
         self.assertEqual(other.post(other_url + "/close", json={}).status_code, 200)
-        for value in (-1, 0, 1000001, True):
-            invalid = {**state["exposures"], "camera-device-01": value}
-            self.assertEqual(self.post("settings", {"exposures": invalid, "z": None, "units": "mm"}).status_code, 422)
+        override = {
+            'exposures': dict.fromkeys(state['exposures'], 240),
+            'z': None,
+            'units': 'mm',
+        }
+        self.assertEqual(self.post('settings', override).status_code, 422)
         self.assertEqual(self.client.get(self.url).json["exposures"], state["exposures"])
         self.good("close")
         self.assertEqual(other.post(other_url, json={}).status_code, 200)
         self.assertEqual(other.post(other_url + "/close", json={}).status_code, 200)
 
     def test_queued_triggers_keep_their_pose_even_on_immediate_stop(self):
-        exposures = self.good("")["exposures"]
-        self.good("settings", {"exposures": exposures, "z": 1, "units": "mm"})
+        self.good("")
+        self.good("settings", {"z": 1, "units": "mm"})
         self.good("start", {"mode": "triggered", "rate": 1})
         with patch.object(self.rig, "next_group", return_value=None):
             self.good("trigger")
-            self.good("settings", {"exposures": exposures, "z": 2, "units": "cm"})
+            self.good("settings", {"z": 2, "units": "cm"})
             self.good("trigger")
         state = self.good("stop")
         self.assertEqual([(g["z"], g["units"]) for g in reversed(state["groups"])], [(1, "mm"), (2, "cm")])
@@ -411,7 +423,6 @@ class CalibrationTests(unittest.TestCase):
         with patch.object(self.rig, 'next_group', return_value=None):
             self.good('trigger')
             self.good('settings', {
-                'exposures': state['exposures'],
                 'z': -1.5,
                 'units': 'cm',
             })
@@ -437,7 +448,7 @@ class CalibrationTests(unittest.TestCase):
     def test_delivered_group_uses_current_retention_and_z_settings(self):
         exposures = self.good('', {'retain': True})['exposures']
         self.good("start", {"mode": "triggered", "rate": 1})
-        self.good("settings", {"exposures": exposures, "z": 2, "units": "mm"})
+        self.good("settings", {"z": 2, "units": "mm"})
         frames = {
             key: {
                 "triggerId": 1,
@@ -723,7 +734,6 @@ class CalibrationTests(unittest.TestCase):
         sync.supports_trigger = True
         sync.rate_limits.return_value = (.1, 30)
         rig.open()
-        rig.set_exposures(changed)
         self.assertEqual(current, original)
         self.assertEqual(rig.exposures, changed)
         basler.reset_mock()

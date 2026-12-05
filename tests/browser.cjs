@@ -210,7 +210,7 @@ async function verifyInterframeControl(page) {
     await commands.first().click();
     const camera = page.getByRole('region', {name: 'Camera', exact: true});
     await camera.waitFor();
-    assert.equal(await camera.getByRole('spinbutton').count(), 4);
+    assert.equal(await camera.getByRole('spinbutton').count(), 3);
     assert.equal(await page.getByRole('region', {name: 'Free Run'}).getByRole('spinbutton').count(), 1);
     assert.equal(await page.getByRole('region', {name: 'Triggered'}).getByRole('spinbutton').count(), 2);
 

@@ -48,11 +48,13 @@ from .validation import (
     SETTINGS,
     ProjectError,
     camera_identity,
+    camera_exposure,
     camera_roi,
     catalog_index,
     object_fields,
     check_internal_rate,
     read_acquisition_settings,
+    saved_camera_exposure,
     settings_changes,
 )
 
@@ -307,7 +309,12 @@ def _profile(source, kind, files):
         raise ProjectError(f'Expected a {kind} profile.')
     identifier = _text(record.pop('id', None), 'profile ID')
 
-    profile = parse_profile(PROFILE_CATEGORIES[kind], record, identifier)
+    profile = parse_profile(
+        PROFILE_CATEGORIES[kind],
+        record,
+        identifier,
+        reading=True,
+    )
     if _SURROGATE.search(profile.name):
         raise ProjectError('The profile name contains an unpaired surrogate.')
 
@@ -446,9 +453,7 @@ def _cameras(rows, files):
 
         if row['pixel_format'] not in PIXEL_FORMATS:
             raise ProjectError('Choose an unpacked monochrome pixel format.')
-        exposure = row['exposure_us']
-        if type(exposure) is not int or not 1 <= exposure <= 1_000_000:
-            raise ProjectError('Set exposure to 1–1,000,000 whole µs.')
+        exposure = camera_exposure(row['exposure_us'], f'{alias} exposure')
         line = _text(row['trigger_input'], 'camera trigger input')
         if not re.fullmatch(r'Line[0-9]+', line):
             raise ProjectError('Choose a numbered camera trigger input.')
@@ -624,7 +629,9 @@ def camera_assignment(slot, device, profile, records):
         'profile': profile,
         'pixel_format': profile.get('bitDepth', 'Mono8'),
     }
-    roi = records.get(slot, {}).get('roi')
+    record = records.get(slot, {})
+    camera['exposure_us'] = saved_camera_exposure(record, profile)
+    roi = record.get('roi')
     if roi is not None:
         camera['roi'] = roi
 
@@ -693,7 +700,6 @@ def _project_document(
         cameras.append(
             {
                 **camera_assignment(assignment.slot, device, profile, records),
-                'exposure_us': settings.exposure_us,
                 'trigger_input': f'Line{trigger_input}',
                 'trigger_edge': 'rising',
             }

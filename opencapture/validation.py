@@ -20,6 +20,7 @@ SETTINGS = {
     'notes': 16000,
 }
 
+DEFAULT_EXPOSURE_US = 300
 ACQUISITION_DEFAULTS = AcquisitionSettings().as_record()
 
 CATALOGS = (
@@ -152,7 +153,6 @@ def acquisition_settings(value, profile=None):
     # Browser number inputs can represent integers exactly up to this limit.
     max_count = 2**53 - 1
     integer_fields = (
-        ('exposureUs', 'Exposure (µs)', 1, 1_000_000, False),
         ('interframeUs', 'Interframe time (µs)', 1, 1_000_000, mode == 'single_exposure'),
         ('pulseEnergyPercent', 'Pulse energy (%)', 0, 100, False),
         ('sampleCount', 'Sample count', 1, 1_000_000, False),
@@ -191,8 +191,16 @@ def acquisition_settings(value, profile=None):
     return value
 
 
+def saved_acquisition_settings(record):
+    if isinstance(record, dict) and 'exposureUs' in record:
+        record = record.copy()
+        del record['exposureUs']
+
+    return acquisition_settings(record)
+
+
 def read_acquisition_settings(record):
-    acquisition_settings(record)
+    record = saved_acquisition_settings(record)
     return AcquisitionSettings.from_record(record)
 
 
@@ -396,6 +404,35 @@ def camera_identity(device):
     serial = str(device.get('serial') or '').strip()
 
     return manufacturer, serial
+
+
+def camera_exposure(value, label, profile=None):
+    if type(value) is not int or not 1 <= value <= 1_000_000:
+        raise ProjectError(f'{label} must be 1–1,000,000 whole µs.')
+
+    if profile is not None:
+        low = profile.get('minExposureUs')
+        high = profile.get('maxExposureUs')
+        if low is not None and value < low:
+            message = f'{label} is below the profile minimum ({low} µs).'
+            raise ProjectError(message)
+        if high is not None and value > high:
+            message = f'{label} exceeds the profile maximum ({high} µs).'
+            raise ProjectError(message)
+
+    return value
+
+
+def check_device_exposure(slot, value, limits):
+    low, high = limits
+    if not low <= value <= high:
+        message = f'{slot} exposure must be between {low} and {high} µs.'
+        raise ProjectError(message)
+
+
+def saved_camera_exposure(record, profile):
+    default = profile.get('defaultExposureUs', DEFAULT_EXPOSURE_US)
+    return record.get('exposureUs', default)
 
 
 def camera_roi(value, slot):

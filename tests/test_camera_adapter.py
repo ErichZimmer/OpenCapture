@@ -88,6 +88,7 @@ class CameraAdapterTests(unittest.TestCase):
         for i, (name, driver) in enumerate(self.drivers.items()):
             profiles.append(('cameraProfiles', name, {
                 'name': name, 'adapter': name, 'triggerInput': i,
+                'defaultExposureUs': (210, 330)[i],
             }))
             cameras.append({
                 'slot': f'cam{i}', 'deviceId': f'{driver.vendor}:123', 'profileId': name,
@@ -131,6 +132,15 @@ class CameraAdapterTests(unittest.TestCase):
     def test_two_profile_selected_adapters_write_distinct_browser_and_cli_tiffs(self):
         url, workspace = self.project()
         project = Path(workspace['projectPath'])
+        revision = workspace['project']['revision']
+        applied = self.json(self.client.post(
+            url + '/capture/apply',
+            json={'revision': revision},
+        ))
+        self.assertTrue(applied['ready'], applied)
+        self.assertEqual(self.drivers['north'].closing_exposure, 210)
+        self.assertEqual(self.drivers['south'].closing_exposure, 330)
+
         run = url + '/capture/' + str(uuid4())
         self.json(self.client.post(run, json={'revision': workspace['project']['revision']}))
         result = self.wait_for(run, lambda row: row['state'] == 'Finalized')
@@ -138,6 +148,8 @@ class CameraAdapterTests(unittest.TestCase):
         saved = self.json(self.client.post(run + '/review/save', json={'removed_samples': []}))
         self.assertEqual([c['saved'] for c in saved['cameras']], [4, 4])
         self.check_images(Path(saved['output_directory']))
+        self.assertEqual(self.drivers['north'].stream_exposure, 210)
+        self.assertEqual(self.drivers['south'].stream_exposure, 330)
 
         document = project_experiment(project, {'root': 'projects', 'folder': 'images'})
         experiment = self.root / 'patterns.yaml'
@@ -152,14 +164,19 @@ class CameraAdapterTests(unittest.TestCase):
         path = log.getvalue().split('Output directory: ')[-1].strip()
         self.check_images(Path(path))
 
-    def save_roi(self, url, workspace, index, bounds):
+    def save_roi(self, url, workspace, index, bounds, exposure=None):
         camera = workspace['project']['cameras'][index]
+        if exposure is None:
+            record = workspace['cameraFiles'][camera['slot']]
+            exposure = record['exposureUs']
+
         return self.client.put(url + '/roi', json={
             'revision': workspace['project']['revision'],
             'roi': {
                 'slot': camera['slot'],
                 'deviceId': camera['deviceId'],
                 'bounds': bounds,
+                'exposureUs': exposure,
             },
         })
 
@@ -184,9 +201,9 @@ class CameraAdapterTests(unittest.TestCase):
             self.assertIn('cam0', reply.get_json()['error'])
 
         stale = workspace
-        workspace = self.json(self.save_roi(url, workspace, 0, left))
+        workspace = self.json(self.save_roi(url, workspace, 0, left, 220))
         self.assertEqual(self.save_roi(url, stale, 0, None).status_code, 409)
-        workspace = self.json(self.save_roi(url, workspace, 1, right))
+        workspace = self.json(self.save_roi(url, workspace, 1, right, 340))
         workspace = assign()
         refreshed = self.json(self.client.get(url + '/devices'))
         self.assertEqual(refreshed['cameraFiles'], workspace['cameraFiles'])
@@ -233,11 +250,103 @@ class CameraAdapterTests(unittest.TestCase):
         records = self.json(self.client.get(url))['cameraFiles']
         self.assertEqual(records['cam1']['roi'], left)
         self.assertIsNone(records['cam0']['roi'])
+        self.assertEqual(records['cam0']['exposureUs'], 340)
+        self.assertEqual(records['cam1']['exposureUs'], 220)
 
-    def test_profile_rejects_packed_output_and_project_geometry(self):
+    def test_missing_exposure_ignores_shared_setting_without_writes(self):
+        url, workspace = self.project()
+        folder = Path(workspace['projectPath'])
+        camera = folder / 'devices' / 'cam1.json'
+        record = workspace['cameraFiles']['cam1']
+        del record['exposureUs']
+        camera.write_text(json.dumps(record), encoding='utf-8')
+        project = folder / 'project.json'
+        legacy = workspace['project']
+        legacy['acquisition']['exposureUs'] = 999
+        project.write_text(json.dumps(legacy), encoding='utf-8')
+        original = camera.read_bytes(), project.read_bytes()
+
+        loaded = self.json(self.client.get(url))
+        self.assertEqual(loaded['cameraFiles']['cam1']['exposureUs'], 330)
+        self.assertNotIn('exposureUs', loaded['project']['acquisition'])
+        destination = {'root': 'projects', 'folder': 'images'}
+        document = project_experiment(folder, destination)
+        values = [row['exposure_us'] for row in document['cameras']]
+        self.assertEqual(values, [210, 330])
+        self.assertEqual((camera.read_bytes(), project.read_bytes()), original)
+
+    def test_camera_save_checks_current_limits_without_devices(self):
+        url, workspace = self.project()
+        self.json(self.client.put('/api/profiles/cameraProfiles/north', json={
+            'revision': workspace['profileRevision'],
+            'profile': {
+                'name': 'north',
+                'adapter': 'north',
+                'triggerInput': 0,
+                'minExposureUs': 100,
+                'maxExposureUs': 250,
+                'defaultExposureUs': 100,
+            },
+        }))
+        folder = Path(workspace['projectPath'])
+        path = folder / 'devices' / 'cam0.json'
+        before = path.read_bytes()
+        self.assertEqual(json.loads(before)['exposureUs'], 210)
+        bounds = {'xStart': 0, 'yStart': 0, 'xEnd': 8, 'yEnd': 8}
+        with (
+            patch.object(DeviceInventory, 'snapshot', side_effect=AssertionError),
+            patch.object(CameraAdapter, 'open', side_effect=AssertionError),
+        ):
+            for value in (0, True, 150.5, 99, 251):
+                reply = self.save_roi(url, workspace, 0, bounds, value)
+                self.assertEqual(reply.status_code, 422)
+                self.assertEqual(path.read_bytes(), before)
+
+            for value in (100, 250):
+                workspace = self.json(
+                    self.save_roi(url, workspace, 0, bounds, value),
+                )
+                self.assertEqual(json.loads(path.read_bytes())['exposureUs'], value)
+
+        cameras = workspace['project']['cameras']
+        for assignments in ([cameras[1]], cameras):
+            workspace = self.json(self.client.put(url + '/cameras', json={
+                'revision': workspace['project']['revision'],
+                'cameras': assignments,
+            }))
+
+        self.assertIsNone(workspace['cameraFiles']['cam0']['roi'])
+        self.assertEqual(workspace['cameraFiles']['cam0']['exposureUs'], 100)
+        self.assertEqual(workspace['cameraFiles']['cam1']['exposureUs'], 330)
+
+    def test_device_exposure_limit_is_checked_at_acquisition(self):
+        url, workspace = self.project()
+        workspace = self.json(self.save_roi(url, workspace, 1, None, 9))
+        body = {'revision': workspace['project']['revision']}
+        reply = self.json(self.client.post(url + '/capture/apply', json=body))
+        self.assertFalse(reply['ready'])
+        self.assertIn('cam1', reply['error'])
+
+        cal = url + '/calibration/' + str(uuid4())
+        reply = self.client.post(cal, json={})
+        self.assertEqual(reply.status_code, 422)
+        self.assertIn('cam1', reply.json['error'])
+        for driver in self.drivers.values():
+            self.assertEqual(driver.events[-1], ('close session', 300))
+
+    def test_profile_rejects_invalid_exposure_format_and_geometry(self):
         library = self.json(self.client.get('/api/profiles'))
         endpoint = '/api/profiles/cameraProfiles/north'
         invalid = (
+            {'defaultExposureUs': None},
+            {'defaultExposureUs': False},
+            {'defaultExposureUs': 0},
+            {'defaultExposureUs': 1.5},
+            {'defaultExposureUs': 1_000_001},
+            {'minExposureUs': 301, 'defaultExposureUs': 300},
+            {'maxExposureUs': 299, 'defaultExposureUs': 300},
+            {'minExposureUs': 0},
+            {'maxExposureUs': 400.5},
             {'bitDepth': 'Mono10p'},
             {'bitDepth': 'Mono16'},
             {'bitDepth': None},
@@ -260,7 +369,7 @@ class CameraAdapterTests(unittest.TestCase):
         self.addCleanup(self.client.post, cal + '/close', json={})
 
         crop = {'xStart': 2, 'yStart': 0, 'xEnd': 9, 'yEnd': 5}
-        workspace = self.json(self.save_roi(url, workspace, 1, crop))
+        workspace = self.json(self.save_roi(url, workspace, 1, crop, 410))
         library = self.json(self.client.get('/api/profiles'))
         self.json(self.client.put('/api/profiles/cameraProfiles/south', json={
             'revision': library['revision'],
@@ -273,6 +382,7 @@ class CameraAdapterTests(unittest.TestCase):
 
         preview = self.client.get(cal + '/frame/cam1')
         self.assertEqual(preview.status_code, 200, preview.json)
+        self.assertEqual(self.drivers['south'].preview_exposure, 410)
         with Image.open(BytesIO(preview.data)) as image:
             self.assertEqual(image.size, (7, 5))
             self.assertAlmostEqual(
@@ -282,7 +392,7 @@ class CameraAdapterTests(unittest.TestCase):
             )
 
         # Start must also pick up edits made after the last preview.
-        self.json(self.save_roi(url, workspace, 0, crop))
+        self.json(self.save_roi(url, workspace, 0, crop, 275))
         self.json(self.client.post(cal + '/start', json={
             'mode': 'triggered', 'rate': 1,
         }))
@@ -291,6 +401,8 @@ class CameraAdapterTests(unittest.TestCase):
         self.json(self.client.post(cal + '/stop', json={}))
         saved = self.json(self.client.post(cal + '/save', json={}))
 
+        self.assertEqual(self.drivers['north'].stream_exposure, 275)
+        self.assertEqual(self.drivers['south'].stream_exposure, 410)
         first, second = saved['savedGroups'][0]['frames']
         folder = Path(workspace['projectPath'])
         self.assertEqual(iio.imread(folder / first['path']).shape, (5, 7))
@@ -307,6 +419,8 @@ class CameraAdapterTests(unittest.TestCase):
         destination = {'root': 'projects', 'folder': 'images'}
         document = project_experiment(folder, destination)
         self.assertNotIn('roi', document['cameras'][0])
+        self.assertEqual(document['cameras'][0]['exposure_us'], 210)
+        self.assertFalse(path.exists())
 
         crop = {'xStart': 0, 'yStart': 0, 'xEnd': 5, 'yEnd': 5}
         workspace = self.json(self.save_roi(url, workspace, 0, crop))
@@ -390,6 +504,7 @@ class CameraAdapterTests(unittest.TestCase):
         self.assertEqual(result['outcome'], 'success', result)
         self.assertEqual(self.drivers['north'].events, [])
         self.assertIn(('close stream', 'cam1'), self.drivers['south'].events)
+        self.assertEqual(self.drivers['south'].stream_exposure, 330)
         self.json(self.client.post(run + '/close', json={}))
 
     def test_stop_without_frames_then_restart_on_same_host(self):
@@ -527,9 +642,9 @@ class CameraAdapterTests(unittest.TestCase):
         }))
         cal = url + '/calibration/' + str(uuid4())
         self.json(self.client.post(cal, json={'retain': True}))
-        exposures = {'North:123': 200, 'South:123': 450}
+        exposures = {'North:123': 210, 'South:123': 330}
         self.json(self.client.post(cal + '/settings', json={
-            'exposures': exposures, 'z': 1.5, 'units': 'mm',
+            'z': 1.5, 'units': 'mm',
         }))
         clock = self.registry.synchronizer('timer')
         self.assertEqual(clock.events[-1], ('close',))

@@ -121,7 +121,7 @@ class ProjectAPITests(unittest.TestCase):
 
         settings = {
             **defaults,
-            'exposureUs': 440,
+            'interframeUs': 440,
             'start': 'physical',
             'triggerMode': 'triggered',
             'triggerSkips': 0,
@@ -205,7 +205,7 @@ class ProjectAPITests(unittest.TestCase):
         self.assertEqual(loaded.get_json()['project'], project)
         self.assertEqual(path.read_bytes(), original)
 
-        settings = {**project['acquisition'], 'exposureUs': 520}
+        settings = {**project['acquisition'], 'interframeUs': 520}
         saved = restarted.put(
             self.url + '/acquisition',
             json={
@@ -243,7 +243,7 @@ class ProjectAPITests(unittest.TestCase):
                 self.assertEqual(result.status_code, 422, result.get_json())
         self.assertEqual(path.read_bytes(), before)
 
-        single = {**values, "mode": "single_exposure", "interframeUs": None, "exposureUs": 301}
+        single = {**values, "mode": "single_exposure", "interframeUs": None}
         saved = self.client.put(self.url + "/acquisition", json={"revision": project["revision"], "acquisition": single})
         self.assertEqual(saved.status_code, 200, saved.get_json())
         persist = path.read_bytes()

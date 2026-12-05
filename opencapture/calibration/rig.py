@@ -5,12 +5,36 @@ from collections import deque
 import numpy as np
 from PIL import Image, ImageDraw
 
-from ..validation import ProjectError
+from ..validation import (
+    ProjectError,
+    camera_exposure,
+    check_device_exposure,
+    saved_camera_exposure,
+)
 
 
 class SynchronizationLost(Exception):
     # Each trigger requires one verified frame from every camera.
     pass
+
+
+def project_exposures(workspace):
+    profiles = {
+        row['id']: row for row in workspace['opensync']['cameraProfiles']
+    }
+    files = workspace.get('cameraFiles', {})
+    exposures = {}
+    for camera in workspace['project']['cameras']:
+        slot = camera['slot']
+        profile = profiles[camera['profileId']]
+        value = saved_camera_exposure(files.get(slot, {}), profile)
+        exposures[camera['deviceId']] = camera_exposure(
+            value,
+            f'{slot} exposure',
+            profile,
+        )
+
+    return exposures
 
 
 class FixtureRig:
@@ -21,9 +45,9 @@ class FixtureRig:
 
     def __init__(self, workspace):
         self.cameras = camera_records(workspace)
-        self.exposures = {camera['deviceId']: 300.0 for camera in self.cameras}
+        self.exposures = project_exposures(workspace)
         self.limits = {device: (1.0, 1_000_000.0) for device in self.exposures}
-        self.original = self.exposures.copy()
+        self.original = dict.fromkeys(self.exposures, 300)
         profiles = {
             row['id']: row for row in workspace['opensync']['cameraProfiles']
         }
@@ -53,9 +77,6 @@ class FixtureRig:
 
     def open(self):
         pass
-
-    def set_exposures(self, values):
-        self.exposures.update(values)
 
     def preview(self, device_id):
         return self._image(device_id, int(time.monotonic() * 3))
@@ -193,6 +214,7 @@ class HardwareCaptureRig:
 
     def __init__(self, workspace, camera_devices, synchronizer):
         self.cameras = camera_records(workspace)
+        self.exposures = project_exposures(workspace)
         self.camera_devices = camera_devices
         self.synchronizer = synchronizer
         self.workspace = workspace
@@ -217,30 +239,35 @@ class HardwareCaptureRig:
         self.cameras_open = True
         self.camera_devices.open(cameras)
         self.original = self.camera_devices.exposures().copy()
+        limits = self.camera_devices.exposure_limits()
+        for camera in cameras:
+            device = camera['deviceId']
+            check_device_exposure(
+                camera['slot'],
+                self.exposures[device],
+                limits[device],
+            )
+
+        return limits
 
     def open(self):
         self._open_sync()
-        self._open_cameras(self.cameras)
-        self.exposures = self.original.copy()
-        self.limits = self.camera_devices.exposure_limits()
+        self.limits = self._open_cameras(self.cameras)
         self.stop()
 
-    def set_exposures(self, values):
-        try:
-            self._open_cameras(self.cameras)
-            self.camera_devices.set_exposures(values)
-            measured = self.camera_devices.exposures().copy()
-        finally:
-            self._close_cameras()
-
-        self.exposures = measured
+    def _apply_exposures(self, values):
+        self.camera_devices.set_exposures(values)
+        measured = self.camera_devices.exposures()
+        for device, value in values.items():
+            if measured[device] != value:
+                raise ProjectError(f'{device} did not accept {value} µs.')
 
     def preview(self, device_id):
         camera = next(c for c in self.cameras if c['deviceId'] == device_id)
         try:
             self._open_cameras([camera])
             value = self.exposures[device_id]
-            self.camera_devices.set_exposures({device_id: value})
+            self._apply_exposures({device_id: value})
             return self.camera_devices.preview(device_id)
         finally:
             self._close_cameras()
@@ -248,8 +275,7 @@ class HardwareCaptureRig:
     def start(self, mode, rate):
         self._open_sync()
         self._open_cameras(self.cameras)
-        self.camera_devices.set_exposures(self.exposures)
-        self.exposures = self.camera_devices.exposures().copy()
+        self._apply_exposures(self.exposures)
 
         # The adapter owns cleanup of a partially loaded sequence.
         self.synchronizer.prepare_camera_triggers(self.cameras, mode, rate)

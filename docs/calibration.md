@@ -2,7 +2,9 @@
 
 Open **Acquisition → Calibration Images**. If the project has saved
 groups, the window shows the most recent one. Choose **Live Preview**
-to position the plate and adjust a camera's temporary **Exposure (µs)**.
+to position the plate. To change **Exposure (µs)**, open the camera's
+`devices/camN.json` in the project tree and save **Camera Parameters**.
+Preview and capture both use each camera's saved exposure.
 Leave **Z position** blank for freehand capture, or enter a number and
 select **Units**. Zero, negative and fractional positions are valid.
 
@@ -68,7 +70,7 @@ tree. Older datasets remain browsable there without migration.
 Run the installed app with the hardware extra and use the project's
 camera profiles, GPIO trigger inputs, synchronizer registration, and
 output assignments. Each slot uses the adapter in its camera profile for
-preview, exposure overrides and Single exposure capture. Preview and
+preview and Single exposure capture. Preview and
 capture use the profile’s **Bit depth** and the **Region of interest**
 saved in the slot’s project file under `devices`. See the
 [camera settings](experiment-yaml.md) for the coordinate convention.

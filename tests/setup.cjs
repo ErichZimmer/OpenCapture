@@ -18,13 +18,8 @@ async function closePiv(page) {
 
 async function verifyAcquisition(page, projectFile) {
     await openPiv(page);
-    const exposure = page.getByRole(
-        'spinbutton',
-        {
-            name: 'Exposure (µs)',
-            exact: true
-        }
-    );
+    assert.equal(await page.getByLabel('Exposure (µs)', {exact: true}).count(), 0);
+    const samples = page.locator('#samples');
     const interframe = page.getByRole(
         'spinbutton',
         {
@@ -65,7 +60,8 @@ async function verifyAcquisition(page, projectFile) {
     delete legacy.acquisition.onOvertrigger;
     delete legacy.acquisition.start;
     legacy.acquisition.sendLive = true;
-    legacy.acquisition.exposureUs = 305;
+    legacy.acquisition.exposureUs = 420;
+    legacy.acquisition.sampleCount = 305;
     await writeFile(projectFile, JSON.stringify(legacy), 'utf8');
     const original = await readFile(projectFile, 'utf8');
     await closePiv(page);
@@ -75,7 +71,7 @@ async function verifyAcquisition(page, projectFile) {
     assert.equal((await opened).status(), 200);
     await page.waitForFunction(
         function loadedProject() {
-            return document.querySelector('#exposure').value === '305';
+            return document.querySelector('#samples').value === '305';
         }
     );
     await openPiv(page);
@@ -87,7 +83,7 @@ async function verifyAcquisition(page, projectFile) {
     await page.reload();
     await page.waitForFunction(
         function reloadedProject() {
-            return document.querySelector('#exposure').value === '305';
+            return document.querySelector('#samples').value === '305';
         }
     );
     await openPiv(page);
@@ -96,7 +92,6 @@ async function verifyAcquisition(page, projectFile) {
     assert.equal(await sendLive.isChecked(), false);
     assert.equal(await readFile(projectFile, 'utf8'), original);
 
-    await exposure.fill('420');
     await interframe.fill('80');
     await frequency.fill('7.5');
     await page.getByRole('radio', {name: 'Triggered'}).check();
@@ -106,7 +101,7 @@ async function verifyAcquisition(page, projectFile) {
     await page.getByRole('spinbutton', {name: 'Warm-up triggers'}).fill('3');
     await page.getByRole('spinbutton', {name: 'Pair count'}).fill('27');
     await page.getByRole('checkbox', {name: 'Save TIFFs'}).uncheck();
-    await exposure.press('Enter');
+    await interframe.press('Enter');
     await start.press('Enter');
     assert.equal(await readFile(projectFile, 'utf8'), original);
 
@@ -122,17 +117,17 @@ async function verifyAcquisition(page, projectFile) {
     assert.equal(await selector.inputValue(), 'software');
     await selector.selectOption('physical');
     const save = page.getByRole('button', {name: 'Save', exact: true});
-    await exposure.fill('0');
+    await samples.fill('0');
     await save.click();
     assert.equal(await readFile(projectFile, 'utf8'), original);
-    await exposure.fill('420');
+    await samples.fill('27');
     await save.click();
     await savedStatus.waitFor();
     page.off('request', recordWrite);
     assert.deepEqual(writes, [['PUT', '/api/projects/' + legacy.id + '/acquisition']]);
     const offline = JSON.parse(await readFile(projectFile, 'utf8'));
     assert.equal(offline.acquisition.start, 'physical');
-    assert.equal(offline.acquisition.exposureUs, 420);
+    assert.equal('exposureUs' in offline.acquisition, false);
 
     await send.click();
     await page.getByText('Project saved. No synchronizer assigned.', {exact: true}).waitFor();
@@ -141,7 +136,6 @@ async function verifyAcquisition(page, projectFile) {
         sent.acquisition,
         {
             start: 'physical',
-            exposureUs: 420,
             interframeUs: 80,
             pulseEnergyPercent: 0,
             sampleCount: 27,
@@ -158,7 +152,7 @@ async function verifyAcquisition(page, projectFile) {
         }
     );
 
-    await exposure.fill('580');
+    await samples.fill('580');
     await interframe.fill('0');
     await page.getByRole('combobox', {name: 'Acquisition Mode'}).selectOption('single_exposure');
     await page.getByRole('radio', {name: 'Free Run'}).check();
@@ -173,7 +167,7 @@ async function verifyAcquisition(page, projectFile) {
         saved.acquisition,
         {
             ...sent.acquisition,
-            exposureUs: 580,
+            sampleCount: 580,
             mode: 'single_exposure'
         }
     );
@@ -182,10 +176,10 @@ async function verifyAcquisition(page, projectFile) {
 
     await page.reload();
     await openPiv(page);
-    await exposure.waitFor();
+    await samples.waitFor();
     await page.waitForFunction(
         function restored() {
-            return document.querySelector('#exposure').value === '580';
+            return document.querySelector('#samples').value === '580';
         }
     );
     assert.equal(await selector.inputValue(), 'physical');
@@ -199,7 +193,7 @@ async function verifyAcquisition(page, projectFile) {
     assert.ok(await sendLive.isDisabled());
     assert.equal(await sendLive.isChecked(), false);
 
-    await exposure.fill('999');
+    await samples.fill('999');
     const acquisitionUrl = new URL('/api/projects/' + saved.id + '/acquisition', page.url());
     const otherSave = await page.request.put(
         acquisitionUrl.href,
@@ -208,7 +202,7 @@ async function verifyAcquisition(page, projectFile) {
                 revision: saved.revision,
                 acquisition: {
                     ...saved.acquisition,
-                    exposureUs: 610
+                    sampleCount: 610
                 }
             }
         }
@@ -220,22 +214,22 @@ async function verifyAcquisition(page, projectFile) {
     await projectSettings.getByRole('button', {name: 'Cancel'}).click();
     await projectSettings.waitFor({state: 'detached'});
     await openPiv(page);
-    assert.equal(await exposure.inputValue(), '999');
+    assert.equal(await samples.inputValue(), '999');
 
     await send.click();
     const error = page.locator('html-import[data-label="Acquisition settings could not be saved"]');
     await error.getByText(/Another save changed this project/).waitFor();
-    assert.equal(JSON.parse(await readFile(projectFile, 'utf8')).acquisition.exposureUs, 610);
+    assert.equal(JSON.parse(await readFile(projectFile, 'utf8')).acquisition.sampleCount, 610);
     await error.getByRole('button', {name: 'OK'}).click();
     await error.waitFor({state: 'detached'});
-    assert.equal(await exposure.inputValue(), '999');
+    assert.equal(await samples.inputValue(), '999');
 
     await closePiv(page);
     await stubFolderPicker(page, 'load', path.dirname(projectFile));
     await openMenuCommand(page, 'Projects', 'Load Project…');
     await page.waitForFunction(
         function loadedSavedSettings() {
-            return document.querySelector('#exposure').value === '610';
+            return document.querySelector('#samples').value === '610';
         }
     );
     await openPiv(page);
@@ -351,6 +345,9 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await depth.selectOption('Mono12');
     await triggerInput.selectOption('3');
     await profiles.getByLabel('Maximum frame rate (fps)').fill('50');
+    await profiles.getByLabel('Minimum exposure (µs)').fill('100');
+    await profiles.getByLabel('Maximum exposure (µs)').fill('600');
+    await profiles.getByLabel('Default exposure (µs)').fill('350');
     await save(profiles);
     await editProfiles('Laser');
     assert.equal(await profiles.getByLabel('Profile name', {exact: true}).inputValue(), '');
@@ -463,7 +460,12 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await region.getByRole('heading', {name: /^Camera Parameters · cam0$/}).waitFor();
 
     const heading = region.getByRole('heading', {name: /^Region of interest$/});
-    const clear = region.getByRole('button', {name: /^Reset$/});
+    const geometry = region.locator('section.oc-region').filter({hasText: 'Region of interest'});
+    const clear = geometry.getByRole('button', {name: /^Reset$/});
+    const exposure = region.getByLabel('Exposure (µs)');
+    const exposureSection = region.locator('section.oc-region').filter({hasText: 'Exposure (µs)'});
+    const resetExposure = exposureSection.getByRole('button', {name: 'Reset'});
+    assert.equal(await exposure.inputValue(), '350');
     await clear.scrollIntoViewIfNeeded();
     const titleBox = await heading.boundingBox();
     const clearBox = await clear.boundingBox();
@@ -480,7 +482,7 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
 
     const hint = 'Coordinates start at zero in the top-left corner. Leave all four blank for the full frame.';
     await region.getByText(hint, {exact: true}).waitFor();
-    assert.equal(await region.getByRole('spinbutton').count(), 4);
+    assert.equal(await geometry.getByRole('spinbutton').count(), 4);
 
     await region.getByLabel('X start').fill('0');
     await region.getByRole('button', {name: 'Save'}).click();
@@ -492,16 +494,32 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await region.getByLabel('Y start').fill('2');
     await region.getByLabel('X end').fill('19');
     await region.getByLabel('Y end').fill('17');
+    await exposure.fill('601');
+    await region.getByRole('button', {name: 'Save'}).click();
+    await error.getByText(/cam0.*Exposure/).waitFor();
+    await error.getByRole('button', {name: 'OK'}).click();
+    assert.equal(await exposure.inputValue(), '601');
+    assert.equal(await region.getByLabel('Y end').inputValue(), '17');
+    await exposure.fill('480');
     await save(region, 'Save');
     const cameraFile = path.join(path.dirname(file), 'devices', 'cam0.json');
     const savedCamera = await readFile(cameraFile, 'utf8');
     assert.equal(JSON.parse(savedCamera).roi.xEnd, 19);
+    assert.equal(JSON.parse(savedCamera).exposureUs, 480);
 
+    await editProfiles('Camera');
+    await profiles.getByLabel('Default exposure (µs)').fill('375');
+    await save(profiles);
     await page.reload();
     await cameraEntry.click();
     assert.equal(await region.getByLabel('Y end').inputValue(), '17');
+    assert.equal(await exposure.inputValue(), '480');
+    await resetExposure.click();
+    assert.equal(await exposure.inputValue(), '375');
+    assert.equal(await region.getByLabel('Y end').inputValue(), '17');
     await clear.click();
-    for (const field of await region.getByRole('spinbutton').all()) {
+    assert.equal(await exposure.inputValue(), '375');
+    for (const field of await geometry.getByRole('spinbutton').all()) {
         assert.equal(await field.inputValue(), '');
     }
 
@@ -517,6 +535,7 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await cameraEntry.click();
     assert.equal(await region.getByLabel('Y end').inputValue(), '17');
     await clear.click();
+    assert.equal(await exposure.inputValue(), '480');
     await save(region, 'Save');
     assert.equal(JSON.parse(await readFile(cameraFile)).roi, null);
 

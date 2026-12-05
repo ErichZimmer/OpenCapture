@@ -18,8 +18,28 @@ export async function showRegion(workspace, slot, save, trigger) {
         throw new Error('This camera is no longer assigned.');
     }
 
-    const roi = workspace.cameraFiles[slot]?.roi;
+    const profile = workspace.opensync.cameraProfiles.find(
+        function matchesProfile(row) {
+            return row.id === camera.profileId;
+        }
+    );
+    const defaultExposure = profile.defaultExposureUs ?? 300;
+    const {roi, exposureUs} = workspace.cameraFiles[slot];
     const dialog = await createDialog(`Camera Parameters · ${slot}`, 'roi', trigger);
+    const exposureSection = region('Exposure (µs)');
+    const exposureHeader = element('div', 'oc-roi-header');
+    const exposureTitle = exposureSection.querySelector('h3');
+    exposureTitle.id = 'camera-exposure-title';
+    exposureHeader.append(exposureTitle, button('Reset', resetExposure));
+
+    const exposure = input(exposureUs, 'number');
+    exposure.setAttribute('aria-labelledby', exposureTitle.id);
+    exposure.min = Math.max(1, Math.ceil(profile.minExposureUs ?? 1));
+    exposure.max = Math.min(1000000, Math.floor(profile.maxExposureUs ?? 1000000));
+    exposure.step = '1';
+    exposure.required = true;
+    exposureSection.append(exposureHeader, exposure);
+
     const grid = element('div', 'oc-two-columns');
     const controls = {};
     for (const [key, label] of bounds) {
@@ -36,7 +56,12 @@ export async function showRegion(workspace, slot, save, trigger) {
 
     const hint = 'Coordinates start at zero in the top-left corner. Leave all four blank for the full frame.';
     section.append(header, grid, element('p', 'oc-message', hint));
-    dialog.body.append(element('p', 'oc-message', camera.deviceId), section);
+    dialog.body.append(element('p', 'oc-message', camera.deviceId), exposureSection, section);
+
+    function resetExposure() {
+        exposure.value = defaultExposure;
+        exposure.focus();
+    }
 
     function clearRegion() {
         for (const control of Object.values(controls)) {
@@ -45,7 +70,11 @@ export async function showRegion(workspace, slot, save, trigger) {
         controls.xStart.focus();
     }
 
-    async function saveRegion() {
+    async function saveParameters() {
+        if (!exposure.validity.valid) {
+            throw new Error(`${slot} · Exposure (µs) must be a whole number from ${exposure.min} to ${exposure.max}.`);
+        }
+
         const values = {};
         for (const [key, label] of bounds) {
             const value = controls[key].value.trim();
@@ -62,11 +91,12 @@ export async function showRegion(workspace, slot, save, trigger) {
         const draft = {
             slot,
             deviceId: camera.deviceId,
+            exposureUs: exposure.valueAsNumber,
             bounds: Object.keys(values).length ? values : null
         };
         await save('roi', draft);
     }
 
-    addSaveActions(dialog, 'Save', saveRegion, 'Region of interest could not be saved');
-    await dialog.showUntilClosed(controls.xStart);
+    addSaveActions(dialog, 'Save', saveParameters, 'Camera Parameters could not be saved');
+    await dialog.showUntilClosed(exposure);
 }

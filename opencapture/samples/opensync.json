@@ -179,6 +179,7 @@
       "minInterframeUs": 65,
       "minExposureUs": null,
       "maxExposureUs": null,
+      "defaultExposureUs": 300,
       "maxFrameRateHz": null
     },
     {
@@ -192,6 +193,7 @@
       "minInterframeUs": 95,
       "minExposureUs": null,
       "maxExposureUs": null,
+      "defaultExposureUs": 300,
       "maxFrameRateHz": null
     }
   ],

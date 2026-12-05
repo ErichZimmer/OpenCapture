@@ -627,12 +627,12 @@ class BaslerStreamTests(unittest.TestCase):
             'opencapture.adapters.opensync.scan_opensync',
             return_value=([detected], []),
         ))
+        workspace['cameraFiles'] = {'cam0': {'exposureUs': 400}}
         rig = hardware_rig_factory()(workspace)
         rig.open()
         self.assertFalse(port.is_open)
 
         self.addCleanup(rig.close)
-        rig.set_exposures({device: 400})
         rig.start('timed', 5)
         self.assertEqual(self.camera.TriggerSource.Value, 'Line2')
         self.assertEqual(self.camera.WaitForFrameTriggerReady.call_count, 2)

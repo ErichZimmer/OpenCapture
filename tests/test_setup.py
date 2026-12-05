@@ -372,7 +372,12 @@ class SetupTests(unittest.TestCase):
         assignment = {"deviceId": "cam-A", "slot": "cam0", "profileId": "camera-old"}
         self.ok(self.client.put(url + "/cameras", json={"revision": 1, "cameras": [assignment]}))
         self.ok(self.client.delete("/api/profiles/cameraProfiles/camera-old", json={"revision": old["revision"]}))
-        self.profile("cameraProfiles", "camera-new", {**profile, "minExposureUs": 500})
+        replacement = {
+            **profile,
+            'minExposureUs': 500,
+            'defaultExposureUs': 500,
+        }
+        self.profile('cameraProfiles', 'camera-new', replacement)
         self.detected["cameraDevices"].append({**camera, "id": "cam-B", "serial": "B"})
         workspace = self.ok(self.client.get(url + "/devices"))
         self.assertEqual(workspace["opensync"]["cameraDevices"][1]["defaultProfileId"], "camera-new")

@@ -154,8 +154,9 @@ For the shortest bench run, launch the installed app with `serve --port
    serial, and save its camera profile, wired trigger input and slot.
 2. Connect the Pico. Refresh **Assign Synchronizers**, check the raw
    identity, and save the synchronizer, illumination and output assignments.
-3. Choose **Single exposure**, software start, 5 Hz and a supported
-   exposure. Apply the settings and check that OpenSync accepted the
+3. Open each `devices/camN.json` and save a supported exposure in
+   **Camera Parameters**. In PIV Images choose **Single exposure**,
+   software start and 5 Hz. Click **Send** and check that OpenSync accepted
    `:PULS0:PER 200000US` and the rest of the sequence.
 4. Select **Save TIFFs**, choose 100 samples, and click **Start Capture**.
    After the first TIFF appears, stop, check the terminal status and open
@@ -176,7 +177,7 @@ for this wheel.
 | Basler discovery | Unplug the Pico. Open **Devices → Assign Cameras → Refresh**. Record the model, serial, pylon version, CTI path and transport. Select the profile and a slot from cam0 through cam7, save, then reopen the assignment. | Awaiting bench |
 | OpenSync identification | Connect the Pico. Use **Devices → Assign Synchronizers → Refresh**. Record its port and complete `*IDN?` reply. Register it and save. Reconnect on another port and refresh. Check that the same serial remains selected and the rig stays idle. | Awaiting bench |
 | Wiring and capabilities | Set **Profiles → Camera Profiles → Trigger input** to the wired camera input number (0–7) and save the assignment. Record each camera input and edge, its wired OpenSync output, the illumination outputs, and the supported signal voltage. The built-in acquisition mapping uses LVTTL and a 1 µs camera trigger pulse. Verify these against the connected devices. Confirm unpacked monochrome pixels, FrameStart triggering and FrameTriggerWait readiness. Record the available Counter1 sources, readable chunks and overtrigger-event support. | Awaiting bench |
-| Apply while idle | Assign the camera, synchronizer, outputs and laser profile. Select free run, 5 Hz, two samples, and an exposure supported by the camera. Click **Send**. Retain the firmware and command versions, clock burst count, output buffers and raw acknowledgements. At 5 Hz the period command is `:PULS0:PER 200000US`. Check that it was accepted and the device returned to idle. For externally triggered timing, measure from the external trigger to the camera's selected edge. The requested delay must accommodate both the flashlamp lead and the falling-edge pulse width when applicable. | Awaiting bench |
+| Apply while idle | Assign the camera, synchronizer, outputs and laser profile. Save each camera's exposure in Camera Parameters. Select free run, 5 Hz and two samples. Click **Send**. Retain the firmware and command versions, clock burst count, output buffers and raw acknowledgements. At 5 Hz the period command is `:PULS0:PER 200000US`. Check that it was accepted and the device returned to idle. For externally triggered timing, measure from the external trigger to the camera's selected edge. The requested delay must accommodate both the flashlamp lead and the falling-edge pulse width when applicable. | Awaiting bench |
 | Browser stop and image | Enable **Keep images from incomplete captures**. Select **Single exposure**, **Save TIFFs** and 100 samples. Click **Start Capture**, wait for a frame in RAM, and choose **Stop Capture**. Record the terminal device status, abort source, counts and run folder. Review and save the retained images. Open **Open saved TIFF**, download the original, and compare its pixels and ImageDescription to its CSV row. | Awaiting bench |
 | Software completion | Select two samples. Verify success, final IDLE and exact counts on each camera. Reopen the project and locate the run under **images**. | Awaiting bench |
 | Physical Run/Stop | Select **Physical button**. Click **Start Capture**, wait for **Armed**, then press the device Run button within the start deadline. Press its Stop button during a longer run. Inspect the reported transition and saved partial images. | Awaiting bench |
