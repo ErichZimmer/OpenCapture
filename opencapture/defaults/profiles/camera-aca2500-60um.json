@@ -14,8 +14,8 @@
   "exposureJitterUs": null,
   "blindTimeUs": null,
   "minInterframeUs": 95,
-  "minExposureUs": null,
-  "maxExposureUs": null,
+  "minExposureUs": 100,
+  "maxExposureUs": 1000000,
   "defaultExposureUs": 300,
-  "maxFrameRateHz": null
+  "maxFrameRateHz": 60
 }

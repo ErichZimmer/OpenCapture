@@ -469,14 +469,14 @@ def _cameras(rows, files):
         if output['bitDepth'] not in PIXEL_FORMATS:
             message = f'{alias}: choose an unpacked monochrome pixel format.'
             raise ProjectError(message)
-        check_camera_output(
-            alias,
-            output,
-            profile.as_record(),
-            legacy_yaml=True,
+        settings = profile.as_record()
+        check_camera_output(alias, output, settings, legacy_yaml=True)
+        exposure = camera_exposure(
+            row['exposure_us'],
+            f'{alias} exposure',
+            settings,
         )
 
-        exposure = camera_exposure(row['exposure_us'], f'{alias} exposure')
         line = _text(row['trigger_input'], 'camera trigger input')
         if not re.fullmatch(r'Line[0-9]+', line):
             raise ProjectError('Choose a numbered camera trigger input.')

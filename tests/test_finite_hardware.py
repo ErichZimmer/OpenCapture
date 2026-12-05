@@ -862,7 +862,7 @@ class FiniteHardwareTests(unittest.TestCase):
         with patch('opencapture.adapters.opensync.Serial', side_effect=connect):
             for mode in ('single_exposure', 'autocorrelation', 'double_exposure_ab'):
                 with self.subTest(mode=mode):
-                    spacing = 500 if mode == 'double_exposure_ab' else 50
+                    spacing = 20_000 if mode == 'double_exposure_ab' else 50
                     project['acquisition'].update(mode=mode, interframeUs=spacing)
                     path.write_text(json.dumps(project), encoding='utf-8')
                     result = client.post(url + '/capture/apply', json=body).get_json()

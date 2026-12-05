@@ -21,7 +21,7 @@ capture:
   samples: 3
   timing: free_run
   repetition_frequency_hz: 5
-  interframe_us: 400
+  interframe_us: 10000
   start: software
   on_overtrigger: stop
   keep_incomplete_capture: false
@@ -38,6 +38,10 @@ cameras:
       adapter: genicam
       triggerDelayUs: 17
       minInterframeUs: 65
+      minExposureUs: 100
+      maxExposureUs: 10000000
+      defaultExposureUs: 300
+      maxFrameRateHz: 164
 synchronizer:
   device: "opensync:SYNC001"
   sequence_profile: piv-v1
@@ -107,8 +111,9 @@ be shorter than the sample period so the lamp can fire again. The event
 offsets must preserve the programmed spacing between light pulses.
 
 - `samples` is an integer from 1 to 1,000,000. Double Exposure uses **Pair
-  count**. Each camera exposure is 1–1,000,000 whole µs. Two-pulse spacing
-  uses the same range and defaults to 60 µs. Single exposure ignores spacing.
+  count**. Two-pulse spacing is 1–1,000,000 whole µs and defaults to
+  60 µs. Single exposure ignores spacing. Each camera exposure must be
+  positive whole µs within the camera profile's specified limits.
 - `timing: free_run` uses the OpenSync repetition frequency in Hz.
   The Free Run limits are **Minimum (Hz)** and **Maximum (Hz)** under
   **Internal Trigger** in the assigned synchronizer profile. Each
@@ -253,10 +258,19 @@ only if supported. Enter finite, inclusive minimum and maximum gain in
 dB. Check each supported 2×2 stage independently. No camera is queried
 and opening a deployed profile leaves it unchanged.
 
-| Model | Bit Depth | Gain | 2×2 stages |
-| --- | --- | --- | --- |
-| acA2500-60um | Mono8, Mono10 | 0–12 dB | Pixel |
-| a2A1920-160umBAS | Mono8, Mono10, Mono12 | 0–48 dB | Sensor and Pixel |
+| Shipped model | Exposure (µs) | Max fps | Bit Depth | Gain | 2×2 stages |
+| --- | --- | --- | --- | --- | --- |
+| [acA2500-60um](https://docs.baslerweb.com/aca2500-60um) | 100–1,000,000 | 60 | Mono8, Mono10 | 0–12 dB | Pixel |
+| [a2A1920-160umBAS](https://docs.baslerweb.com/a2a1920-160umbas) | 100–10,000,000 | 164 | Mono8, Mono10, Mono12 | 0–48 dB | Sensor and Pixel |
+
+The requested operational floor of 100 µs applies only to these two
+profiles. Basler's [exposure time table](https://docs.baslerweb.com/exposure-time)
+lists native minima of 81 µs for acA and 19 µs in Common mode for a2A.
+The acA rating is 60 fps in fast readout mode and 47 fps in normal mode.
+Basler rates the a2A at 164 fps with default settings. For A/B pairs
+these profile rates require at least 16,667 µs and 6,098 µs between
+triggers respectively, even at the default 300 µs exposure. The example
+above uses 10,000 µs for a2A.
 
 See Basler's [pixel format](https://docs.baslerweb.com/pixel-format),
 [gain](https://docs.baslerweb.com/gain) and
@@ -276,9 +290,11 @@ uses `bitDepths` (a list including Mono8), `minGainDb`, `maxGainDb`,
 Omitted gain limits allow only 0 dB. Omitted stages are unsupported.
 
 In **Camera Profiles**, set **Default exposure (µs)** and optional
-minimum and maximum limits. Both limits are inclusive. Each newly
-assigned device starts with its profile default. Both shipped Basler
-profiles default to 300 µs.
+minimum and maximum limits in positive whole µs. Both limits are
+inclusive. A blank maximum leaves exposure uncapped in software.
+The camera must accept the setting and the trigger timing must allow
+exposure and recovery. Each newly assigned device starts with its
+profile default. Both shipped Basler profiles default to 300 µs.
 
 In **Camera Parameters**, set **Exposure (µs)** for this camera.
 Its **Reset** restores the current profile default. Saved values follow

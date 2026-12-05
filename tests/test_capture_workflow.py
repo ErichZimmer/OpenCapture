@@ -43,7 +43,11 @@ class CaptureWorkflowTests(unittest.TestCase):
         workspace = self.client.get(self.project).get_json()
         self.folder = Path(workspace['projectPath'])
         self.settings = workspace['project']['acquisition']
-        self.settings.update(interframeUs=500, sampleCount=2, repetitionFrequencyHz=5)
+        self.settings.update(
+            interframeUs=10_000,
+            sampleCount=2,
+            repetitionFrequencyHz=5,
+        )
         self.revision = workspace['project']['revision']
         self.save()
 

@@ -48,7 +48,7 @@ class FixtureRig:
     def __init__(self, workspace):
         self.cameras = camera_records(workspace)
         self.exposures = project_exposures(workspace)
-        self.limits = {device: (1.0, 1_000_000.0) for device in self.exposures}
+        self.limits = {}
         self.original = dict.fromkeys(self.exposures, 300)
         profiles = {
             row['id']: row for row in workspace['opensync']['cameraProfiles']
@@ -57,6 +57,10 @@ class FixtureRig:
         for camera in workspace['project']['cameras']:
             slot = camera['slot']
             profile = profiles[camera['profileId']]
+            self.limits[camera['deviceId']] = (
+                max(1, math.ceil(profile.get('minExposureUs') or 1)),
+                profile.get('maxExposureUs'),
+            )
             record = workspace.get('cameraFiles', {}).get(slot, {})
             output = saved_camera_output(record, profile)
             check_camera_output(slot, output, profile)

@@ -61,15 +61,27 @@ def camera_recovery_us(exposure_us, profile):
     return latest_close + _exact_number(profile.blind_time_us)
 
 
-def _exposure_window(camera, capture, period):
-    profile = camera.profile
+def check_camera_interval(profile, exposure_us, interval_us):
+    if interval_us < camera_recovery_us(exposure_us, profile):
+        message = 'The camera must finish recovery before its next trigger.'
+        raise ProjectError(message)
+
     _check_range(
-        'Exposure',
-        camera.exposure_us,
-        profile.min_exposure_us,
-        profile.max_exposure_us,
+        'Camera trigger spacing',
+        interval_us,
+        profile.min_interframe_us,
+        None,
+    )
+    _check_range(
+        'Camera frame rate',
+        Fraction(1_000_000) / interval_us,
+        None,
+        profile.max_frame_rate_hz,
     )
 
+
+def _exposure_window(camera, capture, period):
+    profile = camera.profile
     latest_open, earliest_close, latest_close = _shutter_window(
         camera.exposure_us, profile,
     )
@@ -85,19 +97,7 @@ def _exposure_window(camera, capture, period):
             intervals.append(gap)
 
     if intervals:
-        shortest = min(intervals)
-        if shortest < latest_close + _exact_number(profile.blind_time_us):
-            message = 'The camera must finish recovery before its next trigger.'
-            raise ProjectError(message)
-
-        minimum = profile.min_interframe_us
-        _check_range('Camera trigger spacing', shortest, minimum, None)
-        _check_range(
-            'Camera frame rate',
-            Fraction(1_000_000) / shortest,
-            None,
-            profile.max_frame_rate_hz,
-        )
+        check_camera_interval(profile, camera.exposure_us, min(intervals))
 
     return latest_open, earliest_close
 

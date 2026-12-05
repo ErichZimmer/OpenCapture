@@ -25,7 +25,6 @@ function numericControl(value, key, placeholder = '—') {
         control.step = '1';
         if (key === 'defaultExposureUs') {
             control.required = true;
-            control.max = '1000000';
             control.value = value ?? 300;
         }
     }

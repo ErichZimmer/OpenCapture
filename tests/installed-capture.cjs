@@ -818,7 +818,7 @@ async function verifyInstalledWorkspace(url) {
         const workspace = await (await page.request.get(projectUrl)).json();
         assert.equal(workspace.demo, true);
         await openPiv(page);
-        await page.getByLabel('Interframe time (µs)', {exact: true}).fill('500');
+        await page.getByLabel('Interframe time (µs)', {exact: true}).fill('20000');
         await page.getByRole('spinbutton', {name: 'Pair count'}).fill('2');
         await page.getByRole('spinbutton', {name: 'Rep. frequency (Hz)'}).fill('5');
         await page.getByRole('checkbox', {name: 'Save TIFFs'}).check();

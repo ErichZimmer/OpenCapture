@@ -58,7 +58,9 @@ export async function showRegion(workspace, slot, save, trigger) {
     const dialog = await createDialog(`Camera Parameters · ${slot}`, 'roi', trigger);
     const exposure = input(exposureUs, 'number');
     exposure.min = Math.max(1, Math.ceil(profile.minExposureUs ?? 1));
-    exposure.max = Math.min(1000000, Math.floor(profile.maxExposureUs ?? 1000000));
+    if (profile.maxExposureUs !== null && profile.maxExposureUs !== undefined) {
+        exposure.max = Math.floor(profile.maxExposureUs);
+    }
     exposure.step = '1';
     exposure.required = true;
 
@@ -124,7 +126,10 @@ export async function showRegion(workspace, slot, save, trigger) {
 
     async function saveParameters() {
         if (!exposure.validity.valid) {
-            throw new Error(`${slot} · Exposure (µs) must be a whole number from ${exposure.min} to ${exposure.max}.`);
+            const range = exposure.max
+                ? `from ${exposure.min} to ${exposure.max}`
+                : `of at least ${exposure.min}`;
+            throw new Error(`${slot} · Exposure (µs) must be a whole number ${range}.`);
         }
 
         if (!gain.validity.valid) {

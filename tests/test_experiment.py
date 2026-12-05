@@ -103,6 +103,40 @@ class ExperimentTests(unittest.TestCase):
         self.path.write_text(yaml.safe_dump(self.document), encoding='utf-8')
         return load_experiment(self.path, self.roots)
 
+    def test_yaml_exposure_limits_follow_each_camera_profile(self):
+        capture = self.document['capture']
+        capture.update(mode='single_exposure', repetition_frequency_hz=0.05)
+        camera = self.document['cameras'][0]
+        profiles = read_record(SAMPLES / 'opensync.json')['cameraProfiles']
+        for profile in profiles:
+            camera['profile'] = profile
+            maximum = profile['maxExposureUs']
+            accepted = [100, 1_000_000]
+            if maximum > 1_000_000:
+                accepted.extend([1_000_001, maximum])
+            for value in accepted:
+                with self.subTest(model=profile['name'], exposure=value):
+                    camera['exposure_us'] = value
+                    saved = self.resolve().as_dict()['cameras'][0]
+                    self.assertEqual(saved['exposure_us'], value)
+
+            camera['exposure_us'] = 99
+            with self.assertRaisesRegex(ProjectError, 'cam7.*minimum.*100'):
+                self.resolve()
+            camera['exposure_us'] = maximum + 1
+            error = f'cam7.*maximum.*{maximum}'
+            with self.assertRaisesRegex(ProjectError, error):
+                self.resolve()
+
+        camera['profile']['maxExposureUs'] = None
+        camera['exposure_us'] = 12_000_000
+        saved = self.resolve().as_dict()['cameras'][0]
+        self.assertEqual(saved['exposure_us'], 12_000_000)
+
+        capture['repetition_frequency_hz'] = 1
+        with self.assertRaisesRegex(ProjectError, 'sample period'):
+            self.resolve()
+
     def test_sample_events_and_counts_on_each_camera_output(self):
         extra = copy.deepcopy(self.document['cameras'][0])
         extra.update(alias='cam0', serial='42')
@@ -721,7 +755,7 @@ class ExperimentTests(unittest.TestCase):
             acquisition={
                 **ACQUISITION_DEFAULTS,
                 'sampleCount': 3,
-                'interframeUs': 400,
+                'interframeUs': 10_000,
                 'triggerMode': 'triggered',
                 'triggerDelayUs': 10,
                 'triggerSkips': 1,
@@ -740,6 +774,7 @@ class ExperimentTests(unittest.TestCase):
         self.document['capture'].update(
             timing='hardware',
             start='physical',
+            interframe_us=10_000,
             trigger_delay_us=10.0,
             trigger_skips=1,
         )
@@ -806,7 +841,7 @@ class ExperimentTests(unittest.TestCase):
         project.update(
             setupVersion=2,
             setupRecords=saved,
-            acquisition={**ACQUISITION_DEFAULTS, 'interframeUs': 400},
+            acquisition={**ACQUISITION_DEFAULTS, 'interframeUs': 10_000},
         )
         manifest = self.root / 'project.json'
         manifest.write_text(json.dumps(project), encoding='utf-8')
@@ -855,7 +890,7 @@ class ExperimentTests(unittest.TestCase):
         folder = projects / 'jet-experiment'
         manifest = folder / 'project.json'
         project = read_record(manifest)
-        project['acquisition']['interframeUs'] = 400
+        project['acquisition']['interframeUs'] = 10_000
         manifest.write_text(json.dumps(project), encoding='utf-8')
 
         url = '/api/projects/jet-experiment'
@@ -915,7 +950,7 @@ class ExperimentTests(unittest.TestCase):
         project.update(
             setupVersion=2,
             setupRecords={'cameraDevices': [camera], 'devices': [sync]},
-            acquisition={**ACQUISITION_DEFAULTS, 'interframeUs': 400},
+            acquisition={**ACQUISITION_DEFAULTS, 'interframeUs': 10_000},
         )
         project['cameras'][0]['deviceId'] = camera['id']
         project['synchronizer']['deviceId'] = sync['id']
@@ -1044,7 +1079,7 @@ class ExperimentTests(unittest.TestCase):
 
         manifest = self.root / 'project.json'
         project = read_record(manifest)
-        project['acquisition'] = {**ACQUISITION_DEFAULTS, 'interframeUs': 400}
+        project['acquisition'] = {**ACQUISITION_DEFAULTS, 'interframeUs': 10_000}
         manifest.write_text(json.dumps(project), encoding='utf-8')
         plan = load_project_plan(self.root, self.roots, destination).as_dict()
 
@@ -1055,7 +1090,7 @@ class ExperimentTests(unittest.TestCase):
             for event in events
         ]
         self.assertEqual(pulses, [
-            (0, [5], None), (17, [], 2), (400, [5], None), (417, [], 4),
+            (0, [5], None), (17, [], 2), (10_000, [5], None), (10_017, [], 4),
         ])
 
     def test_profile_file_is_read_once_for_multiple_cameras(self):

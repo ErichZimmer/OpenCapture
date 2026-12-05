@@ -412,8 +412,8 @@ def camera_identity(device):
 
 
 def camera_exposure(value, label, profile=None):
-    if type(value) is not int or not 1 <= value <= 1_000_000:
-        raise ProjectError(f'{label} must be 1–1,000,000 whole µs.')
+    if type(value) is not int or value < 1:
+        raise ProjectError(f'{label} must be positive whole µs.')
 
     if profile is not None:
         low = profile.get('minExposureUs')

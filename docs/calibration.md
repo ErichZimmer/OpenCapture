@@ -4,7 +4,13 @@ Open **Acquisition → Calibration Images**. If the project has saved
 groups, the window shows the most recent one. Choose **Live Preview**
 to position the plate. To change **Exposure (µs)**, open the camera's
 `devices/camN.json` in the project tree and save **Camera Parameters**.
-Preview and capture both use each camera's saved exposure.
+Preview and capture both use each camera's saved exposure in positive
+whole µs. The [camera profile limits](experiment-yaml.md) are inclusive.
+A blank maximum imposes no software ceiling, including in demo mode.
+Timed acquisition must allow every camera to finish exposure and
+recovery before the next trigger. For example, 0.05 Hz leaves 20 s
+between triggers for a 10 s exposure if the equipment permits that rate.
+
 Leave **Z position** blank for freehand capture, or enter a number and
 select **Units**. Zero, negative and fractional positions are valid.
 

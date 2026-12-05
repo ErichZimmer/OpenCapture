@@ -2716,6 +2716,27 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(recovered['outcome'], final.outcome)
         self.assertEqual(recovered['faults'], list(final.faults))
 
+    def test_last_exposure_can_finish_after_synchronizer_idle(self):
+        self.document['capture'].update(
+            mode='single_exposure',
+            samples=1,
+            repetition_frequency_hz=0.05,
+        )
+        self.document['cameras'][0]['exposure_us'] = 10_000_000
+
+        def delayed_frame(camera, read):
+            if not camera.finishing:
+                return None
+            if self.elapsed < 10:
+                self.elapsed = 10
+                return None
+            return read()
+
+        self.reads['cam7'] = delayed_frame
+        report, rows = self.capture_streams()
+        self.assertEqual(report['outcome'], 'success', report['faults'])
+        self.assertEqual(len(rows), 2)
+
     def test_last_drain_confirmation_just_before_deadline(self):
         finish_time = None
 

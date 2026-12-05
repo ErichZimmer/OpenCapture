@@ -397,7 +397,6 @@ class CameraAdapterTests(unittest.TestCase):
             {'defaultExposureUs': False},
             {'defaultExposureUs': 0},
             {'defaultExposureUs': 1.5},
-            {'defaultExposureUs': 1_000_001},
             {'minExposureUs': 301, 'defaultExposureUs': 300},
             {'maxExposureUs': 299, 'defaultExposureUs': 300},
             {'minExposureUs': 0},

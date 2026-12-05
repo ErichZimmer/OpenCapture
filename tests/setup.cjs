@@ -366,7 +366,7 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await triggerInput.selectOption('3');
     await profiles.getByLabel('Maximum frame rate (fps)').fill('50');
     await profiles.getByLabel('Minimum exposure (µs)').fill('100');
-    await profiles.getByLabel('Maximum exposure (µs)').fill('600');
+    await profiles.getByLabel('Maximum exposure (µs)').fill('10000000');
     await profiles.getByLabel('Default exposure (µs)').fill('350');
     await save(profiles);
     await editProfiles('Laser');
@@ -514,13 +514,13 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await region.getByLabel('Y start').fill('2');
     await region.getByLabel('X end').fill('19');
     await region.getByLabel('Y end').fill('17');
-    await exposure.fill('601');
+    await exposure.fill('10000001');
     await region.getByRole('button', {name: 'Save'}).click();
     await error.getByText(/cam0.*Exposure/).waitFor();
     await error.getByRole('button', {name: 'OK'}).click();
-    assert.equal(await exposure.inputValue(), '601');
+    assert.equal(await exposure.inputValue(), '10000001');
     assert.equal(await region.getByLabel('Y end').inputValue(), '17');
-    await exposure.fill('480');
+    await exposure.fill('10000000');
     const depth = region.getByLabel('Bit Depth');
     const gain = region.getByLabel('Gain (dB)');
     const pixel = region.getByLabel('Pixel Binning');
@@ -539,15 +539,18 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     const cameraFile = path.join(path.dirname(file), 'devices', 'cam0.json');
     const savedCamera = await readFile(cameraFile, 'utf8');
     assert.equal(JSON.parse(savedCamera).roi.xEnd, 19);
-    assert.equal(JSON.parse(savedCamera).exposureUs, 480);
+    assert.equal(JSON.parse(savedCamera).exposureUs, 10000000);
 
     await editProfiles('Camera');
-    await profiles.getByLabel('Default exposure (µs)').fill('375');
+    await profiles.getByLabel('Maximum exposure (µs)').fill('');
+    const defaultExposure = profiles.getByLabel('Default exposure (µs)');
+    await defaultExposure.fill('12000000');
+    assert.equal(await defaultExposure.getAttribute('max'), null);
     await save(profiles);
     await page.reload();
     await cameraEntry.click();
     assert.equal(await region.getByLabel('Y end').inputValue(), '17');
-    assert.equal(await exposure.inputValue(), '480');
+    assert.equal(await exposure.inputValue(), '10000000');
     assert.equal(await depth.inputValue(), 'Mono12');
     assert.equal(await gain.inputValue(), '4.25');
     assert.ok(await pixel.isChecked());
@@ -565,12 +568,13 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     assert.ok(await pixel.isChecked());
     await resetParameter('Pixel Binning');
     assert.equal(await pixel.isChecked(), false);
-    assert.equal(await exposure.inputValue(), '480');
+    assert.equal(await exposure.inputValue(), '10000000');
+    assert.equal(await exposure.getAttribute('max'), null);
     await resetExposure.click();
-    assert.equal(await exposure.inputValue(), '375');
+    assert.equal(await exposure.inputValue(), '12000000');
     assert.equal(await region.getByLabel('Y end').inputValue(), '17');
     await clear.click();
-    assert.equal(await exposure.inputValue(), '375');
+    assert.equal(await exposure.inputValue(), '12000000');
     for (const field of await geometry.getByRole('spinbutton').all()) {
         assert.equal(await field.inputValue(), '');
     }
@@ -587,9 +591,11 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await cameraEntry.click();
     assert.equal(await region.getByLabel('Y end').inputValue(), '17');
     await clear.click();
-    assert.equal(await exposure.inputValue(), '480');
+    assert.equal(await exposure.inputValue(), '10000000');
+    await resetExposure.click();
     await save(region, 'Save');
     const parameters = JSON.parse(await readFile(cameraFile));
+    assert.equal(parameters.exposureUs, 12000000);
     assert.equal(parameters.roi, null);
     assert.equal(parameters.bitDepth, 'Mono12');
     assert.equal(parameters.gainDb, 4.25);
