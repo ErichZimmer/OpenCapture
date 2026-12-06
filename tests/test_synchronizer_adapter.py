@@ -70,7 +70,12 @@ class SynchronizerContractTests(unittest.TestCase):
             'outputChannels': 10, 'triggerChannels': 1, 'gateChannels': 0,
         }
         light = {'name': 'Bench diode', 'kind': 'diode', 'minDurationUs': 1}
-        camera_profile = {'name': 'Bench camera', 'adapter': 'genicam', 'triggerInput': 1}
+        camera_profile = {
+            'name': 'Bench camera',
+            'adapter': 'genicam',
+            'triggerInput': 1,
+            'triggerTtlWidthUs': 100,
+        }
         for category, identifier, data in (
             ('cameraProfiles', 'bench-camera', camera_profile),
             ('profiles', 'bench-timer', sync),
@@ -171,6 +176,7 @@ class SynchronizerContractTests(unittest.TestCase):
                     'adapter': 'genicam',
                     'triggerInput': 1,
                     'triggerDelayUs': 2.25,
+                    'triggerTtlWidthUs': 75.5,
                 },
             },
         ))
@@ -213,7 +219,7 @@ class SynchronizerContractTests(unittest.TestCase):
                 offset = 12 if external else 0
                 self.assertEqual(pulses['channel_10']['data'], [
                     offset / 1e6,
-                    (offset + 1) / 1e6,
+                    (offset + 75.5) / 1e6,
                 ])
                 self.assertEqual(pulses['channel_1']['data'], [
                     (offset + 2.25) / 1e6,
@@ -293,6 +299,8 @@ class SynchronizerContractTests(unittest.TestCase):
         loads = [event for event in self.vendor.events if event[0] == 'load']
         self.assertEqual(len(loads), 3)
         self.assertEqual(loads[0], loads[2])
+        for _, clock, pulses in loads:
+            self.assertEqual(pulses['channel_10']['data'], [0, 100e-6])
         self.assertEqual(loads[1][1]['bcounter'], 60)
 
     def test_repeated_stop_and_close_do_not_repeat_vendor_commands(self):

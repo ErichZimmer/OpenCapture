@@ -135,7 +135,12 @@ def hardware_rig_factory(path=None, registry=None):
             wiring = assigned_wiring(configured_wiring, assignments)
 
         cameras = CalibrationCameras(wiring, assignments, registry)
-        synchronizer = CalibrationSynchronizer(wiring, workspace['opensync'], registry)
+        synchronizer = CalibrationSynchronizer(
+            wiring,
+            workspace['opensync'],
+            registry,
+            assignments=assignments,
+        )
         return HardwareCaptureRig(workspace, cameras, synchronizer)
 
     return create_rig

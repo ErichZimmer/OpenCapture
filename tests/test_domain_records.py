@@ -6,7 +6,7 @@ from opencapture.profiles import CameraProfile
 from opencapture.profiles.definitions import parse_profile_record
 from opencapture.projects.assignments import read_synchronizer_assignment
 from opencapture.projects.store import SAMPLES, read_record
-from opencapture.validation import catalog_index
+from opencapture.validation import ProjectError, catalog_index
 
 
 class DomainRecordTests(unittest.TestCase):
@@ -25,21 +25,35 @@ class DomainRecordTests(unittest.TestCase):
 
         record = camera.as_record()
         self.assertNotIn('triggerInput', record['profile'])
+        self.assertNotIn('triggerTtlWidthUs', record['profile'])
         self.assertNotIn('device_id', record)
         self.assertEqual(ResolvedCamera.from_record(record), camera)
 
         assigned = replace(
             camera,
             device_id='gentl:Basler:12345',
-            profile=replace(camera.profile, trigger_input=0),
+            profile=replace(
+                camera.profile,
+                trigger_input=0,
+                trigger_ttl_width_us=12.5,
+            ),
         )
         record = assigned.as_record()
         reopened = ResolvedCamera.from_record(record)
         self.assertEqual(reopened, assigned)
         self.assertEqual(record['profile']['triggerInput'], 0)
+        self.assertEqual(record['profile']['triggerTtlWidthUs'], 12.5)
 
         record['profile']['triggerInput'] = 7
         self.assertEqual(reopened.profile.trigger_input, 0)
+
+    def test_invalid_camera_widths_are_rejected(self):
+        record = CameraProfile('camera', 'Camera', 'genicam').as_record()
+        for width in (None, 0, -1, True, '1', float('nan'), float('inf')):
+            with self.subTest(width=width):
+                record['triggerTtlWidthUs'] = width
+                with self.assertRaisesRegex(ProjectError, 'triggerTtlWidthUs'):
+                    parse_profile_record('cameraProfiles', record)
 
     def test_each_laser_kind_keeps_its_own_timing_fields(self):
         width = 2**53 + 1

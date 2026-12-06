@@ -813,6 +813,7 @@ class BaslerStreamTests(unittest.TestCase):
                     'name': 'a2A1920-160umBAS' if sensor else 'acA2500-60um',
                     'adapter': 'genicam',
                     'triggerInput': 2,
+                    'triggerTtlWidthUs': 100,
                     'bitDepths': ['Mono8', 'Mono10'],
                     'minGainDb': 0,
                     'maxGainDb': 12,
@@ -873,6 +874,7 @@ class BaslerStreamTests(unittest.TestCase):
         self.assertEqual(port.values[':PULS0:BCO'], '0')
         self.assertEqual(port.values[':PULS1:STAT'], '0')
         self.assertEqual(port.values[':PULS2:STAT'], '1')
+        self.assertEqual(port.values[':PULS2:BUF'], 'ON,100US,OFF,0.044US')
 
         packets = []
         for count, pixel in ((81, 1023), (82, 500)):

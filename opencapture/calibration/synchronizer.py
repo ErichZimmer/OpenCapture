@@ -9,8 +9,15 @@ from .cameras import camera_wiring
 
 
 class CalibrationSynchronizer:
-    def __init__(self, wiring, catalog, registry=None):
+    def __init__(self, wiring, catalog, registry=None, *, assignments=None):
         self.wiring = wiring
+        fallback = wiring['pulseWidthUs']
+        self.widths = {
+            device: row['profile'].get('triggerTtlWidthUs', fallback)
+            for device, row in (assignments or {}).items()
+        }
+        self.max_width = max(self.widths.values(), default=fallback)
+
         self.devices = {row['id']: row for row in catalog['devices']}
         self.profiles = {row['id']: row for row in catalog['profiles']}
         self.registry = registry
@@ -47,8 +54,7 @@ class CalibrationSynchronizer:
         return self.features.software_trigger
 
     def rate_limits(self):
-        width = self.wiring['pulseWidthUs']
-        maximum = 1_000_000 / (width + 1)
+        maximum = 1_000_000 / (self.max_width + 1)
         if self.features.max_rate_hz is not None:
             maximum = min(maximum, self.features.max_rate_hz)
 
@@ -71,8 +77,13 @@ class CalibrationSynchronizer:
             if routed_to not in functions:
                 raise ProjectError('A wired output has no participating camera.')
 
+            width = self.widths.get(
+                camera.get('deviceId'),
+                self.wiring['pulseWidthUs'],
+            )
             routed.append(
                 {
+                    'profile': {'triggerTtlWidthUs': width},
                     'opensync_output': channel,
                     'trigger_edge': 'rising',
                 }
@@ -83,7 +94,7 @@ class CalibrationSynchronizer:
             assignments,
             mode,
             rate,
-            self.wiring['pulseWidthUs'],
+            self.max_width,
             self.wiring['outputLevel'],
         )
         clock, pulses = synchronizer_config(plan)

@@ -37,6 +37,7 @@ cameras:
       id: camera-a2a1920-160umbas
       name: a2a1920-160umBAS
       adapter: genicam
+      triggerTtlWidthUs: 100
       triggerDelayUs: 17
       minInterframeUs: 65
       minExposureUs: 100
@@ -292,6 +293,22 @@ The assigned Camera Profile's
 **Trigger input** (0–7) selects the camera line. For example, 0 freezes
 as `trigger_input: Line0`. Simulation uses Line1 for older profiles
 without a selection. Physical browser capture requires an explicit input.
+
+**Trigger TTL width (µs)** (`triggerTtlWidthUs`) sets how long the
+assigned camera output stays high in PIV, Sharpness and synchronized
+calibration. Enter a positive finite number, including fractional µs.
+Leave the field blank or omit the key for 1 µs, unless a
+[calibration wiring file](calibration.md) supplies a fallback.
+The shipped acA2500-60um and a2A1920-160umBAS profiles use 100 µs.
+[Basler's opto-coupled input guidance](https://docs.baslerweb.com/opto-coupled-io-lines)
+says 100 µs is usually sufficient. Check your camera and input line.
+Existing profiles keep their settings.
+
+The pulse starts at a rising trigger or ends at a falling trigger.
+Free Run adds a common lead time when needed. For external triggers,
+set enough delay for the earliest edge. Pulses must go low between
+triggers and fit in the sample period. Changing the width leaves
+exposure, shutter gap, PIV Δt and relative light timing unchanged.
 
 Open **Assign Cameras** from the **Devices** menu or click a camera
 card under **Assigned Devices**. To open **Camera Parameters** for a

@@ -366,11 +366,15 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await profiles.getByLabel('Sensor Binning').check();
     await profiles.getByLabel('Maximum gain (dB)').fill('12');
     await triggerInput.selectOption('3');
+    const ttlWidth = profiles.getByLabel('Trigger TTL width (µs)');
+    assert.equal(await ttlWidth.inputValue(), '');
+    await ttlWidth.fill('37.5');
     await profiles.getByLabel('Maximum frame rate (fps)').fill('50');
     await profiles.getByLabel('Minimum exposure (µs)').fill('100');
     await profiles.getByLabel('Maximum exposure (µs)').fill('10000000');
     await profiles.getByLabel('Default exposure (µs)').fill('350');
     await save(profiles);
+
     await editProfiles('Laser');
     assert.equal(await profiles.getByLabel('Profile name', {exact: true}).inputValue(), '');
     const flashlamp = profiles.getByRole('radio', {name: 'Flashlamp'});
@@ -545,6 +549,7 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     assert.equal(JSON.parse(savedCamera).exposureUs, 10000000);
 
     await editProfiles('Camera');
+    assert.equal(await ttlWidth.inputValue(), '37.5');
     await profiles.getByLabel('Maximum exposure (µs)').fill('');
     const defaultExposure = profiles.getByLabel('Default exposure (µs)');
     await defaultExposure.fill('12000000');

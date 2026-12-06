@@ -155,6 +155,7 @@ def _camera_profile(payload, identifier, name, adapter, reading):
         'name',
         'adapter',
         'triggerInput',
+        'triggerTtlWidthUs',
         'bitDepth',
         'bitDepths',
         'minGainDb',

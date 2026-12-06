@@ -777,6 +777,7 @@ class ExperimentTests(unittest.TestCase):
         }
         saved['cameraProfiles'][0].update(
             triggerInput=0,
+            triggerTtlWidthUs=75.5,
             triggerJitterUs=1e-6,
             maxExposureUs=2**53 + 1,
         )
@@ -834,6 +835,7 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual(project_plan, yaml_plan)
         self.assertEqual(hash(project_plan), hash(yaml_plan))
         camera_profile = yaml_plan.as_dict()['cameras'][0]['profile']
+        self.assertEqual(camera_profile['triggerTtlWidthUs'], 75.5)
         self.assertEqual(camera_profile['maxExposureUs'], 2**53 + 1)
         self.assertEqual(project_plan.as_dict()['name'], 'Jet\u00a0A')
         self.assertEqual(project_plan.as_dict()['capture']['on_overtrigger'], 'stop')

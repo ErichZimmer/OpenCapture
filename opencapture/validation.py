@@ -481,7 +481,17 @@ def camera_capabilities(payload, *, writing=False):
     if type(payload.get('sensorBinning', False)) is not bool:
         raise ProjectError('sensorBinning must be true or false.')
 
+    width = payload.get('triggerTtlWidthUs')
+    if 'triggerTtlWidthUs' in payload and (
+        type(width) not in (int, float) or not 0 < width <= float_info.max
+    ):
+        message = (
+            'Trigger TTL width (triggerTtlWidthUs) must be positive and finite.'
+        )
+        raise ProjectError(message)
+
     return {
+        'trigger_ttl_width_us': width,
         'bit_depth': depth,
         'bit_depths': formats,
         'min_gain_db': low,

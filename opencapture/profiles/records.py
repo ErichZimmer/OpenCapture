@@ -26,6 +26,7 @@ class CameraProfile:
     max_gain_db: float = 0
     sensor_binning: bool = False
     default_exposure_us: int = DEFAULT_EXPOSURE_US
+    trigger_ttl_width_us: TimingValue = None
 
     def as_record(self):
         record = {
@@ -51,6 +52,8 @@ class CameraProfile:
             record['bitDepth'] = self.bit_depth
         if self.trigger_input is not None:
             record['triggerInput'] = self.trigger_input
+        if self.trigger_ttl_width_us is not None:
+            record['triggerTtlWidthUs'] = self.trigger_ttl_width_us
 
         return record
 

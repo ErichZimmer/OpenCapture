@@ -102,12 +102,18 @@ function cameraDetails(profile, adapters) {
     }
 
     triggerInput.value = String(profile.triggerInput ?? '');
+    const width = numericControl(profile.triggerTtlWidthUs, 'triggerTtlWidthUs', '1');
+    const trigger = element('div', 'oc-two-columns');
+    trigger.append(
+        field('Trigger input', triggerInput),
+        field('Trigger TTL width (µs)', width)
+    );
 
     return [
         adapterField(adapters, profile.adapter),
         depth,
         binning,
-        field('Trigger input', triggerInput),
+        trigger,
         section(
             'Measured timing',
             [
@@ -345,21 +351,22 @@ function readFields(form) {
             target = result.oscillators[Number(control.dataset.oscillator)];
         }
 
-        if (control.dataset.key === 'triggerInput') {
+        const key = control.dataset.key;
+        if (key === 'triggerInput' || key === 'triggerTtlWidthUs') {
             if (control.value !== '') {
-                target.triggerInput = Number(control.value);
+                target[key] = Number(control.value);
             }
-        } else if (control.dataset.key === 'bitDepths') {
+        } else if (key === 'bitDepths') {
             target.bitDepths ??= [];
             if (control.checked) {
                 target.bitDepths.push(control.value);
             }
         } else if (control.type === 'checkbox') {
-            target[control.dataset.key] = control.checked;
+            target[key] = control.checked;
         } else if (control.type === 'number') {
-            target[control.dataset.key] = control.value === '' ? null : control.valueAsNumber;
+            target[key] = control.value === '' ? null : control.valueAsNumber;
         } else {
-            target[control.dataset.key] = control.value.trim();
+            target[key] = control.value.trim();
         }
     }
 
@@ -409,8 +416,10 @@ export async function showProfiles(kind, library, project, commit, trigger) {
     }
 
     function markEdited() {
-        const invalidRate = form.querySelector('.oc-trigger-rates input:invalid');
-        save.disabled = !invalidRate && JSON.stringify(draft()) === baseline;
+        const invalidTiming = form.querySelector(
+            '.oc-trigger-rates input:invalid, [data-key="triggerTtlWidthUs"]:invalid'
+        );
+        save.disabled = !invalidTiming && JSON.stringify(draft()) === baseline;
     }
 
     function display(record) {

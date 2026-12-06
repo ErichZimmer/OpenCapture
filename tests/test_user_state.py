@@ -51,6 +51,7 @@ class UserStateTests(unittest.TestCase):
             path = self.file_for(manifest, file)
             profile = read_record(path)
             self.assertEqual(profile.pop('defaultExposureUs'), 300)
+            self.assertEqual(profile.pop('triggerTtlWidthUs'), 100)
             for field in (
                 'bitDepths',
                 'minGainDb',
@@ -72,6 +73,7 @@ class UserStateTests(unittest.TestCase):
             self.assertEqual(profile['maxGainDb'], 0)
             self.assertFalse(profile['sensorBinning'])
             self.assertNotIn('pixelBinning', profile)
+            self.assertNotIn('triggerTtlWidthUs', profile)
             self.file_for(manifest, files[profile['id']])
         self.assertEqual(state.manifest(), manifest)
 

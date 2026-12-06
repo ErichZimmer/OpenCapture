@@ -75,6 +75,10 @@ def camera_recovery_us(exposure_us, profile):
 
 
 def check_camera_interval(profile, exposure_us, interval_us):
+    if interval_us <= _exact_number(profile.trigger_ttl_width_us or 1):
+        message = 'Camera trigger TTL width must fit between triggers.'
+        raise ProjectError(message)
+
     if interval_us < camera_recovery_us(exposure_us, profile):
         message = 'The camera must finish recovery before its next trigger.'
         raise ProjectError(message)
@@ -419,7 +423,7 @@ def plan_sequence(capture, cameras, opensync):
     return sequence, resolved
 
 
-def camera_only_plan(cameras, outputs, mode, rate, width, level):
+def camera_only_plan(cameras, outputs, mode, rate, max_width, level):
     timed = mode == 'timed'
     channels = list(dict.fromkeys(row['opensync_output'] for row in cameras))
     events = _sample_events({0: 'single_exposure'}, channels, [], [], [])
@@ -429,7 +433,7 @@ def camera_only_plan(cameras, outputs, mode, rate, width, level):
         'interframe_us': None,
         'samples': None,
         'repetition_frequency_hz': rate if timed else None,
-        'minimum_period_us': max(100, width + 10),
+        'minimum_period_us': max(100, max_width + 10),
         'trigger_delay_us': 0,
         'trigger_skips': 0,
         'warm_up_triggers': 0,
@@ -447,7 +451,6 @@ def camera_only_plan(cameras, outputs, mode, rate, width, level):
         'sequence': {
             'events_per_sample': events,
             'frame_roles': ['single_exposure'],
-            'camera_pulse_width_us': width,
         },
     }
 
@@ -464,20 +467,29 @@ def finite_waveform(plan):
     laser = sync['laser_profile']
     sequence = plan['sequence']
     events = sequence['events_per_sample']
-    camera_width = sequence.get('camera_pulse_width_us', 1)
+
+    camera_triggers = {}
+    for row in plan['cameras']:
+        channel = row['opensync_output']
+        width = _exact_number(row['profile'].get('triggerTtlWidthUs', 1))
+        trigger = (width, row['trigger_edge'])
+        if camera_triggers.setdefault(channel, trigger) != trigger:
+            message = (
+                f'Cameras sharing output {channel} must use the same '
+                'trigger TTL width and edge.'
+            )
+            raise ProjectError(message)
+
     pulses = {}
-    falling = {
-        row['opensync_output']
-        for row in plan['cameras'] if row['trigger_edge'] == 'falling'
-    }
     delay = _exact_number(plan['capture']['trigger_delay_us'])
     light_end = 0
 
     for event in events:
         at = _exact_number(event['offset_us'])
         for channel in event['camera_outputs']:
-            start = at - camera_width if channel in falling else at
-            pulses.setdefault(channel, []).append((start, camera_width))
+            width, edge = camera_triggers[channel]
+            start = at - width if edge == 'falling' else at
+            pulses.setdefault(channel, []).append((start, width))
 
         light = event['illumination_output']
         if light is None:
@@ -528,7 +540,14 @@ def finite_waveform(plan):
 
             times.extend((rising, falling))
 
-        edges[channel] = [float(t / 1_000_000) for t in times]
+        seconds = [float(t / 1_000_000) for t in times]
+        if channel in camera_triggers and any(
+            a >= b for a, b in zip(seconds, seconds[1:])
+        ):
+            message = f'Camera pulse edges on output {channel} are too close.'
+            raise ProjectError(message)
+
+        edges[channel] = seconds
         last_end = max(times[-1], last_end)
 
     return FiniteWaveform(edges, float(shift), last_end)
@@ -550,12 +569,13 @@ def synchronizer_config(plan):
             capture.get('minimum_period_us', 0),
         )
 
-    if not frequency and sync['laser_profile'] and capture['samples'] > 1:
-        minimum = sync['laser_profile']['minFrequencyHz']
-        if minimum and waveform.end_us * _exact_number(minimum) >= 1_000_000:
-            raise ProjectError('The waveform must fit in the sample period.')
+    rate = frequency
+    if not rate and sync['laser_profile'] and capture['samples'] > 1:
+        rate = sync['laser_profile']['minFrequencyHz']
 
-    if period_us <= waveform.end_us:
+    # The rounded clock period can exceed the exact interval.
+    fills_interval = rate and waveform.end_us * _exact_number(rate) >= 1_000_000
+    if fills_interval or period_us <= waveform.end_us:
         raise ProjectError('The waveform must fit in the sample period.')
 
     warm_up = capture['warm_up_triggers'] or 0

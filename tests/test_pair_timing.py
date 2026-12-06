@@ -2,6 +2,7 @@ import unittest
 
 from opencapture.experiment import resolve_acquisition
 from opencapture.projects.store import SAMPLES, read_record
+from opencapture.user_state import STARTER
 from opencapture.validation import ProjectError
 from tests.test_experiment import experiment_document
 
@@ -57,6 +58,82 @@ class PairTimingTests(unittest.TestCase):
                     self.assertEqual(channels[0], [edge / 1e6 for edge in edges])
                     self.assertEqual(channels[1], [0, 1e-6, 160e-6, 161e-6])
                     self.assertEqual(channels[2], channels[1])
+
+    def test_per_output_widths_preserve_optical_and_active_edges(self):
+        path = STARTER / 'profiles' / 'camera-aca2500-60um.json'
+        profile = read_record(path)
+        self.camera.update(profile=profile, exposure_us=300)
+        self.peer.update(
+            profile={**profile, 'id': 'custom', 'triggerTtlWidthUs': 12.25},
+            exposure_us=300,
+        )
+        self.document['capture']['interframe_us'] = 115
+
+        sequence, rising = self.plan()
+        self.assertEqual(sequence['programmed_ab_spacing_us'], 395)
+        self.assertEqual(sequence['programmed_illumination_separation_us'], 115)
+        self.assertEqual(rising[0], [297e-6, 317e-6, 412e-6, 432e-6])
+        self.assertEqual(rising[1], [0, 100e-6, 395e-6, 495e-6])
+        self.assertEqual(rising[2], [0, 12.25e-6, 395e-6, 407.25e-6])
+
+        self.peer['trigger_edge'] = 'falling'
+        shifted, falling = self.plan()
+        self.assertEqual(
+            shifted['events_per_sample'],
+            sequence['events_per_sample'],
+        )
+        self.assertEqual(
+            falling[0],
+            [309.25e-6, 329.25e-6, 424.25e-6, 444.25e-6],
+        )
+        self.assertEqual(
+            falling[1],
+            [12.25e-6, 112.25e-6, 407.25e-6, 507.25e-6],
+        )
+        self.assertEqual(falling[2], [0, 12.25e-6, 395e-6, 407.25e-6])
+
+        self.document['opensync']['trigger'] = ['rising']
+        self.document['capture'].update(
+            timing='hardware',
+            repetition_frequency_hz=None,
+        )
+        with self.assertRaisesRegex(ProjectError, 'allow 12.25'):
+            self.plan(trigger_delay_us=12)
+        _, triggered = self.plan(trigger_delay_us=12.25)
+        self.assertEqual(triggered, falling)
+
+    def test_camera_pulses_need_distinct_edges_and_must_fit(self):
+        for width, error in (
+            (160, 'overlapping'),
+            (161, 'overlapping'),
+            (1e-20, 'too close'),
+        ):
+            with self.subTest(width=width):
+                self.camera['profile']['triggerTtlWidthUs'] = width
+                with self.assertRaisesRegex(ProjectError, error):
+                    self.plan()
+
+        self.camera['profile']['triggerTtlWidthUs'] = 200_000
+        with self.assertRaisesRegex(ProjectError, 'fit'):
+            self.plan(mode='single_exposure')
+
+    def test_fractional_width_cannot_fill_the_period(self):
+        document = experiment_document()
+        document['capture'].update(
+            mode='single_exposure',
+            samples=1,
+            repetition_frequency_hz=312_500,
+        )
+        camera = document['cameras'][0]
+        camera['exposure_us'] = 2
+        camera['profile']['triggerTtlWidthUs'] = 3.2
+        with self.assertRaisesRegex(ProjectError, 'sample period'):
+            resolve_acquisition(document)
+
+        camera['profile']['triggerTtlWidthUs'] = 3.1
+        plan = resolve_acquisition(document)
+        pulse = plan['sequence']['pulse_params']['channel_2']
+        self.assertEqual(pulse['data'], [0, 3.1e-6])
 
     def test_diode_limits_and_containment(self):
         for spacing, error in (
