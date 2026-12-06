@@ -21,6 +21,7 @@ from opencapture.adapters.synchronizer import SynchronizerAdapter
 from opencapture.app import create_app
 from opencapture.calibration.synchronizer import CalibrationSynchronizer
 from opencapture.experiment import project_experiment
+from opencapture.projects.store import SAMPLES, read_record
 from opencapture.user_state import UserState
 
 
@@ -236,6 +237,62 @@ class SynchronizerContractTests(unittest.TestCase):
                 ))
                 self.assertTrue(result['ready'], result)
                 self.assertIn(('load', clock, pulses), self.vendor.events)
+
+    def test_flashlamp_timing_matches_loaded_edges(self):
+        self.enterContext(patch(
+            'opencapture.acquisition.hardware.selected_camera',
+            return_value=PatternCamera,
+        ))
+        url, workspace = self.create_project()
+        laser = read_record(SAMPLES / 'opensync.json')['laserProfiles'][0]
+        identifier = laser.pop('id')
+        laser['oscillators'][1].update(
+            lowPowerDelayUs=350.4,
+            fullPowerDelayUs=152.4,
+        )
+        self.response(self.client.put(
+            '/api/profiles/laserProfiles/' + identifier,
+            json={'profile': laser, 'revision': workspace['profileRevision']},
+        ))
+
+        project = workspace['project']
+        sync = project['synchronizer']
+        sync.update(laserProfileId=identifier, trigger='rising')
+        sync['outputs'][:4] = [
+            'flashlamp-1', 'q-switch-1', 'flashlamp-2', 'q-switch-2',
+        ]
+        project['acquisition'].update(
+            mode='autocorrelation',
+            interframeUs=60,
+            pulseEnergyPercent=5,
+            triggerMode='triggered',
+            triggerDelayUs=1014.5,
+            repetitionFrequencyHz=None,
+        )
+        for section in ('synchronizer', 'acquisition'):
+            workspace = self.response(self.client.put(
+                url + '/' + section,
+                json={
+                    section: project[section],
+                    'revision': workspace['project']['revision'],
+                },
+            ))
+
+        timing = self.response(self.client.get(url + '/capture/timing'))
+        pulses = timing['pulse_params']
+        # At 5%, 339.25 rounds to 339 µs and 340.5 rounds to 341 µs.
+        self.assertEqual(pulses['channel_1']['data'], [675.5e-6, 705.5e-6])
+        self.assertEqual(pulses['channel_2']['data'], [1014.5e-6, 1044.5e-6])
+        self.assertEqual(pulses['channel_3']['data'], [733.5e-6, 763.5e-6])
+        self.assertEqual(pulses['channel_4']['data'], [1074.5e-6, 1104.5e-6])
+
+        result = self.response(self.client.post(
+            url + '/capture/apply',
+            json={'revision': timing['revision']},
+        ))
+        self.assertTrue(result['ready'], result)
+        loaded = ('load', timing['clock_params'], pulses)
+        self.assertIn(loaded, self.vendor.events)
 
     def test_calibration_uses_the_registered_adapter(self):
         _, workspace = self.create_project()

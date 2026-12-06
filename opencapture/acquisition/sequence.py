@@ -512,7 +512,8 @@ def finite_waveform(plan):
             width = _exact_number(oscillator['qSwitchWidthUs']) or 1
             energy = Fraction(plan['capture']['pulse_energy_percent'], 100)
             low = _exact_number(low)
-            lead = low + (_exact_number(full) - low) * energy
+            pump_delay = low + (_exact_number(full) - low) * energy
+            lead = math.floor(pump_delay + Fraction(1, 2))
             lamp = sync['outputs'].index(f'flashlamp-{number}') + 1
             lamp_width = _exact_number(oscillator['flashlampWidthUs']) or 1
             pulses.setdefault(lamp, []).append((at - lead, lamp_width))
