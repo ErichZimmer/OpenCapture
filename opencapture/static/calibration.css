@@ -21,8 +21,19 @@
 .cal-groups button { display: block; width: 100%; border: none; text-align: left; padding: 6px 8px; color: inherit; background: transparent; }
 .cal-groups button[aria-pressed="true"] { background: #dfedfc; border-radius: 4px; }
 .cal-groups small { display: block; }
-.cal-review-actions, .cal-kinds { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-.cal-review-actions { margin-top: auto; padding-top: 8px; }
+.cal-kinds { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.cal-review-actions {
+    display: grid;
+    grid-template-columns: auto auto;
+    justify-content: space-between;
+    justify-items: start;
+    gap: 4px;
+    margin-top: auto;
+    padding-top: 8px;
+    container-type: inline-size;
+    white-space: nowrap;
+}
+.cal-review-actions [data-action="remove"] { grid-column: 1 / -1; }
 .cal-review-actions .oc-button { min-height: 28px; padding: 3px 8px; font-size: 13px; }
 .cal-kinds { padding-bottom: 10px; }
 .cal-kinds label { display: flex; gap: 5px; align-items: center; }
@@ -42,6 +53,8 @@
     .cal-review, .cal-settings { padding-block: 4px; }
     .oc-calibration .oc-dialog-body { grid-template-rows: minmax(125px, 1fr) auto; gap: 4px; padding-block: 4px; }
     .cal-kinds { padding-bottom: 4px; }
-    .cal-review-actions { gap: 4px; }
     .cal-review-actions .oc-button { padding-inline: 4px; }
+}
+@container (max-width: 185px) {
+    .cal-review-actions .oc-button { padding-inline: 2px; font-size: 12px; }
 }

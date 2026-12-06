@@ -54,6 +54,65 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.json)
         return response.json
 
+    def test_only_explicit_idle_requests_grab_one_preview(self):
+        images = [Image.new('L', (2, 2), i) for i in range(3)]
+        with (
+            patch.object(FixtureRig, 'preview', side_effect=images) as grab,
+            patch.object(FixtureRig, 'software_trigger') as trigger,
+        ):
+            self.good('')
+            frame = self.url + '/frame/cam0'
+            for slot in ('cam0', 'cam1'):
+                url = self.url + '/frame/' + slot
+                self.assertEqual(self.client.get(url).status_code, 204)
+
+            self.assertEqual(self.post('preview/missing').status_code, 404)
+            other = self.prefix + str(uuid4()) + '/preview/cam0'
+            self.assertEqual(self.client.post(other, json={}).status_code, 409)
+            grab.assert_not_called()
+
+            for i, camera in enumerate((0, 1, 1)):
+                self.good('retain', {'retain': i != 1})
+                reply = self.post(f'preview/cam{camera}')
+                self.assertEqual(reply.status_code, 200)
+                self.assertTrue(reply.cache_control.no_store)
+                with Image.open(io.BytesIO(reply.data)) as image:
+                    self.assertEqual(image.getpixel((0, 0)), i)
+
+                self.assertEqual(self.client.get(self.url).json['groups'], [])
+                self.assertEqual(grab.call_count, i + 1)
+                grab.assert_called_with(self.cameras[camera]['deviceId'])
+
+            for mode in ('timed', 'triggered'):
+                self.good('start', {'mode': mode, 'rate': 1})
+                self.assertEqual(self.post('preview/cam0').status_code, 409)
+                self.good('stop')
+                self.assertEqual(self.client.get(frame).status_code, 204)
+
+            self.assertEqual(grab.call_count, 3)
+            trigger.assert_not_called()
+
+        self.assertEqual(self.contents('calibration'), {})
+        self.assertEqual(self.contents('calibration_history'), {})
+        group, = self.acquire([None])
+        self.assertEqual(group['number'], 1)
+        self.assertEqual(len(group['frames']), 2)
+
+    def test_failed_preview_keeps_groups_and_requires_stop(self):
+        self.good('')
+        groups = self.acquire([0])
+        error = RuntimeError('Camera disconnected')
+        with patch.object(self.rig, 'preview', side_effect=error) as grab:
+            reply = self.post('preview/cam1')
+            self.assertEqual(reply.status_code, 503)
+            self.assertEqual(reply.json['error'], str(error))
+            self.assertEqual(self.post('preview/cam1').status_code, 409)
+            self.assertEqual(self.good('stop')['groups'], groups)
+            grab.assert_called_once_with(self.cameras[1]['deviceId'])
+
+        self.assertEqual(self.post('preview/cam1').status_code, 200)
+        self.assertEqual(self.client.get(self.url).json['groups'], groups)
+
     def test_open_reports_demo_camera_roi_limits(self):
         project = '/api/projects/jet-experiment'
         camera = self.cameras[1]
@@ -552,7 +611,7 @@ class CalibrationTests(unittest.TestCase):
             image = Image.new("I;16", (2, 2), value)
             image.info["sensorBits"] = 12
             with patch.object(self.rig, "preview", return_value=image):
-                response = self.client.get(self.url + "/frame/cam0")
+                response = self.post('preview/cam0')
                 self.assertEqual(response.status_code, 200)
                 with Image.open(io.BytesIO(response.data)) as view:
                     pixels.append(view.getpixel((0, 0)))

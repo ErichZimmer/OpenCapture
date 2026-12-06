@@ -2,7 +2,7 @@
     <div class="cal-layout">
         <div class="cal-image-panel">
             <header class="ws-preview-toolbar">
-                <h3 data-role="frame-title">Live Preview</h3>
+                <h3 data-role="frame-title">Preview</h3>
                 <span class="ws-preview-source" data-role="source"></span>
                 {{ preview_camera('cal-camera') }}
             </header>
@@ -15,7 +15,8 @@
             <h3>Capture groups</h3>
             <div class="cal-groups" role="group" aria-label="Capture groups"></div>
             <div class="cal-review-actions">
-                <button type="button" class="oc-button" data-action="live" disabled>Live Preview</button>
+                <button type="button" class="oc-button" data-action="preview" disabled>Preview</button>
+                <button type="button" class="oc-button" data-action="software-trigger" disabled>Software Trigger</button>
                 <button type="button" class="oc-button" data-action="remove" disabled>Remove…</button>
             </div>
         </section>
