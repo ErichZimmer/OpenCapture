@@ -43,6 +43,7 @@
 }
 
 .oc-piv #capture-stop,
+.ws-camera-grid [hidden],
 .oc-run-progress[hidden],
 .oc-run-progress [hidden] {
     display: none;

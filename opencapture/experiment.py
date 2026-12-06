@@ -69,6 +69,7 @@ CAPTURE_SETTINGS = {
     'samples': 'sampleCount',
     'interframe_us': 'interframeUs',
     'pulse_energy_percent': 'pulseEnergyPercent',
+    'diode_pulse_duration_us': 'diodePulseDurationUs',
     'repetition_frequency_hz': 'repetitionFrequencyHz',
     'trigger_skips': 'triggerSkips',
     'trigger_delay_us': 'triggerDelayUs',
@@ -334,6 +335,9 @@ def _capture(value):
         raise ProjectError('Choose a software or physical run start.')
 
     settings = ACQUISITION_DEFAULTS.copy()
+    if value['mode'] == 'autocorrelation':
+        settings['interframeUs'] = 60
+
     for field, key in CAPTURE_SETTINGS.items():
         if field in value:
             settings[key] = value[field]
@@ -559,10 +563,13 @@ def resolve_acquisition(document, directory=None):
     diode = isinstance(laser, DiodeLaserProfile)
     if diode and 'pulse_energy_percent' in document['capture']:
         message = (
-            'Diode profiles use a fixed pulse width. Remove '
+            'Diode profiles use pulse duration. Remove '
             'pulse_energy_percent or select a flashlamp profile.'
         )
         raise ProjectError(message)
+
+    if not diode and capture.diode_pulse_duration_us is not None:
+        raise ProjectError('diode_pulse_duration_us requires a diode profile.')
 
     sequence, cameras = plan_sequence(capture, cameras, opensync)
     snapshot = {

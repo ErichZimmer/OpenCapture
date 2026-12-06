@@ -109,6 +109,13 @@ class AdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "software trigger"):
             adapter.trigger()
         self.assertNotIn("*TRG", transport.history)
+
+        history = list(transport.history)
+        with patch.dict(wiring, pulseWidthUs=111_111.111111):
+            with self.assertRaisesRegex(ValueError, 'sample period'):
+                adapter.prepare_camera_triggers(cameras, 'timed', 9)
+        self.assertEqual(transport.history, history)
+
         adapter.prepare_camera_triggers(cameras, "timed", 2)
         self.assertEqual(transport.values[":PULS0:PER"], "0.5")
         self.assertEqual(transport.values[":PULS0:TRIG:MOD"], "DIS")
@@ -135,6 +142,51 @@ class AdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "participating camera"):
             adapter.prepare_camera_triggers(cameras, "timed", 1)
         self.assertNotIn(":PULS1:STAT ON", transport.history)
+
+    def test_calibration_widths_and_shared_output_conflict(self):
+        wiring = {
+            'pulseWidthUs': 8,
+            'outputLevel': 'LVTTL',
+            'cameras': {'left': {'output': 2}, 'right': {'output': 1}},
+        }
+        assignments = {
+            'left': {'profile': {'triggerTtlWidthUs': 125.5}},
+            'right': {'profile': {}},
+        }
+        session = CalibrationSynchronizer(
+            wiring,
+            {'devices': [], 'profiles': [{'id': 'sync', 'adapter': 'opensync'}]},
+            assignments=assignments,
+        )
+        session.assignment = {
+            'profileId': 'sync',
+            'outputs': ['camera-1', 'camera-0'],
+        }
+        session.capture = Mock()
+        session.features = Mock(
+            start_modes=['software'],
+            max_rate_hz=None,
+            min_rate_hz=None,
+        )
+        cameras = [
+            {'slot': 'cam0', 'deviceId': 'left'},
+            {'slot': 'cam1', 'deviceId': 'right'},
+        ]
+        self.assertEqual(session.rate_limits(), (0, 1_000_000 / 126.5))
+        for mode in ('timed', 'triggered'):
+            session.prepare_camera_triggers(cameras, mode, 2)
+            clock, pulses = session.capture.load.call_args.args
+            self.assertGreater(clock['period'], 125.5e-6)
+            self.assertEqual(pulses['channel_1']['data'], [0, 8e-6])
+            self.assertEqual(pulses['channel_2']['data'], [0, 125.5e-6])
+
+        session.capture.load.reset_mock()
+        with self.assertRaisesRegex(ValueError, 'fit'):
+            session.prepare_camera_triggers(cameras, 'timed', 10_000)
+        wiring['cameras']['right']['output'] = 2
+        with self.assertRaisesRegex(ValueError, 'sharing output 2'):
+            session.prepare_camera_triggers(cameras, 'triggered', 2)
+        session.capture.load.assert_not_called()
 
     def test_shared_stream_identity_mismatch_and_missing_camera(self):
         def camera(slot, pixel):

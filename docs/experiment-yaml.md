@@ -21,7 +21,8 @@ capture:
   samples: 3
   timing: free_run
   repetition_frequency_hz: 5
-  interframe_us: 10000
+  interframe_us: 100
+  diode_pulse_duration_us: 20
   start: software
   on_overtrigger: stop
   keep_incomplete_capture: false
@@ -36,6 +37,7 @@ cameras:
       id: camera-a2a1920-160umbas
       name: a2a1920-160umBAS
       adapter: genicam
+      triggerTtlWidthUs: 100
       triggerDelayUs: 17
       minInterframeUs: 65
       minExposureUs: 100
@@ -78,21 +80,51 @@ For a single exposure, change the example's `mode` to `single_exposure`.
 For autocorrelation, select `autocorrelation` and set `interframe_us: 60`
 to put the second pulse inside the 300 µs exposure.
 
-The browser label is **Interframe time (µs)**. Its value specifies programmed
-A–B spacing in Double Exposure and programmed illumination pulse separation
-in Autocorrelation. The resolved sequence records ordered nominal events
-relative to the first event of the sample, with one-based camera and
-illumination outputs. A/B schedules two camera edges and two light pulses.
-Autocorrelation schedules one camera edge and two light pulses. The plan
-records `programmed_ab_spacing_us` for A/B and
-`programmed_illumination_separation_us` for both two-pulse modes. Physical
-edge timing, camera latency and successful frame receipt require bench or
-run evidence.
+**Interframe time (µs)** (`interframe_us`) is the separation Δt between
+light pulse centers. If omitted from YAML, it defaults to 100 µs for
+Double Exposure and 60 µs for Autocorrelation. The resolved sequence
+records it as `programmed_illumination_separation_us`. In Double Exposure,
+`programmed_ab_spacing_us` records the separate camera trigger interval.
+These are requested values. Measured timing requires bench evidence.
+
+Double Exposure requires the same trigger delay D (`triggerDelayUs`),
+exposure E (`exposure_us`) and minimum shutter gap G
+(`minInterframeUs`) for all cameras. Specify both profile times, including
+zero if applicable. Relative to trigger A, trigger B occurs at E + G.
+The shutters open at D and D + E + G. Light pulse centers fall at
+D + E + G/2 ± Δt/2. Each pulse must fit entirely within its shutter
+window, including any trigger and exposure jitter. The time from the
+latest possible close of shutter A to the earliest possible opening of
+shutter B must cover each camera's specified blind time.
+
+For example, with D = 20, E = 100 and G = 60 µs, triggers occur at
+0 and 160 µs. The shutters span 20–120 and 180–280 µs.
+
+| Light source | Δt (µs) | Light A (µs) | Light B (µs) |
+|---|---:|---:|---:|
+| Diode, 20 µs | 80 | 100–120 | 180–200 |
+| Diode, 20 µs | 100 | 90–110 | 190–210 |
+| Flashlamp | 60 | 120 | 180 |
+
+Set **Diode pulse duration (µs)** (`diodePulseDurationUs` in the
+project, `diode_pulse_duration_us` in YAML) to a positive duration W
+within the profile limits. Blank retains the positive profile minimum,
+or 1 µs capped at the profile maximum. Both diode pulses have width W.
+Without jitter, G + W ≤ Δt ≤ G + 2E − W. The output must go low between
+pulses. Both laser types must meet the profile separation limits.
+
+For Double Exposure a flashlamp's optical duration is zero. Each
+oscillator's Q-switch edge precedes its light by `qSwitchToLightDelayUs`
+(default 0). The flashlamp edge precedes the Q-switch by the pump delay
+interpolated between low and full power at the selected energy.
+The two TTL widths are independent of optical duration. Free Run shifts
+all channels equally to accommodate early edges. Triggered uses the
+specified external delay and reports the required lead if it is too short.
 
 Each event gives its `offset_us` from the first camera trigger. A camera
 trigger carries a frame role. A light pulse carries an illumination output
 and `illumination_duration_us`. Coincident edges share one event.
-The planner delays illumination until every camera shutter is open. It
+For Single exposure and Autocorrelation, the planner delays illumination until every camera shutter is open. It
 uses the camera profile's trigger delay and jitter bounds to find the
 common exposure window. Both autocorrelation pulses must finish within
 that window. If the earliest opening cannot be recorded with the exact
@@ -102,17 +134,13 @@ window. For example, with a 0.3333333333333333 µs trigger delay and a
 stores whole microseconds as integers. Unspecified delay, jitter and blind
 time contribute zero to these nominal calculations.
 
-For a diode, the plan uses the positive minimum pulse duration in its
-profile. Otherwise it uses 1 µs, reduced to the profile maximum if
-necessary. For a flashlamp, it reserves the oscillator's Q-switch width,
-defaulting to 1 µs. Each active oscillator also needs a positive flashlamp
-pulse width (default 1 µs). For repeated free-run samples that width must
-be shorter than the sample period so the lamp can fire again. The event
-offsets must preserve the programmed spacing between light pulses.
+Single exposure and Autocorrelation retain the Q-switch width as a
+conservative illumination window. Each active oscillator needs positive
+TTL widths (default 1 µs).
 
 - `samples` is an integer from 1 to 1,000,000. Double Exposure uses **Pair
   count**. Two-pulse spacing is 1–1,000,000 whole µs and defaults to
-  60 µs. Single exposure ignores spacing. Each camera exposure must be
+  100 µs. Single exposure ignores spacing. Each camera exposure must be
   positive whole µs within the camera profile's specified limits.
 - `timing: free_run` uses the OpenSync repetition frequency in Hz.
   The Free Run limits are **Minimum (Hz)** and **Maximum (Hz)** under
@@ -121,10 +149,9 @@ offsets must preserve the programmed spacing between light pulses.
   A blank or omitted repetition frequency defaults to 1 Hz when the
   plan is built. This default must also satisfy the profile limits. The
   exposure must fit in the sample period, including the offset of B.
-  Each trigger must allow the preceding exposure and camera recovery to
-  finish. The camera frame-rate limit applies to the shortest interval
-  between triggers. For one pair, this is the A–B spacing. For repeated
-  pairs, the planner also checks the interval from B to the next A.
+  For repeated pairs, the interval from B to the next A must allow the
+  shutter gap and camera recovery. The sustained frame rate is twice
+  the pair rate. Neither rate sets the trigger interval within a pair.
   Illumination spacing is checked across repeated samples as well.
 - `timing: hardware` requires one active OpenSync trigger input
   (`rising` or `falling`). Omit the repetition frequency. Optional
@@ -152,8 +179,8 @@ offsets must preserve the programmed spacing between light pulses.
   exposes it as **Preferences → Keep images from incomplete captures**.
   The CLI saves retained frames after acquisition and device cleanup.
 - Flashlamp profiles accept a whole `pulse_energy_percent` from 0 to 100,
-  with a default of 25. Diode profiles use their fixed pulse width. Omit
-  the percentage for a diode. The workspace disables that field and Apply
+  with a default of 25. Omit the percentage for a diode. The workspace
+  shows the duration field for diodes and Send
   shows the programmed duration. Older effective YAML with a recorded
   diode waveform can be replayed when that waveform matches the plan.
 - `warm_up_triggers` is optional. Both trigger counts use the
@@ -216,7 +243,7 @@ same file share its first read, including hard links and alternate spellings
 on case-insensitive filesystems. If a reference points to a different file
 when the planner finishes reading profiles, validation fails. The snapshot
 contains the validated values.
-Camera exposure, minimum A/B spacing, frame rate, light pulse separation and
+Camera exposure, minimum shutter gap, frame rate, light pulse separation and
 sample frequency are checked against applicable supplied limits.
 
 PyYAML's SafeLoader reads one UTF-8 document of up to 256 KiB per file.
@@ -267,6 +294,25 @@ The assigned Camera Profile's
 as `trigger_input: Line0`. Simulation uses Line1 for older profiles
 without a selection. Physical browser capture requires an explicit input.
 
+**Trigger TTL width (µs)** (`triggerTtlWidthUs`) sets how long the
+assigned camera output stays high in PIV, Sharpness and synchronized
+calibration. Enter a positive finite number, including fractional µs.
+Leave the field blank or omit the key for 1 µs, unless a
+[calibration wiring file](calibration.md) supplies a fallback.
+The shipped acA2500-60um and a2A1920-160umBAS profiles use 100 µs.
+[Basler's opto-coupled input guidance](https://docs.baslerweb.com/opto-coupled-io-lines)
+says 100 µs is usually sufficient. Check your camera and input line.
+Existing profiles keep their settings.
+
+The pulse starts at a rising trigger or ends at a falling trigger.
+Free Run adds a common lead time when needed. For external triggers,
+set enough delay for the earliest edge. Pulses must go low between
+triggers and fit in the sample period. OpenSync rounds each programmed
+duration to 12 significant digits. The camera pulses, delays and final
+0.044 µs OFF interval must fit within the rounded clock period.
+Changing the width leaves exposure, shutter gap, PIV Δt and relative
+light timing unchanged.
+
 Open **Assign Cameras** from the **Devices** menu or click a camera
 card under **Assigned Devices**. To open **Camera Parameters** for a
 slot, click its `devices/camN.json` file in the project tree.
@@ -286,10 +332,9 @@ The requested operational floor of 100 µs applies only to these two
 profiles. Basler's [exposure time table](https://docs.baslerweb.com/exposure-time)
 lists native minima of 81 µs for acA and 19 µs in Common mode for a2A.
 The acA rating is 60 fps in fast readout mode and 47 fps in normal mode.
-Basler rates the a2A at 164 fps with default settings. For A/B pairs
-these profile rates require at least 16,667 µs and 6,098 µs between
-triggers respectively, even at the default 300 µs exposure. The example
-above uses 10,000 µs for a2A.
+Basler rates the a2A at 164 fps with default settings. The shipped acA
+and a2A profiles specify shutter gaps of 95 and 65 µs respectively.
+Their sustained rates limit repeated pairs to 30 and 82 pairs/s.
 
 See Basler's [pixel format](https://docs.baslerweb.com/pixel-format),
 [gain](https://docs.baslerweb.com/gain) and
@@ -373,9 +418,16 @@ the timing. The capture report also
 records each camera’s frame counts, reported events and available device
 metadata.
 
-A saved A/B setup with 300 µs exposures and 60 µs interframe time fails
-validation because B would start during A. Set **Interframe time (µs)**
-to allow the exposure and the camera profile's recovery time.
+Older A/B YAML files may identify a camera family without specifying
+its timing. Set `triggerDelayUs` and `minInterframeUs` in each camera's
+`profile` for the actual model, or reference a complete profile file.
+Simulation requires the same fields. The bundled `experiment.yaml`
+uses 17 µs and 65 µs for the a2a1920-160umBAS.
+
+Review older A/B settings before use. A separation of 60 µs is shorter
+than either shipped shutter gap. Very long separations can also place
+light outside the exposures. Choose Δt for the selected gap, exposure
+and optical duration, then inspect the requested TTL edges.
 
 ## Running a simulation
 
@@ -403,7 +455,7 @@ running poll while it is waiting for a trigger. It skips the configured
 number of inputs before each accepted trigger and consumes any warm-up
 triggers. An accepted sample trigger schedules its first camera edge
 after `trigger_delay_us`. Double Exposure schedules B another
-`interframe_us` later. Stopping retains only edges already due.
+`programmed_ab_spacing_us` later. Stopping retains only edges already due.
 
 The command prints the run ID, progress in complete samples, the final
 outcome and the dataset directory. Exit status 0 means finalized success.

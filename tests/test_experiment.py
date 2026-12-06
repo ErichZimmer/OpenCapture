@@ -63,6 +63,8 @@ def experiment_document():
                     'id': 'camera-a2a1920-160umbas',
                     'name': 'a2a1920-160umBAS',
                     'adapter': 'GenICam',
+                    'triggerDelayUs': 0,
+                    'minInterframeUs': 100,
                 },
             }
         ],
@@ -137,19 +139,48 @@ class ExperimentTests(unittest.TestCase):
         with self.assertRaisesRegex(ProjectError, 'sample period'):
             self.resolve()
 
+    def test_yaml_omitted_interframe_time_follows_capture_mode(self):
+        camera = self.document['cameras'][0]
+        profiles = read_record(SAMPLES / 'opensync.json')['cameraProfiles']
+        camera['profile'] = profiles[0]
+        camera['exposure_us'] = 100
+        capture = self.document['capture']
+        del capture['interframe_us']
+
+        for mode, spacing, edges in (
+            ('autocorrelation', 60, [17, 18, 77, 78]),
+            ('double_exposure_ab', 100, [99, 100, 199, 200]),
+        ):
+            with self.subTest(mode=mode):
+                capture['mode'] = mode
+                plan = self.resolve().as_dict()
+                self.assertEqual(plan['capture']['interframe_us'], spacing)
+                diode = plan['sequence']['pulse_params']['channel_1']
+                self.assertEqual(diode['data'], [t / 1e6 for t in edges])
+
     def test_sample_events_and_counts_on_each_camera_output(self):
         extra = copy.deepcopy(self.document['cameras'][0])
         extra.update(alias='cam0', serial='42')
         self.document['cameras'].append(extra)
         self.document['opensync']['outputs'][5] = 'camera-0'
         cases = (
-            ('single_exposure', ['single_exposure'], [0], [1], None),
-            ('double_exposure_ab', ['A', 'B'], [0, 400], [1, 1], 400),
-            ('autocorrelation', ['autocorrelation'], [0, 60], [1, 1], None),
+            ('single_exposure', None, ['single_exposure'], [0], [1], None),
+            (
+                'double_exposure_ab',
+                400,
+                ['A', 'B'],
+                [0, 149.5, 400, 549.5],
+                [None, 1, None, 1],
+                400,
+            ),
+            ('autocorrelation', 60, ['autocorrelation'], [0, 60], [1, 1], None),
         )
-        for mode, roles, offsets, lights, ab_spacing in cases:
+        for mode, separation, roles, offsets, lights, ab_spacing in cases:
             with self.subTest(mode=mode):
-                self.document['capture'].update(mode=mode, interframe_us=offsets[-1] or None)
+                self.document['capture'].update(
+                    mode=mode,
+                    interframe_us=separation,
+                )
                 plan = self.resolve().as_dict()
                 sequence = plan['sequence']
                 events = sequence['events_per_sample']
@@ -158,7 +189,6 @@ class ExperimentTests(unittest.TestCase):
                 light_outputs = [event['illumination_output'] for event in events]
                 self.assertEqual(light_outputs, lights)
                 self.assertEqual(sequence['programmed_ab_spacing_us'], ab_spacing)
-                separation = offsets[-1] if len(lights) == 2 else None
                 self.assertEqual(
                     sequence['programmed_illumination_separation_us'],
                     separation,
@@ -182,28 +212,26 @@ class ExperimentTests(unittest.TestCase):
         with self.assertRaises(ProjectError):
             self.resolve()
 
-        camera['profile']['blindTimeUs'] = 25
-        self.document['capture']['interframe_us'] = 324
-        with self.assertRaises(ProjectError):
+        camera['profile']['blindTimeUs'] = 101
+        self.document['capture']['interframe_us'] = 325
+        with self.assertRaisesRegex(ProjectError, 'recovery'):
             self.resolve()
 
-        self.document['capture']['interframe_us'] = 325
+        camera['profile']['blindTimeUs'] = 100
         plan = self.resolve().as_dict()
         self.assertEqual(plan['cameras'][0]['expected_frames'], 6)
 
-    def test_shortest_programmed_trigger_interval_meets_camera_limits(self):
+    def test_repeated_pairs_require_recovery_and_sustained_frame_rate(self):
         capture = self.document['capture']
         camera = self.document['cameras'][0]
-        capture.update(samples=2, repetition_frequency_hz=4)
+        capture.update(samples=2, repetition_frequency_hz=1250)
 
-        # The tighter gap is A to B in one case and B to the next A
-        # in the other.
-        for spacing in (100_000, 150_000):
+        for spacing in (101, 400):
             capture['interframe_us'] = spacing
             for field, limit, diagnostic in (
-                ('blindTimeUs', 99_701, 'finish recovery'),
-                ('minInterframeUs', 100_001, 'trigger spacing'),
-                ('maxFrameRateHz', 9.99, 'frame rate'),
+                ('blindTimeUs', 101, 'recovery'),
+                ('minInterframeUs', 101, 'shutter gap|recovery'),
+                ('maxFrameRateHz', 2499, 'frame rate'),
             ):
                 with (
                     self.subTest(spacing=spacing, limit=field),
@@ -212,7 +240,7 @@ class ExperimentTests(unittest.TestCase):
                 ):
                     self.resolve()
 
-            with patch.dict(camera['profile'], {'blindTimeUs': 99_700}):
+            with patch.dict(camera['profile'], {'blindTimeUs': 100}):
                 plan = self.resolve().as_dict()
                 self.assertEqual(plan['cameras'][0]['expected_frames'], 4)
 
@@ -228,6 +256,7 @@ class ExperimentTests(unittest.TestCase):
         sync['laser_profile']['minFrequencyHz'] = 4
 
         camera = self.document['cameras'][0]
+        camera['profile'].update(triggerDelayUs=25_000, minInterframeUs=25_000)
         camera['exposure_us'] = 100_001
         with self.assertRaisesRegex(ProjectError, 'sample period'):
             self.resolve()
@@ -294,22 +323,22 @@ class ExperimentTests(unittest.TestCase):
         laser = self.document['opensync']['laser_profile']
         laser['minFrequencyHz'] = 1000
         camera = self.document['cameras'][0]['profile']
-        camera['minInterframeUs'] = 401
+        camera['minInterframeUs'] = 201
 
         with self.assertRaises(ProjectError):
             self.resolve()
 
-        camera['minInterframeUs'] = 400
+        camera['minInterframeUs'] = 200
         plan = self.resolve().as_dict()
         self.assertEqual(plan['sequence']['frame_roles'], ['A', 'B'])
         self.assertEqual(plan['cameras'][0]['expected_frames'], 4)
 
-    def test_one_pair_only_requires_the_a_to_b_frame_rate(self):
+    def test_one_pair_is_independent_of_sustained_frame_rate(self):
         capture = self.document['capture']
         capture.update(
             samples=1,
             repetition_frequency_hz=1000,
-            interframe_us=800,
+            interframe_us=200,
         )
         camera = self.document['cameras'][0]
         camera['exposure_us'] = 100
@@ -322,15 +351,15 @@ class ExperimentTests(unittest.TestCase):
         with self.assertRaisesRegex(ProjectError, 'Camera frame rate'):
             self.resolve()
 
-        camera['profile']['maxFrameRateHz'] = 5000
+        camera['profile']['maxFrameRateHz'] = 2000
         plan = self.resolve().as_dict()
         self.assertEqual(plan['cameras'][0]['expected_frames'], 4)
 
     def test_camera_and_light_limits_apply_across_repeated_samples(self):
         capture = self.document['capture']
-        capture.update(repetition_frequency_hz=1000, interframe_us=900)
+        capture.update(repetition_frequency_hz=1000, interframe_us=850)
         camera = self.document['cameras'][0]
-        camera['exposure_us'] = 20
+        camera['exposure_us'] = 400
         laser = self.document['opensync']['laser_profile']
 
         for profile, field in (
@@ -512,6 +541,7 @@ class ExperimentTests(unittest.TestCase):
             acquisition={
                 **ACQUISITION_DEFAULTS,
                 'mode': 'autocorrelation',
+                'interframeUs': 60,
                 'triggerMode': 'triggered',
                 'sampleCount': 3,
             },
@@ -747,6 +777,7 @@ class ExperimentTests(unittest.TestCase):
         }
         saved['cameraProfiles'][0].update(
             triggerInput=0,
+            triggerTtlWidthUs=75.5,
             triggerJitterUs=1e-6,
             maxExposureUs=2**53 + 1,
         )
@@ -760,7 +791,7 @@ class ExperimentTests(unittest.TestCase):
             acquisition={
                 **ACQUISITION_DEFAULTS,
                 'sampleCount': 3,
-                'interframeUs': 10_000,
+                'interframeUs': 100,
                 'triggerMode': 'triggered',
                 'triggerDelayUs': 10,
                 'triggerSkips': 1,
@@ -779,7 +810,7 @@ class ExperimentTests(unittest.TestCase):
         self.document['capture'].update(
             timing='hardware',
             start='physical',
-            interframe_us=10_000,
+            interframe_us=100,
             trigger_delay_us=10.0,
             trigger_skips=1,
         )
@@ -804,6 +835,7 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual(project_plan, yaml_plan)
         self.assertEqual(hash(project_plan), hash(yaml_plan))
         camera_profile = yaml_plan.as_dict()['cameras'][0]['profile']
+        self.assertEqual(camera_profile['triggerTtlWidthUs'], 75.5)
         self.assertEqual(camera_profile['maxExposureUs'], 2**53 + 1)
         self.assertEqual(project_plan.as_dict()['name'], 'Jet\u00a0A')
         self.assertEqual(project_plan.as_dict()['capture']['on_overtrigger'], 'stop')
@@ -846,7 +878,7 @@ class ExperimentTests(unittest.TestCase):
         project.update(
             setupVersion=2,
             setupRecords=saved,
-            acquisition={**ACQUISITION_DEFAULTS, 'interframeUs': 10_000},
+            acquisition={**ACQUISITION_DEFAULTS, 'interframeUs': 100},
         )
         manifest = self.root / 'project.json'
         manifest.write_text(json.dumps(project), encoding='utf-8')
@@ -895,7 +927,7 @@ class ExperimentTests(unittest.TestCase):
         folder = projects / 'jet-experiment'
         manifest = folder / 'project.json'
         project = read_record(manifest)
-        project['acquisition']['interframeUs'] = 10_000
+        project['acquisition']['interframeUs'] = 100
         manifest.write_text(json.dumps(project), encoding='utf-8')
 
         url = '/api/projects/jet-experiment'
@@ -955,7 +987,7 @@ class ExperimentTests(unittest.TestCase):
         project.update(
             setupVersion=2,
             setupRecords={'cameraDevices': [camera], 'devices': [sync]},
-            acquisition={**ACQUISITION_DEFAULTS, 'interframeUs': 10_000},
+            acquisition={**ACQUISITION_DEFAULTS, 'interframeUs': 100},
         )
         project['cameras'][0]['deviceId'] = camera['id']
         project['synchronizer']['deviceId'] = sync['id']
@@ -1079,12 +1111,14 @@ class ExperimentTests(unittest.TestCase):
         for filename in ('project.json', 'opensync.json'):
             (self.root / filename).write_bytes((SAMPLES / filename).read_bytes())
         destination = self.document['destination']
-        with self.assertRaises(ProjectError):
-            load_project_plan(self.root, self.roots, destination)
-
         manifest = self.root / 'project.json'
         project = read_record(manifest)
-        project['acquisition'] = {**ACQUISITION_DEFAULTS, 'interframeUs': 10_000}
+        project['acquisition'] = {**ACQUISITION_DEFAULTS, 'interframeUs': 60}
+        manifest.write_text(json.dumps(project), encoding='utf-8')
+        with self.assertRaisesRegex(ProjectError, 'shutter gap'):
+            load_project_plan(self.root, self.roots, destination)
+
+        project['acquisition']['interframeUs'] = 100
         manifest.write_text(json.dumps(project), encoding='utf-8')
         plan = load_project_plan(self.root, self.roots, destination).as_dict()
 
@@ -1095,7 +1129,7 @@ class ExperimentTests(unittest.TestCase):
             for event in events
         ]
         self.assertEqual(pulses, [
-            (0, [5], None), (17, [], 2), (10_000, [5], None), (10_017, [], 4),
+            (0, [5], None), (299.5, [], 2), (365, [5], None), (399.5, [], 4),
         ])
 
     def test_profile_file_is_read_once_for_multiple_cameras(self):

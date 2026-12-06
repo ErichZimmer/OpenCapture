@@ -19,8 +19,8 @@
   "files": {
     "adapters/genicam.py": "d87aa030f5d612c30705696c2846ac3a9f2ca7df52bf515db786a1a9cfd4e90b",
     "adapters/opensync.py": "b47b07ea9860f480bc41eb2893145ab6cefa3ccf5802a96b469b967feccc80dc",
-    "profiles/camera-a2a1920-160umbas.json": "b851447310e80f51aa01424a1765a84991ca4c20450c0be9c99270998223ed65",
-    "profiles/camera-aca2500-60um.json": "b91e6a52489a7904a6ff2f4ed1a0d2995db0fa5cc84aba74ac70542530d689a2",
+    "profiles/camera-a2a1920-160umbas.json": "14d11e1cb6aa9199732b2b3dc17566315772ada976bb85cad224d3da293ee8c2",
+    "profiles/camera-aca2500-60um.json": "66a9228bf934ba2f6092f9c9dc35b714455ec8be1668b1df7526a58595634435",
     "profiles/sync-standard.json": "3923000805cbb3c808ab87419dbeeabbf065d6392a6f0c598b4b26b5cb7874b9"
   }
 }

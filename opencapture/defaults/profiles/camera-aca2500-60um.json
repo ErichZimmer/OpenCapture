@@ -8,6 +8,7 @@
   "sensorBinning": false,
   "adapter": "genicam",
   "triggerInput": 1,
+  "triggerTtlWidthUs": 100,
   "triggerDelayUs": 17,
   "triggerJitterUs": null,
   "exposureJitterUs": null,

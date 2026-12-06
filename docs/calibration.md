@@ -111,7 +111,11 @@ On trigger responds to the external input's rising edge.
 Use `opencapture serve --demo` for fixture cameras.
 
 Supply `opencapture serve --calibration-hardware wiring.json` to override
-the camera input and output wiring, pulse width, or output logic level.
+the camera input and output wiring or output logic level. Each assigned
+camera profile sets its **Trigger TTL width (µs)**. If it is blank,
+calibration uses the wiring file's `pulseWidthUs`, or 1 µs without
+a file. Cameras sharing one output must use the same effective width.
+Software Trigger does not use this setting.
 The camera keys can be discovery device IDs or unique serial numbers.
 Use the device IDs when two vendors report the same serial. The file can
 also enable the on-screen Trigger action for a verified firmware build.

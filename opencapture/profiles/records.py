@@ -26,6 +26,7 @@ class CameraProfile:
     max_gain_db: float = 0
     sensor_binning: bool = False
     default_exposure_us: int = DEFAULT_EXPOSURE_US
+    trigger_ttl_width_us: TimingValue = None
 
     def as_record(self):
         record = {
@@ -51,6 +52,8 @@ class CameraProfile:
             record['bitDepth'] = self.bit_depth
         if self.trigger_input is not None:
             record['triggerInput'] = self.trigger_input
+        if self.trigger_ttl_width_us is not None:
+            record['triggerTtlWidthUs'] = self.trigger_ttl_width_us
 
         return record
 
@@ -87,6 +90,7 @@ class SynchronizerProfile:
 class OscillatorTiming:
     flashlamp_width_us: TimingValue = None
     q_switch_width_us: TimingValue = None
+    q_switch_to_light_delay_us: TimingValue = 0
     full_power_delay_us: TimingValue = None
     low_power_delay_us: TimingValue = None
 
@@ -94,6 +98,7 @@ class OscillatorTiming:
         return {
             'flashlampWidthUs': self.flashlamp_width_us,
             'qSwitchWidthUs': self.q_switch_width_us,
+            'qSwitchToLightDelayUs': self.q_switch_to_light_delay_us,
             'fullPowerDelayUs': self.full_power_delay_us,
             'lowPowerDelayUs': self.low_power_delay_us,
         }

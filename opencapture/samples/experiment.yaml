@@ -6,7 +6,8 @@ capture:
   samples: 2
   timing: free_run
   repetition_frequency_hz: 5
-  interframe_us: 10000
+  interframe_us: 100
+  diode_pulse_duration_us: 20
   start: software
   on_overtrigger: stop
 cameras:

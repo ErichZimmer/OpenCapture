@@ -134,7 +134,7 @@ def check_internal_rate(profile, rate):
 
 
 def acquisition_settings(value, profile=None):
-    optional = {'start', 'onOvertrigger', 'keepIncompleteCapture'}
+    optional = {'start', 'onOvertrigger', 'keepIncompleteCapture', 'diodePulseDurationUs'}
     required = ACQUISITION_DEFAULTS.keys() - optional
     allowed = ACQUISITION_DEFAULTS.keys() | {'bufferInRam'}
     object_fields(value, allowed, required)
@@ -169,6 +169,12 @@ def acquisition_settings(value, profile=None):
         if type(number) is not int or not minimum <= number <= maximum:
             message = f'{label} must be a whole number from {minimum:,} to {maximum:,}.'
             raise ProjectError(message)
+
+    duration = value.get('diodePulseDurationUs')
+    if duration is not None and (
+        type(duration) not in (int, float) or not 0 < duration <= float_info.max
+    ):
+        raise ProjectError('Diode pulse duration must be positive and finite.')
 
     rate = value['repetitionFrequencyHz']
     if rate is not None:
@@ -475,7 +481,17 @@ def camera_capabilities(payload, *, writing=False):
     if type(payload.get('sensorBinning', False)) is not bool:
         raise ProjectError('sensorBinning must be true or false.')
 
+    width = payload.get('triggerTtlWidthUs')
+    if 'triggerTtlWidthUs' in payload and (
+        type(width) not in (int, float) or not 0 < width <= float_info.max
+    ):
+        message = (
+            'Trigger TTL width (triggerTtlWidthUs) must be positive and finite.'
+        )
+        raise ProjectError(message)
+
     return {
+        'trigger_ttl_width_us': width,
         'bit_depth': depth,
         'bit_depths': formats,
         'min_gain_db': low,

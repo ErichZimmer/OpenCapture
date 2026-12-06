@@ -298,7 +298,7 @@ class FiniteHardwareTests(unittest.TestCase):
     def test_external_delay_anchors_falling_camera_edge_and_flashlamp_lead(self):
         capture = self.document['capture']
         capture.pop('repetition_frequency_hz')
-        capture.update(timing='hardware', trigger_delay_us=100)
+        capture.update(timing='hardware', trigger_delay_us=100, interframe_us=700)
         self.document['cameras'][0]['trigger_edge'] = 'falling'
 
         sync = self.document['opensync']
@@ -333,6 +333,7 @@ class FiniteHardwareTests(unittest.TestCase):
         self.scan.assert_not_called()
 
     def test_simulated_stop_before_flashlamp_lead_finishes(self):
+        self.document['capture']['interframe_us'] = 700
         sync = self.document['opensync']
         sync['laser_profile'] = read_record(SAMPLES / 'opensync.json')['laserProfiles'][0]
         sync['outputs'] = [
@@ -513,7 +514,7 @@ class FiniteHardwareTests(unittest.TestCase):
         for energy in (0, 100):
             with self.subTest(energy=energy):
                 self.document['capture']['pulse_energy_percent'] = energy
-                with self.assertRaisesRegex(ProjectError, 'fixed pulse width'):
+                with self.assertRaisesRegex(ProjectError, 'use pulse duration'):
                     self.plan()
 
         self.scan.assert_not_called()
@@ -527,7 +528,7 @@ class FiniteHardwareTests(unittest.TestCase):
         self.assertEqual(loaded['sequence'], plan['sequence'])
         self.assertNotIn('pulse_energy_percent', loaded['capture'])
 
-        plan['sequence']['events_per_sample'][0]['illumination_duration_us'] = 5
+        plan['sequence']['events_per_sample'][1]['illumination_duration_us'] = 5
         path.write_text(yaml.safe_dump(plan), encoding='utf-8')
         with self.assertRaisesRegex(ProjectError, 'recorded diode waveform'):
             load_experiment(path, {'projects': self.root})
@@ -862,7 +863,7 @@ class FiniteHardwareTests(unittest.TestCase):
         with patch('opencapture.adapters.opensync.Serial', side_effect=connect):
             for mode in ('single_exposure', 'autocorrelation', 'double_exposure_ab'):
                 with self.subTest(mode=mode):
-                    spacing = 20_000 if mode == 'double_exposure_ab' else 50
+                    spacing = 100 if mode == 'double_exposure_ab' else 50
                     project['acquisition'].update(mode=mode, interframeUs=spacing)
                     path.write_text(json.dumps(project), encoding='utf-8')
                     result = client.post(url + '/capture/apply', json=body).get_json()
