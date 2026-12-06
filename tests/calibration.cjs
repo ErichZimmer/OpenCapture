@@ -541,5 +541,97 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     await dialog.getByRole('button', {name: 'Exit'}).click();
     await dialog.waitFor({state: 'detached'});
     assert.deepEqual(previews, ['POST cam0', 'POST cam0', ...Array(7).fill('POST cam1')]);
+
+    await t.test(
+        'saved cam0 stays reviewable after reassignment to cam1 without a synchronizer',
+        async function reviewAfterReassignment() {
+            async function updateAssignment(key, value) {
+                const workspace = await page.request.get(projectUrl);
+                assert.ok(workspace.ok());
+                const {project} = await workspace.json();
+
+                const data = {
+                    revision: project.revision,
+                    [key]: value
+                };
+                const reply = await page.request.put(projectUrl + '/' + key, {data});
+                assert.ok(reply.ok());
+            }
+
+            await updateAssignment('cameras', current.cameras);
+            await captureAction('');
+            await captureAction(
+                '/start',
+                {
+                    mode: 'triggered',
+                    rate: null
+                }
+            );
+            await captureAction('/trigger');
+            await captureAction('/stop');
+            await captureAction('/save');
+            await captureAction('/close');
+            const files = await calibrationFiles();
+            assert.equal(files.length, 1);
+
+            const reassigned = {
+                ...current.cameras[0],
+                slot: 'cam1'
+            };
+            await updateAssignment('cameras', [reassigned]);
+            await updateAssignment(
+                'synchronizer',
+                {
+                    deviceId: null,
+                    registrations: []
+                }
+            );
+
+            const requests = [];
+            page.on(
+                'request',
+                function recordCameraActions(request) {
+                    const action = new URL(request.url()).pathname.match(/\/calibration\/[^/]+\/(.+)$/);
+                    if (action) {
+                        requests.push(request.method() + ' ' + action[1]);
+                    }
+                }
+            );
+
+            await openMenuCommand(page, 'Acquisition', 'Calibration Images');
+            await image.waitFor();
+            assert.equal(await title.textContent(), 'Capture 00001');
+            assert.equal(await dialog.locator('[data-role="source"]').textContent(), 'cam0_cal_00001.tiff');
+            assert.deepEqual(await camera.locator('option').allTextContents(), ['cam0', 'cam1']);
+            assert.equal(await camera.inputValue(), 'cam0');
+            assert.ok(await software.isDisabled());
+            assert.ok(await start.isDisabled());
+
+            const reviewed = await image.getAttribute('src');
+            await camera.selectOption('cam1');
+            await assertEmptyPreview();
+            await assertReleased(reviewed);
+            assert.equal(await camera.inputValue(), 'cam1');
+            assert.ok(await software.isEnabled());
+            assert.deepEqual(requests, ['GET frame/cam0']);
+
+            const preview = await grabPreview();
+            await groupRows.click();
+            await image.waitFor();
+            assert.equal(await camera.inputValue(), 'cam0');
+            assert.equal(await selected.count(), 1);
+            await assertReleased(preview);
+
+            await camera.selectOption('cam1');
+            await assertEmptyPreview();
+            assert.equal(await groupRows.count(), 1);
+            assert.deepEqual(await calibrationFiles(), files);
+            assert.deepEqual(requests, ['GET frame/cam0', 'POST preview/cam1', 'GET frame/cam0']);
+
+            await dialog.getByRole('button', {name: 'Exit'}).click();
+            await dialog.waitFor({state: 'detached'});
+        }
+    );
+
     assert.deepEqual(errors, []);
 });

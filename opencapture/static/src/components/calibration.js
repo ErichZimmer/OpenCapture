@@ -108,13 +108,15 @@ export async function showCalibration(projectId, trigger) {
         });
     }
 
+    function matchesCamera(item) {
+        return item.slot === camera.value;
+    }
+
     function showCamera() {
         const group = currentGroup();
         const entries = group ? group.frames : snapshot.cameras;
         const slot = camera.value;
-        const entry = entries.find(function matches(item) {
-            return item.slot === slot;
-        });
+        const entry = entries.find(matchesCamera);
 
         title.textContent = group ? captureLabel(group.number) : 'Preview';
         const source = dialog.body.querySelector('[data-role="source"]');
@@ -132,19 +134,25 @@ export async function showCalibration(projectId, trigger) {
     function setCameraList() {
         const group = currentGroup();
         const entries = group ? group.frames : snapshot.cameras;
-        const previous = camera.value;
-        const options = entries.map(function makeOption(item) {
-            return new Option(item.slot, item.slot);
-        });
-        camera.replaceChildren(...options);
-
-        if (entries.some(function hasPrevious(item) {
-            return item.slot === previous;
-        })) {
-            camera.value = previous;
+        const previous = entries.find(matchesCamera);
+        const slots = new Set();
+        for (const frame of group?.frames ?? []) {
+            slots.add(frame.slot);
+        }
+        for (const assigned of snapshot.cameras) {
+            slots.add(assigned.slot);
         }
 
-        camera.disabled = entries.length < 1;
+        camera.replaceChildren();
+        for (const slot of slots) {
+            camera.add(new Option(slot, slot));
+        }
+
+        if (previous) {
+            camera.value = previous.slot;
+        }
+
+        camera.disabled = slots.size === 0;
         showCamera();
     }
 
@@ -188,11 +196,7 @@ export async function showCalibration(projectId, trigger) {
     }
 
     function updateSoftwareTrigger() {
-        const assigned = snapshot?.cameras.some(
-            function matchesSelection(item) {
-                return item.slot === camera.value;
-            }
-        );
+        const assigned = snapshot?.cameras.some(matchesCamera);
         softwareTrigger.disabled = busy || !assigned || snapshot.state !== 'idle';
     }
 
@@ -442,10 +446,19 @@ export async function showCalibration(projectId, trigger) {
         });
     }
 
-    camera.addEventListener('change', function selectCamera() {
-        showCamera();
-        render();
-    });
+    camera.addEventListener(
+        'change',
+        function selectCamera() {
+            const group = currentGroup();
+            if (group && !group.frames.some(matchesCamera)) {
+                returnToPreview();
+                return;
+            }
+
+            showCamera();
+            render();
+        }
+    );
 
     async function persistField(control) {
         const revision = version;

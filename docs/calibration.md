@@ -5,6 +5,10 @@ is a heading on the left. On the right are **Hardware** (or **Fixture
 cameras**), the camera selector and **Software Trigger**. If the project
 has saved groups, the window opens in review on the most recent one.
 Review shows the capture number and, for saved frames, the TIFF filename.
+The selector lists the group's cameras and all currently assigned slots.
+Choosing an assigned slot missing from the group leaves review and shows
+the empty Preview prompt. You can review an unassigned slot's saved
+frame, but Software Trigger is disabled for that slot.
 
 While idle, select an assigned camera and click **Software Trigger**
 for one fresh frame, even when reviewing a saved or unsaved group.
