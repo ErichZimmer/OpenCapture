@@ -578,6 +578,14 @@ def synchronizer_config(plan):
     if fills_interval or period_us <= waveform.end_us:
         raise ProjectError('The waveform must fit in the sample period.')
 
+    # Conversion to seconds can erase the gap before the next trigger.
+    period_s = period_us / 1_000_000
+    for camera in plan['cameras']:
+        channel = camera['opensync_output']
+        if waveform.edges[channel][-1] >= period_s:
+            message = f'Camera output {channel} must fit in the sample period.'
+            raise ProjectError(message)
+
     warm_up = capture['warm_up_triggers'] or 0
     samples = capture['samples'] or 0
     skips = capture['trigger_skips'] or 0
@@ -587,7 +595,7 @@ def synchronizer_config(plan):
     clock = {
         'state': False,
         'divider': max(1, math.ceil(period_us / 10_000_000)),
-        'period': period_us / 1_000_000,
+        'period': period_s,
         'bcounter': (samples + warm_up) * (1 + skips),
         'pcounter': 1,
         'ocounter': 0,

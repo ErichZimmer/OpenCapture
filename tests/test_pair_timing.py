@@ -135,6 +135,24 @@ class PairTimingTests(unittest.TestCase):
         pulse = plan['sequence']['pulse_params']['channel_2']
         self.assertEqual(pulse['data'], [0, 3.1e-6])
 
+    def test_camera_pulse_must_end_before_the_programmed_clock_repeats(self):
+        document = experiment_document()
+        document['capture'].update(
+            mode='single_exposure',
+            samples=2,
+            repetition_frequency_hz=9,
+        )
+        profile = document['cameras'][0]['profile']
+        # Below the exact period, but equal in floating-point seconds.
+        profile['triggerTtlWidthUs'] = 111_111.1111111111
+        with self.assertRaisesRegex(ProjectError, 'sample period'):
+            resolve_acquisition(document)
+
+        profile['triggerTtlWidthUs'] = 111_110
+        sequence = resolve_acquisition(document)['sequence']
+        edges = sequence['pulse_params']['channel_2']['data']
+        self.assertLess(edges[-1], sequence['clock_params']['period'])
+
     def test_diode_limits_and_containment(self):
         for spacing, error in (
             (69, 'profile minimum'),
