@@ -28,6 +28,7 @@ from opencapture.adapters.discovery import scan_registered_devices
 from opencapture.adapters.registry import AdapterRegistry
 from opencapture.dataset import RunDataset, read_frame
 from opencapture.host import capture_host_lock
+from opencapture.projects.store import SAMPLES
 from opencapture.user_state import UserState
 from tests.test_acquisition import (
     LostReportAcknowledgement,
@@ -265,8 +266,11 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(row['sample'], '')
 
     def test_run_all_modes_with_four_camera_streams(self):
+        sample = yaml.safe_load((SAMPLES / 'experiment.yaml').read_bytes())
         document = experiment_document()
         prototype = document['cameras'].pop()
+        prototype['profile'] = sample['cameras'][0]['profile']
+
         for index in range(4):
             slot = f'cam{index}'
             camera = {**copy.deepcopy(prototype), 'alias': slot, 'serial': f'S{index}'}
@@ -299,7 +303,20 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(folder.parent, self.destination.resolve())
 
                 effective = yaml.safe_load((folder / 'experiment.yaml').read_bytes())
-                self.assertEqual(effective['sequence']['frame_roles'], roles)
+                sequence = effective['sequence']
+                self.assertEqual(sequence['frame_roles'], roles)
+                if mode == 'double_exposure_ab':
+                    pulses = sequence['pulse_params']
+                    self.assertEqual(
+                        pulses['channel_1']['data'],
+                        [149e-6, 150e-6, 549e-6, 550e-6],
+                    )
+                    for channel in range(2, 6):
+                        self.assertEqual(
+                            pulses[f'channel_{channel}']['data'],
+                            [0, 1e-6, 365e-6, 366e-6],
+                        )
+
                 report = yaml.safe_load((folder / 'run.yaml').read_bytes())
                 self.assertEqual(report['run_id'], run_id)
                 self.assertEqual(report['capture_source'], 'simulated')
@@ -572,6 +589,26 @@ class CommandTests(unittest.TestCase):
                 expected_files = {self.path, self.destination}
                 self.assertEqual(set(self.root.iterdir()), expected_files)
 
+    def test_legacy_pair_requires_explicit_camera_timing_in_simulation(self):
+        document = experiment_document()
+        profile = {'id': 'ace2', 'name': 'Basler ace 2', 'adapter': 'GenICam'}
+        document['cameras'][0]['profile'] = profile
+        self.path.write_text(yaml.safe_dump(document), encoding='utf-8')
+
+        args = ['run', '--simulate', *self.argv[1:]]
+        message = self.assert_validation_error(args)
+        for field in ('cam7', 'triggerDelayUs', 'minInterframeUs'):
+            self.assertIn(field, message)
+
+        profile.update(triggerDelayUs=17, minInterframeUs=65)
+        self.path.write_text(yaml.safe_dump(document), encoding='utf-8')
+        with redirect_stdout(io.StringIO()) as output:
+            main(self.argv)
+
+        sequence = json.loads(output.getvalue())['sequence']
+        self.assertEqual(sequence['programmed_ab_spacing_us'], 365)
+        self.assertEqual(sequence['programmed_illumination_separation_us'], 400)
+
     def test_validate_checks_the_declared_yaml_version(self):
         document = yaml.safe_dump(experiment_document())
         document = document.replace('samples: 3', 'samples: 010')
@@ -748,6 +785,7 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(exit_status.exception.code, 2)
         self.assertIn('error:', errors.getvalue())
         self.assertEqual(list(self.destination.iterdir()), [])
+        return errors.getvalue()
 
     def test_validate_rejects_ambiguous_cameras_and_long_pulse_spacing(self):
         for changes in ({'serial': '42'}, {'alias': 'cam6'}):

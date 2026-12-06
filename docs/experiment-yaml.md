@@ -396,6 +396,12 @@ the timing. The capture report also
 records each camera’s frame counts, reported events and available device
 metadata.
 
+Older A/B YAML files may identify a camera family without specifying
+its timing. Set `triggerDelayUs` and `minInterframeUs` in each camera's
+`profile` for the actual model, or reference a complete profile file.
+Simulation requires the same fields. The bundled `experiment.yaml`
+uses 17 µs and 65 µs for the a2a1920-160umBAS.
+
 Review older A/B settings before use. A separation of 60 µs is shorter
 than either shipped shutter gap. Very long separations can also place
 light outside the exposures. Choose Δt for the selected gap, exposure

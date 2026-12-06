@@ -84,8 +84,9 @@ def _pair_timing(camera):
     profile = camera.profile
     if profile.trigger_delay_us is None or profile.min_interframe_us is None:
         message = (
-            f'Double Exposure requires trigger delay and minimum interframe '
-            f'time (shutter gap) in the camera profile for {camera.alias}.'
+            'Double Exposure requires trigger delay (triggerDelayUs) and '
+            'minimum shutter gap (minInterframeUs) in the camera profile '
+            f'for {camera.alias}.'
         )
         raise ProjectError(message)
 
