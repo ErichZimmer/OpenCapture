@@ -44,7 +44,6 @@ export async function showCalibration(projectId, trigger) {
     const imageStatus = dialog.body.querySelector('[data-role="image-status"]');
     const title = dialog.body.querySelector('[data-role="frame-title"]');
     const groups = dialog.body.querySelector('.cal-groups');
-    const back = dialog.body.querySelector('[data-action="preview"]');
     const softwareTrigger = dialog.body.querySelector('[data-action="software-trigger"]');
     const remove = dialog.body.querySelector('[data-action="remove"]');
 
@@ -55,8 +54,6 @@ export async function showCalibration(projectId, trigger) {
     let savedGroups = [];
     let timing = 'timed';
 
-    const previews = new Map();
-    let previewSlot;
     let selected = null;
     let reviewingSaved = false;
     let offline = false;
@@ -89,14 +86,16 @@ export async function showCalibration(projectId, trigger) {
         version++;
         nextFrame = 0;
         loadedImage = '';
+        URL.revokeObjectURL(imageUrl);
+        imageUrl = undefined;
         image.hidden = true;
         image.removeAttribute('src');
         imageStatus.hidden = false;
     }
 
-    function displayFrame(blob) {
+    function displayFrame(url) {
         URL.revokeObjectURL(imageUrl);
-        imageUrl = URL.createObjectURL(blob);
+        imageUrl = url;
         image.src = imageUrl;
         image.hidden = false;
         imageStatus.hidden = true;
@@ -120,22 +119,20 @@ export async function showCalibration(projectId, trigger) {
         title.textContent = group ? captureLabel(group.number) : 'Preview';
         const source = dialog.body.querySelector('[data-role="source"]');
         source.textContent = entry?.path?.split('/').pop() ?? snapshot.source;
+        source.title = source.textContent;
         image.alt = group ? captureLabel(group.number) + ' from ' + slot : 'Calibration plate from ' + slot;
         imageStatus.textContent = entry ? 'Waiting for a frame' : 'No camera assigned';
         invalidateFrame();
 
         if (entry && !group && snapshot.state === 'idle') {
             imageStatus.textContent = 'Click Software Trigger to preview this camera.';
-            if (previews.has(slot)) {
-                displayFrame(previews.get(slot));
-            }
         }
     }
 
     function setCameraList() {
         const group = currentGroup();
         const entries = group ? group.frames : snapshot.cameras;
-        const previous = group ? camera.value : previewSlot;
+        const previous = camera.value;
         const options = entries.map(function makeOption(item) {
             return new Option(item.slot, item.slot);
         });
@@ -211,7 +208,6 @@ export async function showCalibration(projectId, trigger) {
         rate.disabled = running;
 
         updateSoftwareTrigger();
-        back.disabled = offline || selected === null;
         remove.disabled = running || selected === null || reviewingSaved;
         save.disabled = running || !snapshot.groups.length;
         clear.disabled = save.disabled;
@@ -397,7 +393,7 @@ export async function showCalibration(projectId, trigger) {
             nextFrame = now + 250;
 
             if (blob) {
-                displayFrame(blob);
+                displayFrame(URL.createObjectURL(blob));
                 loadedImage = key;
             }
         } catch (error) {
@@ -420,7 +416,9 @@ export async function showCalibration(projectId, trigger) {
             throw new Error('The capture host has not confirmed that acquisition stopped.');
         }
 
-        showCamera();
+        if (selected === null && loadedImage !== 'preview') {
+            showCamera();
+        }
     }
 
     retain.addEventListener('change', function toggleRetention() {
@@ -445,10 +443,6 @@ export async function showCalibration(projectId, trigger) {
     }
 
     camera.addEventListener('change', function selectCamera() {
-        if (selected === null) {
-            previewSlot = camera.value;
-        }
-
         showCamera();
         render();
     });
@@ -519,9 +513,8 @@ export async function showCalibration(projectId, trigger) {
         render();
     }
 
-    back.addEventListener('click', returnToPreview);
-
     async function requestPreview() {
+        const revision = version;
         const slot = camera.value;
         const response = await fetch(
             base + '/preview/' + encodeURIComponent(slot),
@@ -537,9 +530,23 @@ export async function showCalibration(projectId, trigger) {
             throw new Error(result.error ?? 'Could not preview the selected camera.');
         }
 
-        previews.set(slot, await response.blob());
-        previewSlot = slot;
-        returnToPreview();
+        const url = URL.createObjectURL(await response.blob());
+        try {
+            const frame = new Image();
+            frame.src = url;
+            await frame.decode();
+            if (revision !== version || closed) {
+                return;
+            }
+
+            returnToPreview();
+            displayFrame(url);
+            loadedImage = 'preview';
+        } finally {
+            if (url !== imageUrl) {
+                URL.revokeObjectURL(url);
+            }
+        }
     }
 
     softwareTrigger.addEventListener(
@@ -562,7 +569,11 @@ export async function showCalibration(projectId, trigger) {
     async function discard() {
         if (await confirmAction('Clear', 'Discard all unsaved groups?', clear)) {
             snapshot = await post('clear');
-            returnToPreview();
+            if (selected !== null && !reviewingSaved) {
+                returnToPreview();
+            } else {
+                render();
+            }
         }
     }
 
@@ -680,8 +691,6 @@ export async function showCalibration(projectId, trigger) {
             await showError('Acquisition unavailable', error, exit);
             return;
         }
-
-        previewSlot = snapshot.cameras[0]?.slot;
 
         rate.min = snapshot.rateLimits[0] ?? '';
         rate.max = snapshot.rateLimits[1] ?? '';

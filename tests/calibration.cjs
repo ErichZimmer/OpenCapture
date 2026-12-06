@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const {randomUUID} = require('node:crypto');
+const {createHash, randomUUID} = require('node:crypto');
 const {mkdtemp, mkdir, rm} = require('node:fs/promises');
 const {tmpdir} = require('node:os');
 const path = require('node:path');
@@ -91,13 +91,35 @@ test('calibration preview, timed and triggered groups, review, removal and confi
         });
         assert.ok(fits, 'Calibration settings should be visible without scrolling.');
 
-        const row = await dialog.locator('.cal-review-actions').boundingBox();
-        const left = await preview.boundingBox();
-        const right = await software.boundingBox();
-        assert.equal(left.y, right.y);
-        assert.equal(left.x, row.x);
-        assert.ok(left.x + left.width < right.x);
-        assert.ok(Math.abs(right.x + right.width - row.x - row.width) < 1);
+        const header = dialog.locator('.ws-preview-toolbar');
+        assert.equal(await header.locator(':scope > *').count(), 4);
+        const bounds = await header.evaluate(
+            function measureHeader(bar) {
+                const style = getComputedStyle(bar);
+                const rect = bar.getBoundingClientRect();
+                return {
+                    left: rect.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft),
+                    right: rect.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight),
+                    bottom: rect.bottom,
+                    gap: parseFloat(style.columnGap)
+                };
+            }
+        );
+        const heading = await header.getByRole('heading').boundingBox();
+        const source = await header.locator('[data-role="source"]').boundingBox();
+        const selector = await camera.boundingBox();
+        const button = await software.boundingBox();
+        const surface = await dialog.locator('.ws-preview').boundingBox();
+
+        assert.ok(bounds.bottom <= surface.y + 1);
+        assert.ok(Math.abs(heading.x - bounds.left) < 1);
+        assert.ok(heading.x + heading.width < source.x);
+        assert.ok(Math.abs(source.x + source.width + bounds.gap - selector.x) < 1);
+        assert.ok(Math.abs(selector.x + selector.width + bounds.gap - button.x) < 1);
+        assert.ok(Math.abs(button.x + button.width - bounds.right) < 1);
+        for (const item of [source, selector, button]) {
+            assert.ok(Math.abs(item.y + item.height / 2 - heading.y - heading.height / 2) < 1);
+        }
     }
 
     const camera = dialog.getByLabel('Preview camera');
@@ -111,15 +133,63 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     const error = page.locator('html-import.oc-error');
     const groupRows = dialog.locator('.cal-groups button');
     const image = dialog.getByRole('img');
-    const preview = dialog.getByRole('button', {name: 'Preview'});
+    const title = dialog.locator('[data-role="frame-title"]');
+    const selected = dialog.locator('.cal-groups [aria-pressed="true"]');
     const software = dialog.getByRole('button', {name: 'Software Trigger'});
     const prompt = dialog.getByText('Click Software Trigger to preview this camera.');
 
     async function grabPreview() {
+        const slot = await camera.inputValue();
+        const reply = page.waitForResponse('**/calibration/*/preview/' + slot);
         await software.click();
+        const response = await reply;
+        assert.ok(response.ok());
         await dialog.locator('[data-action="software-trigger"]:enabled').waitFor();
         await image.waitFor();
+        assert.equal(await title.textContent(), 'Preview');
+        assert.equal(await selected.count(), 0);
+        assert.equal(await camera.inputValue(), slot);
+        assert.equal(await dialog.locator('[data-role="source"]').textContent(), 'Fixture cameras');
+
+        const displayed = await image.evaluate(
+            async function digestFrame(img) {
+                await img.decode();
+                const frame = await fetch(img.src);
+                const digest = await crypto.subtle.digest('SHA-256', await frame.arrayBuffer());
+                return Array.from(new Uint8Array(digest));
+            }
+        );
+        const expected = createHash('sha256').update(await response.body()).digest();
+        assert.deepEqual(Buffer.from(displayed), expected);
         return image.getAttribute('src');
+    }
+
+    async function assertReleased(url) {
+        const released = await page.evaluate(
+            async function cannotReadFrame(src) {
+                try {
+                    await fetch(src);
+                    return false;
+                } catch {
+                    return true;
+                }
+            },
+            url
+        );
+        assert.ok(released, 'Superseded frames should be released.');
+    }
+
+    async function assertEmptyPreview() {
+        await prompt.waitFor();
+        assert.equal(await title.textContent(), 'Preview');
+        assert.equal(await image.count(), 0);
+        assert.equal(await selected.count(), 0);
+    }
+
+    async function calibrationFiles() {
+        const files = await page.request.get(projectUrl + '/files?path=calibration');
+        assert.ok(files.ok());
+        return (await files.json()).entries;
     }
 
     async function previewPixels() {
@@ -141,10 +211,13 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     await dialog.getByText('Fixture cameras', {exact: true}).waitFor();
     await prompt.waitFor();
     await assertControlsFit();
-    assert.ok(await preview.isDisabled());
+    assert.equal(await title.textContent(), 'Preview');
+    assert.equal(await dialog.getByRole('button', {name: /^(Preview|Back)$/}).count(), 0);
+    assert.deepEqual(await dialog.locator('.cal-review-actions button').allTextContents(), ['Remove…']);
     assert.deepEqual(previews, []);
     const firstPreview = await grabPreview();
     assert.notEqual(await grabPreview(), firstPreview);
+    await assertReleased(firstPreview);
     const cam0 = await previewPixels();
     assert.ok(await timed.isChecked());
     assert.ok(await retain.isChecked());
@@ -160,13 +233,15 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     assert.equal(await image.count(), 0);
     assert.deepEqual(previews, ['POST cam0', 'POST cam0']);
 
-    await grabPreview();
+    const previous = await grabPreview();
     const cam1 = await previewPixels();
     assert.notEqual(cam0, cam1);
     await camera.selectOption('cam0');
-    assert.equal(await previewPixels(), cam0);
+    await assertEmptyPreview();
+    await assertReleased(previous);
     await camera.selectOption('cam1');
-    assert.equal(await previewPixels(), cam1);
+    await assertEmptyPreview();
+    assert.deepEqual(await calibrationFiles(), []);
     assert.equal(await groupRows.count(), 0);
 
     await page.setViewportSize({width: 844, height: 390});
@@ -214,9 +289,10 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     assert.equal((await delayed.response()).status(), 204);
     assert.equal(await rate.inputValue(), '3');
     const count = await groupRows.count();
+    assert.equal(await dialog.locator('.cal-groups [data-number="1"]').count(), 1);
     await page.waitForTimeout(1150);
     assert.equal(await groupRows.count(), count);
-    assert.equal(await previewPixels(), cam1);
+    await assertEmptyPreview();
     assert.deepEqual(previews, ['POST cam0', 'POST cam0', 'POST cam1']);
 
     await onTrigger.check();
@@ -232,7 +308,9 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     await fire.click();
     await groupRows.nth(count).waitFor();
     await stop.click();
+    const beforeReview = await grabPreview();
     await groupRows.first().click();
+    await assertReleased(beforeReview);
     await image.waitFor();
     const selectedLabel = await dialog.locator('[data-role="frame-title"]').textContent();
     assert.match(selectedLabel, /^Capture [0-9]{5}$/);
@@ -241,7 +319,8 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     const firstSource = await image.getAttribute('src');
     await camera.selectOption('cam1');
     await image.waitFor();
-    assert.notEqual(await image.getAttribute('src'), firstSource);
+    const reviewed = await image.getAttribute('src');
+    assert.notEqual(reviewed, firstSource);
 
     await page.route(
         '**/calibration/*/preview/cam1',
@@ -261,8 +340,30 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     assert.equal(await groupRows.count(), count + 1);
     assert.equal(await dialog.locator('[data-role="frame-title"]').textContent(), selectedLabel);
 
-    await preview.click();
-    assert.equal(await previewPixels(), cam1);
+    assert.equal(await image.getAttribute('src'), reviewed);
+    assert.equal(await groupRows.first().getAttribute('aria-pressed'), 'true');
+
+    const fresh = await grabPreview();
+    assert.notEqual(fresh, beforeReview);
+    await assertReleased(reviewed);
+    assert.equal(await groupRows.count(), count + 1);
+    assert.deepEqual(await calibrationFiles(), []);
+
+    await page.route(
+        '**/calibration/*/preview/cam1',
+        function sendBrokenFrame(route) {
+            return route.fulfill({
+                contentType: 'image/png',
+                body: 'incomplete'
+            });
+        },
+        {times: 1}
+    );
+    await software.click();
+    await error.getByRole('button', {name: 'OK'}).click();
+    assert.equal(await image.getAttribute('src'), fresh);
+    assert.equal(await selected.count(), 0);
+
     await groupRows.first().click();
     await image.waitFor();
 
@@ -278,7 +379,7 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     assert.equal(await groupRows.count(), count + 1);
     await remove.click();
     await confirm.getByRole('button', {name: 'Remove', exact: true}).click();
-    await dialog.locator('[data-role="frame-title"]').getByText('Preview').waitFor();
+    await assertEmptyPreview();
     assert.equal(await groupRows.count(), count);
 
     const save = dialog.getByRole('button', {name: 'Save', exact: true});
@@ -286,8 +387,7 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     await waitPastSessionTimeout(confirm, count);
     await confirm.getByRole('button', {name: 'Cancel'}).click();
     assert.equal(await groupRows.count(), count);
-    const files = await page.request.get(projectUrl + '/files?path=calibration');
-    assert.deepEqual((await files.json()).entries, []);
+    assert.deepEqual(await calibrationFiles(), []);
 
     await page.route(
         '**/calibration/*/save',
@@ -352,11 +452,42 @@ test('calibration preview, timed and triggered groups, review, removal and confi
 
     await openMenuCommand(page, 'Acquisition', 'Calibration Images');
     await dialog.getByText(/^cam0_cal_\d+_z-1\.5mm\.tiff$/).waitFor();
-    await preview.click();
-    await prompt.waitFor();
-    await groupRows.first().click();
+    await assertControlsFit();
+    const savedFiles = await calibrationFiles();
     await camera.selectOption('cam1');
+    await image.waitFor();
+    const savedSource = await image.getAttribute('src');
     await grabPreview();
+    await assertReleased(savedSource);
+
+    // Finish a saved frame lookup only after its replacement is displayed.
+    let resumeReview;
+    const replaced = new Promise(
+        function waitForPreview(resolve) {
+            resumeReview = resolve;
+        }
+    );
+    const savedLookup = '**/calibration/saved/frame/cam1?*';
+    await page.route(
+        savedLookup,
+        async function delayReview(route) {
+            await replaced;
+            await route.fallback();
+        },
+        {times: 1}
+    );
+    const lookup = page.waitForRequest(savedLookup);
+    await groupRows.first().click();
+    const pendingReview = await lookup;
+    const replacement = await grabPreview();
+    const nextPoll = page.waitForResponse(/\/calibration\/[0-9a-f-]{36}$/);
+    resumeReview();
+    const lateFrame = await pendingReview.response();
+    assert.ok(lateFrame.ok());
+    assert.ok((await nextPoll).ok());
+
+    assert.deepEqual(await calibrationFiles(), savedFiles);
+    assert.equal(await image.getAttribute('src'), replacement);
     assert.equal(await camera.inputValue(), 'cam1');
     assert.equal(await dialog.locator('[data-role="frame-title"]').textContent(), 'Preview');
     assert.ok(await retain.isChecked());
@@ -409,6 +540,6 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     assert.match(await groupRows.first().innerText(), /Z 2 mm/);
     await dialog.getByRole('button', {name: 'Exit'}).click();
     await dialog.waitFor({state: 'detached'});
-    assert.deepEqual(previews, ['POST cam0', 'POST cam0', 'POST cam1', 'POST cam1', 'POST cam1']);
+    assert.deepEqual(previews, ['POST cam0', 'POST cam0', ...Array(7).fill('POST cam1')]);
     assert.deepEqual(errors, []);
 });

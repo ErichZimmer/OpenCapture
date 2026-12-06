@@ -1,22 +1,26 @@
 # Capture Calibration Images
 
-Open **Acquisition → Calibration Images**. If the project has saved
-groups, the window shows the most recent one. Choose **Preview** to
-leave review. While idle, select a camera and click **Software Trigger**
-for one frame. Repeat as you position the plate. The camera closes after
-each request. You can also click Software Trigger from group review
-if the selected camera is assigned. A successful request returns to
-Preview. If the dialog reports **Stop required**, click **Stop** before
-retrying.
+Open **Acquisition → Calibration Images**. Above the image, **Preview**
+is a heading on the left. On the right are **Hardware** (or **Fixture
+cameras**), the camera selector and **Software Trigger**. If the project
+has saved groups, the window opens in review on the most recent one.
+Review shows the capture number and, for saved frames, the TIFF filename.
 
-Opening Preview, switching cameras and changing the rate cause no
-exposure. Preview shows the last requested frame for the selected
-camera or a prompt if there is none.
+While idle, select an assigned camera and click **Software Trigger**
+for one fresh frame, even when reviewing a saved or unsaved group.
+Success replaces the image, deselects the group and shows **Preview**.
+Failure leaves the image and selection in place. If the dialog reports
+**Stop required**, click **Stop** before retrying.
 
-These frames stay in the dialog's memory until Exit. Software Trigger
-uses no OpenSync signal, group number, TIFF or history entry, regardless
-of **Retain in RAM**. During acquisition, Preview shows incoming groups
-and Software Trigger is disabled. Stop returns to the idle preview.
+Only the displayed software frame is kept. Selecting a group replaces
+it. Switching cameras in Preview clears it, even if you switch back.
+Click **Software Trigger** again for a new frame. Opening the window,
+switching cameras and changing the rate cause no exposure.
+
+The camera closes after each request. Software Trigger uses no OpenSync
+signal, group number, TIFF or history entry, regardless of **Retain in
+RAM**. During acquisition, Preview shows incoming groups and Software
+Trigger is disabled. **Stop** returns to the idle prompt.
 
 To change **Exposure (µs)**, open the camera's
 `devices/camN.json` in the project tree and save **Camera Parameters**.
