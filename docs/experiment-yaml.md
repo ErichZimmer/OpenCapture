@@ -255,13 +255,13 @@ slot, click its `devices/camN.json` file in the project tree.
 In **Profiles → Camera Profiles**, declare capabilities offline using
 the model specifications. Mono8 is required. Check Mono10 and Mono12
 only if supported. Enter finite, inclusive minimum and maximum gain in
-dB. Check each supported 2×2 stage independently. No camera is queried
+dB. Check **Sensor Binning** for 2×2 support. No camera is queried
 and opening a deployed profile leaves it unchanged.
 
-| Shipped model | Exposure (µs) | Max fps | Bit Depth | Gain | 2×2 stages |
+| Shipped model | Exposure (µs) | Max fps | Bit Depth | Gain | 2×2 sensor binning |
 | --- | --- | --- | --- | --- | --- |
-| [acA2500-60um](https://docs.baslerweb.com/aca2500-60um) | 100–1,000,000 | 60 | Mono8, Mono10 | 0–12 dB | Pixel |
-| [a2A1920-160umBAS](https://docs.baslerweb.com/a2a1920-160umbas) | 100–10,000,000 | 164 | Mono8, Mono10, Mono12 | 0–48 dB | Sensor and Pixel |
+| [acA2500-60um](https://docs.baslerweb.com/aca2500-60um) | 100–1,000,000 | 60 | Mono8, Mono10 | 0–12 dB | No |
+| [a2A1920-160umBAS](https://docs.baslerweb.com/a2a1920-160umbas) | 100–10,000,000 | 164 | Mono8, Mono10, Mono12 | 0–48 dB | Yes |
 
 The requested operational floor of 100 µs applies only to these two
 profiles. Basler's [exposure time table](https://docs.baslerweb.com/exposure-time)
@@ -276,18 +276,18 @@ See Basler's [pixel format](https://docs.baslerweb.com/pixel-format),
 [gain](https://docs.baslerweb.com/gain) and
 [binning](https://docs.baslerweb.com/binning) tables.
 
-In **Camera Parameters**, choose **Bit Depth**, **Gain (dB)** and either
-or both supported stages. Each Reset changes only its own draft value.
-Defaults are Mono8, 0 dB (unity) and both stages off. An older device
+In **Camera Parameters**, choose **Bit Depth**, **Gain (dB)** and optional
+**Sensor Binning**. Each Reset changes only its own draft value.
+Defaults are Mono8, 0 dB (unity) and binning off. An older device
 file without a format inherits any explicit legacy profile selection.
 If a profile no longer supports a saved value, select a supported
 value or reset that field before saving or using the camera.
 
-YAML camera entries use `pixel_format`, `gain_db`, `sensor_binning` and
-`pixel_binning`, with the same neutral defaults when omitted. The profile
-uses `bitDepths` (a list including Mono8), `minGainDb`, `maxGainDb`,
-`sensorBinning` and `pixelBinning`. Binning fields are booleans.
-Omitted gain limits allow only 0 dB. Omitted stages are unsupported.
+YAML camera entries use `pixel_format`, `gain_db` and `sensor_binning`,
+with the same defaults when omitted. The profile uses `bitDepths` (a list
+including Mono8), `minGainDb`, `maxGainDb` and `sensorBinning`.
+Both binning fields are booleans. Omitted gain limits allow only 0 dB.
+An omitted capability disables the per-camera checkbox.
 
 In **Camera Profiles**, set **Default exposure (µs)** and optional
 minimum and maximum limits in positive whole µs. Both limits are
@@ -314,18 +314,22 @@ Older assignments without a camera file use the full frame.
 
 **Reset** beside the ROI heading clears only the coordinates.
 **Cancel** discards the draft. **Save** checks the current profile and
-stores `exposureUs`, `bitDepth`, `gainDb`, `sensorBinning`,
-`pixelBinning` and `roi` together without opening devices.
+stores `exposureUs`, `bitDepth`, `gainDb`, `sensorBinning` and `roi`
+together without opening devices.
 
 **Send** checks every camera and restores its settings before loading
 synchronizer timing. Capture and Sharpness check again when arming.
 GenICam disables automatic gain where available and checks gain readback
-to camera precision. Sensor uses Sum, Pixel uses FPGA Average. Each
-enabled stage halves the width and height. Together they give 4×4
-binning when the camera accepts the combination. Coordinates refer to
-this effective output. Blank ROI requests its full extent. The adapter
-checks dimensions, increments and readback before triggering. It leaves
-raw ADC settings alone and performs no software binning.
+to camera precision. OpenCapture supports only 2×2 Sensor Sum. This
+halves the width and height. Coordinates refer to the resulting output.
+Blank ROI requests its full extent. The adapter checks dimensions,
+increments and readback before triggering. It leaves raw ADC settings
+alone and performs no software binning.
+
+With binning off, OpenCapture skips all binning nodes. After changing
+the factors it restores 1×1 on session cleanup, including Stop. If
+another application left binning enabled, return the camera to 1×1
+in that application before using OpenCapture.
 
 The PIV simulator uses a 2 × 2 test pattern with a minimum binned size
 of 1 × 1. Calibration uses a 640 × 384 fixture before binning.

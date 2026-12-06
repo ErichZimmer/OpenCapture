@@ -9,7 +9,19 @@ from typing import Protocol, Self
 import numpy as np
 from PIL import Image
 
+from ..validation import check_sensor_binning
+
 DEFAULT_DRAIN_TIMEOUT = 5.0
+
+
+def sensor_requested(assignment):
+    enabled = assignment.get('sensor_binning', False)
+    if enabled is False:
+        return False
+
+    profile = assignment.get('profile') or {}
+    check_sensor_binning(assignment['alias'], enabled, profile)
+    return enabled
 
 
 @dataclass(frozen=True)
@@ -135,9 +147,8 @@ class CameraAdapter(ABC):
         Apply and verify the crop, or the full frame when cleared.
         """
 
-    def _check_binning(self, sensor, pixel):
-        if sensor or pixel:
-            raise ValueError('This adapter does not support binning.')
+    def _enable_sensor_binning(self):
+        raise ValueError('Sensor Binning is unavailable on this adapter.')
 
     def _check_gain(self, gain_db):
         if gain_db != 0:
@@ -148,12 +159,11 @@ class CameraAdapter(ABC):
 
     def configure_output(self, assignment):
         slot = assignment['alias']
-        field = 'Binning'
+        sensor = sensor_requested(assignment)
+        field = 'Sensor Binning'
         try:
-            self._check_binning(
-                assignment.get('sensor_binning', False),
-                assignment.get('pixel_binning', False),
-            )
+            if sensor:
+                self._enable_sensor_binning()
 
             field = 'Bit depth'
             self._check_bit_depth(assignment['pixel_format'])
@@ -165,8 +175,9 @@ class CameraAdapter(ABC):
             field = 'Gain'
             self._check_gain(assignment.get('gain_db', 0))
 
-            field = 'Binning'
-            self._verify_binning()
+            if sensor:
+                field = 'Sensor Binning'
+                self._verify_binning()
 
             field = 'Bit depth'
             if self.pixel_format != assignment['pixel_format']:
@@ -177,6 +188,7 @@ class CameraAdapter(ABC):
 
     @contextmanager
     def open(self, assignment: dict) -> Iterator[Self]:
+        sensor_requested(assignment)
         try:
             self.connect(assignment)
             yield self

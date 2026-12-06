@@ -194,7 +194,7 @@ def camera_files(folder, cameras, reader=read_record):
             message = f'{slot}.json does not match the assigned camera.'
             raise ProjectError(message, 409)
 
-        allowed = (*identity, 'roi', 'exposureUs', *OUTPUT_FIELDS)
+        allowed = (*identity, 'roi', 'exposureUs', 'pixelBinning', *OUTPUT_FIELDS)
         object_fields(record, allowed, ('roi',))
         if 'exposureUs' in record:
             camera_exposure(record['exposureUs'], f'{slot} exposure')
@@ -432,6 +432,12 @@ class ProjectStore:
 
         definitions = self._definitions(folder, project)
         try:
+            # Ignore retired capabilities in memory, including snapshots
+            # that may later be saved back to project.json.
+            for catalog in (definitions, project.get('setupRecords', {})):
+                for profile in catalog.get('cameraProfiles', []):
+                    profile.pop('pixelBinning', None)
+
             stored = with_saved_records(definitions, project)
             ids = catalog_index(stored)
             settings = {key: project[key] for key in SETTINGS}

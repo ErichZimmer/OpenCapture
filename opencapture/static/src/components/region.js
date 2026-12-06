@@ -87,10 +87,6 @@ export async function showRegion(workspace, slot, save, trigger) {
     sensor.checked = record.sensorBinning;
     sensor.disabled = !profile.sensorBinning;
 
-    const pixel = input('', 'checkbox');
-    pixel.checked = record.pixelBinning;
-    pixel.disabled = !profile.pixelBinning;
-
     const grid = element('div', 'oc-two-columns');
     const controls = {};
     for (const [key, label] of bounds) {
@@ -113,7 +109,6 @@ export async function showRegion(workspace, slot, save, trigger) {
         parameter('Bit Depth', depth, 'Mono8'),
         parameter('Gain (dB)', gain, 0),
         parameter('Sensor Binning', sensor, false),
-        parameter('Pixel Binning', pixel, false),
         section
     );
 
@@ -156,7 +151,6 @@ export async function showRegion(workspace, slot, save, trigger) {
             bitDepth: depth.value,
             gainDb: gain.valueAsNumber,
             sensorBinning: sensor.checked,
-            pixelBinning: pixel.checked,
             bounds: Object.keys(values).length ? values : null
         };
         await save('roi', draft);

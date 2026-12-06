@@ -80,11 +80,11 @@ class PatternCamera(CameraAdapter):
     def _check_gain(self, gain_db):
         type(self).last_gain = gain_db
 
-    def _check_binning(self, sensor, pixel):
-        type(self).last_stages = (sensor, pixel)
-        self.factor = 2 ** (sensor + pixel)
+    def _enable_sensor_binning(self):
+        self.factor = 2
 
     def _check_resolution(self):
+        type(self).last_factor = self.factor
         size = 16 // self.factor
         return size, size
 
@@ -116,6 +116,7 @@ class PatternCamera(CameraAdapter):
         return PatternStream(self, assignment, roles)
 
     def connect(self, assignment):
+        self.factor = 1
         self.events.append(('open', assignment.get('device_id')))
         self.exposure_us = 300
 

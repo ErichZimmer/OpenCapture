@@ -76,7 +76,7 @@ class CalibrationService:
                 self._check(project_id, token)
                 return self.snapshot()
 
-            workspace = self.projects.load(project_id, discover=True)
+            workspace = self.projects.load(project_id)
 
             try:
                 self.host.acquire()

@@ -159,9 +159,10 @@ def _camera_profile(payload, identifier, name, adapter, reading):
         'minGainDb',
         'maxGainDb',
         'sensorBinning',
-        'pixelBinning',
         *CAMERA_VALUES,
     )
+    if reading:
+        fields += ('pixelBinning',)
     object_fields(payload, fields, ('adapter',))
     _check_numbers(payload, CAMERA_VALUES)
     _check_limits(payload, 'minExposureUs', 'maxExposureUs')

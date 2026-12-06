@@ -65,8 +65,7 @@ class FixtureRig:
             output = saved_camera_output(record, profile)
             check_camera_output(slot, output, profile)
             bits = int(output['bitDepth'][4:])
-            stages = output['sensorBinning'] + output['pixelBinning']
-            factor = 2 ** stages
+            factor = 2 if output['sensorBinning'] else 1
             width, height = 640 // factor, 384 // factor
             roi = record.get('roi') or {
                 'xStart': 0,

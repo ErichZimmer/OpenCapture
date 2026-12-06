@@ -664,25 +664,30 @@ class ExperimentTests(unittest.TestCase):
             bitDepths=['Mono8', 'Mono10'],
             minGainDb=0,
             maxGainDb=12,
-            pixelBinning=True,
+            sensorBinning=True,
         )
         del camera['pixel_format']
         resolved = self.resolve().as_dict()['cameras'][0]
         self.assertEqual(resolved['pixel_format'], 'Mono8')
         self.assertEqual(resolved['gain_db'], 0)
         self.assertFalse(resolved['sensor_binning'])
-        self.assertFalse(resolved['pixel_binning'])
+        self.assertNotIn('pixel_binning', resolved)
 
-        camera.update(pixel_format='Mono10', gain_db=2.25, pixel_binning=True)
+        camera['pixel_binning'] = True
+        with self.assertRaises(ProjectError):
+            self.resolve()
+        del camera['pixel_binning']
+
+        camera.update(pixel_format='Mono10', gain_db=2.25, sensor_binning=True)
         resolved = self.resolve().as_dict()['cameras'][0]
         self.assertEqual(resolved['gain_db'], 2.25)
-        self.assertTrue(resolved['pixel_binning'])
+        self.assertTrue(resolved['sensor_binning'])
         for key, value in (
             ('gain_db', 12.1),
             ('gain_db', True),
             ('pixel_format', 'Mono12'),
-            ('sensor_binning', True),
-            ('pixel_binning', 1),
+            ('sensor_binning', 1),
+            ('profile', {**camera['profile'], 'sensorBinning': False}),
         ):
             with self.subTest(key=key, value=value):
                 self.document['cameras'][0] = {**camera, key: value}

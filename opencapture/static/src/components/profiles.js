@@ -92,10 +92,8 @@ function cameraDetails(profile, adapters) {
     }
 
     const binning = region('2×2 Binning');
-    binning.append(
-        capability('Sensor Binning', 'sensorBinning', profile.sensorBinning),
-        capability('Pixel Binning', 'pixelBinning', profile.pixelBinning)
-    );
+    const sensor = capability('Sensor Binning', 'sensorBinning', profile.sensorBinning);
+    binning.append(sensor);
 
     const triggerInput = document.createElement('select');
     triggerInput.dataset.key = 'triggerInput';

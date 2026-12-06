@@ -16,8 +16,7 @@ from .sequence import finite_waveform
 
 def simulated_region(camera):
     # The two-pixel test pattern bottoms out at one output pixel.
-    binned = camera.get('sensor_binning') or camera.get('pixel_binning')
-    size = 1 if binned else 2
+    size = 1 if camera.get('sensor_binning') else 2
     roi = camera.get('roi')
     if roi is None:
         return 0, 0, size, size
@@ -37,9 +36,7 @@ class SimulatedCamera:
         self.serial = camera['serial']
         self.bits = int(camera['pixel_format'].removeprefix('Mono'))
         gain_db = max(-120, min(120, camera.get('gain_db', 0)))
-        self.binned = (
-            camera.get('sensor_binning') or camera.get('pixel_binning')
-        )
+        self.binned = camera.get('sensor_binning', False)
         self.gain = 10 ** (gain_db / 20)
         self.region = simulated_region(camera)
         self.order = 0

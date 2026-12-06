@@ -433,7 +433,6 @@ def _cameras(rows, files):
             'pixel_format',
             'gain_db',
             'sensor_binning',
-            'pixel_binning',
         )
         object_fields(row, (*fields, *optional), fields)
         alias = row['alias']
@@ -464,7 +463,6 @@ def _cameras(rows, files):
             'bitDepth': row.get('pixel_format', 'Mono8'),
             'gainDb': row.get('gain_db', 0),
             'sensorBinning': row.get('sensor_binning', False),
-            'pixelBinning': row.get('pixel_binning', False),
         }
         if output['bitDepth'] not in PIXEL_FORMATS:
             message = f'{alias}: choose an unpacked monochrome pixel format.'
@@ -492,7 +490,6 @@ def _cameras(rows, files):
             pixel_format=output['bitDepth'],
             gain_db=output['gainDb'],
             sensor_binning=output['sensorBinning'],
-            pixel_binning=output['pixelBinning'],
             exposure_us=exposure,
             trigger_input=line,
             trigger_edge=row['trigger_edge'],
@@ -649,6 +646,8 @@ def saved_camera_serial(device):
 
 
 def camera_assignment(slot, device, profile, records):
+    profile = dict(profile)
+    profile.pop('pixelBinning', None)
     record = records.get(slot, {})
     output = saved_camera_output(record, profile)
     check_camera_output(slot, output, profile)
@@ -660,7 +659,6 @@ def camera_assignment(slot, device, profile, records):
         'pixel_format': output['bitDepth'],
         'gain_db': output['gainDb'],
         'sensor_binning': output['sensorBinning'],
-        'pixel_binning': output['pixelBinning'],
     }
     camera['exposure_us'] = saved_camera_exposure(record, profile)
     roi = record.get('roi')

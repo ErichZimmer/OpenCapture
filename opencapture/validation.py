@@ -21,7 +21,7 @@ SETTINGS = {
 }
 
 CAMERA_FORMATS = ('Mono8', 'Mono10', 'Mono12')
-OUTPUT_FIELDS = ('bitDepth', 'gainDb', 'sensorBinning', 'pixelBinning')
+OUTPUT_FIELDS = ('bitDepth', 'gainDb', 'sensorBinning')
 DEFAULT_EXPOSURE_US = 300
 ACQUISITION_DEFAULTS = AcquisitionSettings().as_record()
 
@@ -472,9 +472,8 @@ def camera_capabilities(payload, *, writing=False):
     if low > high:
         raise ProjectError('Minimum gain cannot exceed maximum gain.')
 
-    for key in ('sensorBinning', 'pixelBinning'):
-        if key in payload and type(payload[key]) is not bool:
-            raise ProjectError(f'{key} must be true or false.')
+    if type(payload.get('sensorBinning', False)) is not bool:
+        raise ProjectError('sensorBinning must be true or false.')
 
     return {
         'bit_depth': depth,
@@ -482,7 +481,6 @@ def camera_capabilities(payload, *, writing=False):
         'min_gain_db': low,
         'max_gain_db': high,
         'sensor_binning': payload.get('sensorBinning', False),
-        'pixel_binning': payload.get('pixelBinning', False),
     }
 
 
@@ -491,7 +489,6 @@ def saved_camera_output(record, profile):
         'bitDepth': record.get('bitDepth', profile.get('bitDepth', 'Mono8')),
         'gainDb': record.get('gainDb', 0),
         'sensorBinning': record.get('sensorBinning', False),
-        'pixelBinning': record.get('pixelBinning', False),
     }
 
 
@@ -500,10 +497,7 @@ def check_camera_output(slot, output, profile=None, *, legacy_yaml=False):
     if not isinstance(depth, str):
         raise ProjectError(f'{slot}: Bit Depth must be a format name.')
     gain = gain_value(output['gainDb'], f'{slot} Gain')
-    stages = ('sensorBinning', 'pixelBinning')
-    for key in stages:
-        if type(output[key]) is not bool:
-            raise ProjectError(f'{slot}: {key} must be true or false.')
+    check_sensor_binning(slot, output['sensorBinning'], profile)
 
     # Allow a saved choice to be displayed even after capabilities change.
     if profile is None:
@@ -525,11 +519,16 @@ def check_camera_output(slot, output, profile=None, *, legacy_yaml=False):
     if not low <= gain <= high:
         raise ProjectError(f'{slot}: Gain must be {low} to {high} dB.')
 
-    for key in stages:
-        if output[key] and not profile.get(key):
-            stage = 'Sensor' if key == 'sensorBinning' else 'Pixel'
-            message = f'{slot}: profile does not support {stage} Binning.'
-            raise ProjectError(message)
+
+def check_sensor_binning(slot, enabled, profile):
+    if type(enabled) is not bool:
+        raise ProjectError(f'{slot}: sensorBinning must be true or false.')
+
+    if not enabled or profile is None:
+        return
+    if profile.get('sensorBinning') is not True:
+        message = f'{slot}: profile does not support Sensor Binning.'
+        raise ProjectError(message)
 
 
 def saved_camera_exposure(record, profile):

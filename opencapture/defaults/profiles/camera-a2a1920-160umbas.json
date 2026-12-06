@@ -6,7 +6,6 @@
   "minGainDb": 0,
   "maxGainDb": 48,
   "sensorBinning": true,
-  "pixelBinning": true,
   "adapter": "genicam",
   "triggerInput": 1,
   "triggerDelayUs": 17,

@@ -15,7 +15,6 @@ cameras:
     pixel_format: Mono8
     gain_db: 0
     sensor_binning: false
-    pixel_binning: false
     exposure_us: 300
     trigger_input: Line1
     trigger_edge: rising
@@ -27,7 +26,6 @@ cameras:
       minGainDb: 0
       maxGainDb: 48
       sensorBinning: true
-      pixelBinning: true
       triggerDelayUs: 17
       minInterframeUs: 65
       minExposureUs: 100

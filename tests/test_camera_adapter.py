@@ -93,7 +93,6 @@ class CameraAdapterTests(unittest.TestCase):
                 'minGainDb': 0,
                 'maxGainDb': 12,
                 'sensorBinning': True,
-                'pixelBinning': True,
             }))
             cameras.append({
                 'slot': f'cam{i}', 'deviceId': f'{driver.vendor}:123', 'profileId': name,
@@ -218,7 +217,6 @@ class CameraAdapterTests(unittest.TestCase):
         for depth in ('Mono8', 'Mono10', 'Mono12'):
             workspace = self.json(self.save_roi(
                 url, workspace, 0, left, bitDepth=depth, gainDb=3.25,
-                pixelBinning=True,
             ))
             workspace = self.json(self.save_roi(
                 url, workspace, 1, right, bitDepth=depth, gainDb=9.5,
@@ -257,7 +255,7 @@ class CameraAdapterTests(unittest.TestCase):
         self.assertEqual(records['cam1']['roi'], left)
         self.assertEqual(records['cam1']['bitDepth'], 'Mono12')
         self.assertEqual(records['cam1']['gainDb'], 3.25)
-        self.assertTrue(records['cam1']['pixelBinning'])
+        self.assertFalse(records['cam1']['sensorBinning'])
         self.assertEqual(records['cam0']['gainDb'], 9.5)
         self.assertTrue(records['cam0']['sensorBinning'])
         self.assertIsNone(records['cam0']['roi'])
@@ -336,7 +334,6 @@ class CameraAdapterTests(unittest.TestCase):
             'bitDepth': 'Mono10',
             'gainDb': 4.25,
             'sensorBinning': True,
-            'pixelBinning': True,
         }
         workspace = self.json(self.save_roi(url, workspace, 0, None, **options))
         path = Path(workspace['projectPath']) / 'devices' / 'cam0.json'
@@ -357,11 +354,25 @@ class CameraAdapterTests(unittest.TestCase):
                     'maxGainDb': 4,
                 },
             }))
+            revision = workspace['project']['revision']
+            for endpoint, body in (
+                ('/capture/apply', {'revision': revision}),
+                ('/capture/' + str(uuid4()), {'revision': revision}),
+                ('/capture/' + str(uuid4()), {
+                    'revision': revision,
+                    'focus_camera': 'cam0',
+                }),
+                ('/calibration/' + str(uuid4()), {}),
+            ):
+                reply = self.client.post(url + endpoint, json=body)
+                self.assertEqual(reply.status_code, 422, reply.json)
+                self.assertIn('cam0', reply.json['error'])
+                self.assertIn('Sensor Binning', reply.json['error'])
+
             for key, value in (
+                ('sensorBinning', False),
                 ('bitDepth', 'Mono8'),
                 ('gainDb', 4),
-                ('sensorBinning', False),
-                ('pixelBinning', False),
             ):
                 reply = self.save_roi(url, workspace, 0, None, **options)
                 self.assertEqual(reply.status_code, 422)
@@ -432,7 +443,7 @@ class CameraAdapterTests(unittest.TestCase):
         crop = {'xStart': 1, 'yStart': 0, 'xEnd': 8, 'yEnd': 5}
         workspace = self.json(self.save_roi(
             url, workspace, 1, crop, 410, bitDepth='Mono10',
-            gainDb=2.5, pixelBinning=True,
+            gainDb=2.5, sensorBinning=True,
         ))
         self.drivers['south'].marker = 987
 
@@ -440,7 +451,7 @@ class CameraAdapterTests(unittest.TestCase):
         self.assertEqual(preview.status_code, 200, preview.json)
         self.assertEqual(self.drivers['south'].preview_exposure, 410)
         self.assertEqual(self.drivers['south'].last_gain, 2.5)
-        self.assertEqual(self.drivers['south'].last_stages, (False, True))
+        self.assertEqual(self.drivers['south'].last_factor, 2)
         with Image.open(BytesIO(preview.data)) as image:
             self.assertEqual(image.size, (7, 5))
             self.assertAlmostEqual(
@@ -492,11 +503,45 @@ class CameraAdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(ProjectError, 'cam0.json'):
             project_experiment(folder, destination)
 
+    def test_retired_flags_are_read_only_and_never_enable_binning(self):
+        url, workspace = self.project()
+        folder = Path(workspace['projectPath'])
+        device = folder / 'devices' / 'cam0.json'
+        record = json.loads(device.read_bytes())
+        record.pop('sensorBinning')
+        record.update(pixelBinning=True, gainDb=3.25)
+        device.write_text(json.dumps(record), encoding='utf-8')
+
+        path = folder / 'project.json'
+        project = json.loads(path.read_bytes())
+        for profile in project['setupRecords']['cameraProfiles']:
+            profile['pixelBinning'] = True
+        path.write_text(json.dumps(project), encoding='utf-8')
+        original = path.read_bytes(), device.read_bytes()
+
+        loaded = self.json(self.client.get(url))
+        camera = loaded['cameraFiles']['cam0']
+        self.assertFalse(camera['sensorBinning'])
+        self.assertNotIn('pixelBinning', camera)
+        destination = {'root': 'projects', 'folder': 'images'}
+        exported = project_experiment(folder, destination)['cameras'][0]
+        self.assertFalse(exported['sensor_binning'])
+        self.assertNotIn('pixel_binning', exported)
+        self.assertNotIn('pixelBinning', exported['profile'])
+        self.assertEqual((path.read_bytes(), device.read_bytes()), original)
+
+        self.json(self.save_roi(url, loaded, 0, None))
+        self.assertNotIn(b'pixelBinning', path.read_bytes())
+        saved = json.loads(device.read_bytes())
+        self.assertNotIn('pixelBinning', saved)
+        self.assertFalse(saved['sensorBinning'])
+        self.assertEqual(saved['gainDb'], 3.25)
+
     def test_output_rejection_never_starts_and_send_cleanup_can_retry(self):
         url, workspace = self.project()
-        bounds = {'xStart': 1, 'yStart': 0, 'xEnd': 5, 'yEnd': 3}
+        bounds = {'xStart': 1, 'yStart': 0, 'xEnd': 9, 'yEnd': 3}
         workspace = self.json(self.save_roi(
-            url, workspace, 1, bounds, sensorBinning=True, pixelBinning=True,
+            url, workspace, 1, bounds, sensorBinning=True,
         ))
         body = {'revision': workspace['project']['revision']}
         clock = self.registry.synchronizer('timer')
@@ -558,7 +603,7 @@ class CameraAdapterTests(unittest.TestCase):
         url, workspace = self.project()
         workspace = self.json(self.save_roi(
             url, workspace, 1, None, bitDepth='Mono10', gainDb=5.5,
-            sensorBinning=True, pixelBinning=True,
+            sensorBinning=True,
         ))
         run = url + '/capture/' + str(uuid4())
         self.json(self.client.post(run, json={
@@ -568,7 +613,7 @@ class CameraAdapterTests(unittest.TestCase):
         self.assertEqual(result['outcome'], 'success', result)
         self.assertEqual(self.drivers['north'].events, [])
         self.assertEqual(self.drivers['south'].last_gain, 5.5)
-        self.assertEqual(self.drivers['south'].last_stages, (True, True))
+        self.assertEqual(self.drivers['south'].last_factor, 2)
         self.assertIn(('close stream', 'cam1'), self.drivers['south'].events)
         self.assertEqual(self.drivers['south'].stream_exposure, 330)
         self.json(self.client.post(run + '/close', json={}))

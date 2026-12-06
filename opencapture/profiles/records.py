@@ -25,7 +25,6 @@ class CameraProfile:
     min_gain_db: float = 0
     max_gain_db: float = 0
     sensor_binning: bool = False
-    pixel_binning: bool = False
     default_exposure_us: int = DEFAULT_EXPOSURE_US
 
     def as_record(self):
@@ -36,7 +35,6 @@ class CameraProfile:
             'minGainDb': self.min_gain_db,
             'maxGainDb': self.max_gain_db,
             'sensorBinning': self.sensor_binning,
-            'pixelBinning': self.pixel_binning,
             'triggerDelayUs': self.trigger_delay_us,
             'triggerJitterUs': self.trigger_jitter_us,
             'exposureJitterUs': self.exposure_jitter_us,

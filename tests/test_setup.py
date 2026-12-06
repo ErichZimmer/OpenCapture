@@ -146,7 +146,7 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(row['minGainDb'], 0)
             self.assertEqual(row['maxGainDb'], gain)
             self.assertEqual(row['sensorBinning'], sensor)
-            self.assertTrue(row['pixelBinning'])
+            self.assertNotIn('pixelBinning', row)
             formats = ['Mono8', 'Mono10']
             if row['id'] == 'camera-a2a1920-160umbas':
                 formats.append('Mono12')

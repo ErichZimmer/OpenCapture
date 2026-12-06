@@ -56,9 +56,9 @@ class UserStateTests(unittest.TestCase):
                 'minGainDb',
                 'maxGainDb',
                 'sensorBinning',
-                'pixelBinning',
             ):
                 del profile[field]
+            profile['pixelBinning'] = True
             profile['bitDepth'] = 'Mono10'
             write_record(path, profile)
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -71,7 +71,7 @@ class UserStateTests(unittest.TestCase):
             self.assertEqual(profile['bitDepth'], 'Mono10')
             self.assertEqual(profile['maxGainDb'], 0)
             self.assertFalse(profile['sensorBinning'])
-            self.assertFalse(profile['pixelBinning'])
+            self.assertNotIn('pixelBinning', profile)
             self.file_for(manifest, files[profile['id']])
         self.assertEqual(state.manifest(), manifest)
 

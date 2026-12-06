@@ -361,7 +361,8 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     assert.ok(await mono8.isChecked());
     assert.ok(await mono8.isDisabled());
     await profiles.getByLabel('Mono12').check();
-    await profiles.getByLabel('Pixel Binning').check();
+    assert.equal(await profiles.getByLabel('Pixel Binning').count(), 0);
+    await profiles.getByLabel('Sensor Binning').check();
     await profiles.getByLabel('Maximum gain (dB)').fill('12');
     await triggerInput.selectOption('3');
     await profiles.getByLabel('Maximum frame rate (fps)').fill('50');
@@ -523,16 +524,17 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await exposure.fill('10000000');
     const depth = region.getByLabel('Bit Depth');
     const gain = region.getByLabel('Gain (dB)');
-    const pixel = region.getByLabel('Pixel Binning');
-    assert.ok(await region.getByLabel('Sensor Binning').isDisabled());
+    const sensor = region.getByLabel('Sensor Binning');
+    assert.equal(await region.getByLabel('Pixel Binning').count(), 0);
+    assert.equal(await sensor.isChecked(), false);
     assert.deepEqual(await depth.locator('option').allTextContents(), ['Mono8', 'Mono12']);
     await depth.selectOption('Mono12');
-    await pixel.check();
+    await sensor.check();
     await gain.fill('12.5');
     await region.getByRole('button', {name: 'Save'}).click();
     await error.getByText(/cam0.*Gain/).waitFor();
     await error.getByRole('button', {name: 'OK'}).click();
-    assert.ok(await pixel.isChecked());
+    assert.ok(await sensor.isChecked());
     assert.equal(await gain.inputValue(), '12.5');
     await gain.fill('4.25');
     await save(region, 'Save');
@@ -553,7 +555,7 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     assert.equal(await exposure.inputValue(), '10000000');
     assert.equal(await depth.inputValue(), 'Mono12');
     assert.equal(await gain.inputValue(), '4.25');
-    assert.ok(await pixel.isChecked());
+    assert.ok(await sensor.isChecked());
 
     async function resetParameter(title) {
         const section = region.locator('section').filter({hasText: title});
@@ -565,9 +567,9 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     assert.equal(await gain.inputValue(), '4.25');
     await resetParameter('Gain (dB)');
     assert.equal(await gain.inputValue(), '0');
-    assert.ok(await pixel.isChecked());
-    await resetParameter('Pixel Binning');
-    assert.equal(await pixel.isChecked(), false);
+    assert.ok(await sensor.isChecked());
+    await resetParameter('Sensor Binning');
+    assert.equal(await sensor.isChecked(), false);
     assert.equal(await exposure.inputValue(), '10000000');
     assert.equal(await exposure.getAttribute('max'), null);
     await resetExposure.click();
@@ -599,7 +601,8 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     assert.equal(parameters.roi, null);
     assert.equal(parameters.bitDepth, 'Mono12');
     assert.equal(parameters.gainDb, 4.25);
-    assert.equal(parameters.pixelBinning, true);
+    assert.equal(parameters.sensorBinning, true);
+    assert.equal(Object.hasOwn(parameters, 'pixelBinning'), false);
 
     assert.equal(await syncEntry.count(), 0);
     await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
