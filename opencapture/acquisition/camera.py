@@ -17,6 +17,8 @@ class ResolvedCamera:
     synchronizer_output: int | None = None
     expected_frames: int = 0
     roi: dict | None = None
+    gain_db: float = 0
+    sensor_binning: bool = False
 
     @classmethod
     def from_record(cls, record):
@@ -25,6 +27,8 @@ class ResolvedCamera:
             serial=record['serial'],
             profile=parse_profile_record('cameraProfiles', record['profile']),
             pixel_format=record['pixel_format'],
+            gain_db=record.get('gain_db', 0),
+            sensor_binning=record.get('sensor_binning', False),
             exposure_us=record['exposure_us'],
             trigger_input=record['trigger_input'],
             trigger_edge=record['trigger_edge'],
@@ -40,6 +44,8 @@ class ResolvedCamera:
             'serial': self.serial,
             'profile': self.profile.as_record(),
             'pixel_format': self.pixel_format,
+            'gain_db': self.gain_db,
+            'sensor_binning': self.sensor_binning,
             'exposure_us': self.exposure_us,
             'trigger_input': self.trigger_input,
             'trigger_edge': self.trigger_edge,

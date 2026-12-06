@@ -16,15 +16,18 @@ from filelock import Timeout
 from ..profiles.definitions import PROFILE_TYPES
 from ..validation import (
     ACQUISITION_DEFAULTS,
+    OUTPUT_FIELDS,
     SETTINGS,
     ProjectError,
     acquisition_settings,
     camera_exposure,
+    check_camera_output,
     camera_roi,
     catalog_index,
     object_fields,
     saved_acquisition_settings,
     saved_camera_exposure,
+    saved_camera_output,
     settings_changes,
 )
 from .assignments import (
@@ -191,10 +194,12 @@ def camera_files(folder, cameras, reader=read_record):
             message = f'{slot}.json does not match the assigned camera.'
             raise ProjectError(message, 409)
 
-        object_fields(record, (*identity, 'roi', 'exposureUs'), ('roi',))
+        allowed = (*identity, 'roi', 'exposureUs', 'pixelBinning', *OUTPUT_FIELDS)
+        object_fields(record, allowed, ('roi',))
         if 'exposureUs' in record:
             camera_exposure(record['exposureUs'], f'{slot} exposure')
         camera_roi(record['roi'], slot)
+        check_camera_output(slot, saved_camera_output(record, {}))
         records[slot] = record
 
     return records
@@ -228,6 +233,7 @@ def write_camera_files(folder, before, after, rollback):
 def _camera_file(camera, profile, record):
     return {
         **camera,
+        **saved_camera_output(record, profile),
         'roi': record.get('roi'),
         'exposureUs': saved_camera_exposure(record, profile),
     }
@@ -426,6 +432,12 @@ class ProjectStore:
 
         definitions = self._definitions(folder, project)
         try:
+            # Ignore retired capabilities in memory, including snapshots
+            # that may later be saved back to project.json.
+            for catalog in (definitions, project.get('setupRecords', {})):
+                for profile in catalog.get('cameraProfiles', []):
+                    profile.pop('pixelBinning', None)
+
             stored = with_saved_records(definitions, project)
             ids = catalog_index(stored)
             settings = {key: project[key] for key in SETTINGS}
@@ -483,9 +495,22 @@ class ProjectStore:
 
         return workspace, catalog_index(catalog)
 
-    def load(self, identifier):
+    def _cached_inventory(self):
+        # snapshot() starts discovery when the cache is empty.
+        latest = getattr(self.inventory, 'latest', None)
+        if not self.demo and isinstance(latest, dict):
+            return latest
+
+        return {'devices': [], 'cameraDevices': [], 'issues': []}
+
+    def load(self, identifier, *, discover=False):
         with self.lock, self._locked_folder(identifier) as folder:
-            workspace, _ = self._records(identifier, folder)
+            inventory = None if discover else self._cached_inventory()
+            workspace, _ = self._records(
+                identifier,
+                folder,
+                inventory=inventory,
+            )
 
         return _workspace_record(workspace)
 
@@ -623,7 +648,7 @@ class ProjectStore:
 
             self._publish(stage, destination, identifier)
 
-        return self.load(identifier)
+        return self.load(identifier, discover=True)
 
     def create(self, body):
         object_fields(body, (*SETTINGS, 'rootId', 'creationId', 'parent'), ('name',))
@@ -649,7 +674,7 @@ class ProjectStore:
         with self.lock:
             exists = any(data['id'] == identifier for _, data in self._locations(identifier))
             if exists:
-                workspace = self.load(identifier)
+                workspace = self.load(identifier, discover=True)
                 if workspace['project'].get('creationFingerprint') != fingerprint:
                     name = workspace['project']['name']
                     message = (
@@ -692,11 +717,8 @@ class ProjectStore:
         # The selected directory can also be opened by an instance with a different capture root.
         with self.lock, self._locked_folder(identifier) as folder:
             inventory = None
-            if section in ('acquisition', 'roi') and not self.demo:
-                # snapshot() starts discovery when the cache is empty.
-                inventory = getattr(self.inventory, 'latest', None)
-                if not isinstance(inventory, dict):
-                    inventory = {'devices': [], 'cameraDevices': [], 'issues': []}
+            if section in ('acquisition', 'roi'):
+                inventory = self._cached_inventory()
 
             workspace, ids = self._records(identifier, folder, inventory=inventory)
             project = workspace['project']
@@ -739,7 +761,7 @@ class ProjectStore:
                 }
             elif section == 'roi':
                 fields = ('slot', 'deviceId', 'bounds', 'exposureUs')
-                object_fields(changes, fields, fields)
+                object_fields(changes, (*fields, *OUTPUT_FIELDS), fields)
                 for camera in project['cameras']:
                     if (camera.slot, camera.device_id) == (
                         changes['slot'], changes['deviceId']
@@ -754,20 +776,46 @@ class ProjectStore:
                     f'{camera.slot} exposure',
                     profile,
                 )
+                record = {**before.get(camera.slot, {}), **changes}
+                output = saved_camera_output(record, profile)
+                check_camera_output(camera.slot, output, profile)
+
+                # Keep the profile used to validate this choice available
+                # when exporting or reopening without the shared library.
+                saved = project.setdefault('setupRecords', {})
+                profiles = saved.setdefault('cameraProfiles', [])
+                snapshot = dict(profile)
+                snapshot.pop('archived', None)
+                profiles[:] = [
+                    row for row in profiles if row['id'] != camera.profile_id
+                ]
+                profiles.append(snapshot)
+
                 after[camera.slot] = {
                     **camera.as_record(),
+                    **output,
                     'roi': camera_roi(changes['bounds'], camera.slot),
                     'exposureUs': exposure,
                 }
             else:
+                previous = {}
+                if section == 'cameras':
+                    for camera in project['cameras']:
+                        old = ids['cameraProfiles'][camera.profile_id]
+                        record = before.get(camera.slot, {})
+                        previous[camera.device_id] = {
+                            **record,
+                            **saved_camera_output(record, old),
+                        }
+
                 self._update_assignment(identifier, folder, section, workspace, ids, body)
                 if section == 'cameras':
-                    previous = {
-                        row['deviceId']: row for row in before.values()
-                    }
                     after = {}
                     for camera in project['cameras']:
-                        record = previous.get(camera.device_id, {})
+                        record = previous.get(
+                            camera.device_id,
+                            {'bitDepth': 'Mono8'},
+                        )
                         profile = ids['cameraProfiles'][camera.profile_id]
                         assigned = _camera_file(
                             camera.as_record(),

@@ -8,6 +8,35 @@ const bounds = [
     ['yEnd', 'Y end']
 ];
 
+function parameter(title, control, resetValue) {
+    const section = region(title);
+    section.classList.add('oc-camera-parameter');
+    control.setAttribute('aria-label', title);
+
+    function reset() {
+        if (control.type === 'checkbox') {
+            control.checked = resetValue;
+        } else {
+            control.value = resetValue;
+        }
+
+        if (!control.disabled) {
+            control.focus();
+        }
+    }
+
+    if (control.type === 'checkbox') {
+        const label = element('label', 'oc-camera-choice');
+        label.append(control, '2×2');
+        section.append(label);
+    } else {
+        section.append(control);
+    }
+
+    section.append(button('Reset', reset));
+    return section;
+}
+
 export async function showRegion(workspace, slot, save, trigger) {
     const camera = workspace.project.cameras.find(
         function matchesSlot(row) {
@@ -24,21 +53,39 @@ export async function showRegion(workspace, slot, save, trigger) {
         }
     );
     const defaultExposure = profile.defaultExposureUs ?? 300;
-    const {roi, exposureUs} = workspace.cameraFiles[slot];
+    const record = workspace.cameraFiles[slot];
+    const {roi, exposureUs} = record;
     const dialog = await createDialog(`Camera Parameters · ${slot}`, 'roi', trigger);
-    const exposureSection = region('Exposure (µs)');
-    const exposureHeader = element('div', 'oc-roi-header');
-    const exposureTitle = exposureSection.querySelector('h3');
-    exposureTitle.id = 'camera-exposure-title';
-    exposureHeader.append(exposureTitle, button('Reset', resetExposure));
-
     const exposure = input(exposureUs, 'number');
-    exposure.setAttribute('aria-labelledby', exposureTitle.id);
     exposure.min = Math.max(1, Math.ceil(profile.minExposureUs ?? 1));
-    exposure.max = Math.min(1000000, Math.floor(profile.maxExposureUs ?? 1000000));
+    if (profile.maxExposureUs !== null && profile.maxExposureUs !== undefined) {
+        exposure.max = Math.floor(profile.maxExposureUs);
+    }
     exposure.step = '1';
     exposure.required = true;
-    exposureSection.append(exposureHeader, exposure);
+
+    const depth = element('select');
+    const formats = profile.bitDepths ?? ['Mono8', profile.bitDepth ?? 'Mono8'];
+    for (const format of new Set(formats)) {
+        depth.add(new Option(format, format));
+    }
+
+    if (!formats.includes(record.bitDepth)) {
+        const unavailable = new Option(`${record.bitDepth} (unsupported)`, record.bitDepth);
+        unavailable.disabled = true;
+        depth.add(unavailable);
+    }
+    depth.value = record.bitDepth;
+
+    const gain = input(record.gainDb, 'number');
+    gain.min = profile.minGainDb ?? 0;
+    gain.max = profile.maxGainDb ?? 0;
+    gain.step = 'any';
+    gain.required = true;
+
+    const sensor = input('', 'checkbox');
+    sensor.checked = record.sensorBinning;
+    sensor.disabled = !profile.sensorBinning;
 
     const grid = element('div', 'oc-two-columns');
     const controls = {};
@@ -56,12 +103,14 @@ export async function showRegion(workspace, slot, save, trigger) {
 
     const hint = 'Coordinates start at zero in the top-left corner. Leave all four blank for the full frame.';
     section.append(header, grid, element('p', 'oc-message', hint));
-    dialog.body.append(element('p', 'oc-message', camera.deviceId), exposureSection, section);
-
-    function resetExposure() {
-        exposure.value = defaultExposure;
-        exposure.focus();
-    }
+    dialog.body.append(
+        element('p', 'oc-message', camera.deviceId),
+        parameter('Exposure (µs)', exposure, defaultExposure),
+        parameter('Bit Depth', depth, 'Mono8'),
+        parameter('Gain (dB)', gain, 0),
+        parameter('Sensor Binning', sensor, false),
+        section
+    );
 
     function clearRegion() {
         for (const control of Object.values(controls)) {
@@ -72,7 +121,14 @@ export async function showRegion(workspace, slot, save, trigger) {
 
     async function saveParameters() {
         if (!exposure.validity.valid) {
-            throw new Error(`${slot} · Exposure (µs) must be a whole number from ${exposure.min} to ${exposure.max}.`);
+            const range = exposure.max
+                ? `from ${exposure.min} to ${exposure.max}`
+                : `of at least ${exposure.min}`;
+            throw new Error(`${slot} · Exposure (µs) must be a whole number ${range}.`);
+        }
+
+        if (!gain.validity.valid) {
+            throw new Error(`${slot} · Gain (dB) must be from ${gain.min} to ${gain.max}.`);
         }
 
         const values = {};
@@ -92,6 +148,9 @@ export async function showRegion(workspace, slot, save, trigger) {
             slot,
             deviceId: camera.deviceId,
             exposureUs: exposure.valueAsNumber,
+            bitDepth: depth.value,
+            gainDb: gain.valueAsNumber,
+            sensorBinning: sensor.checked,
             bounds: Object.keys(values).length ? values : null
         };
         await save('roi', draft);

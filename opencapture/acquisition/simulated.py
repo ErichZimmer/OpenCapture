@@ -15,14 +15,16 @@ from .sequence import finite_waveform
 
 
 def simulated_region(camera):
+    # The two-pixel test pattern bottoms out at one output pixel.
+    size = 1 if camera.get('sensor_binning') else 2
     roi = camera.get('roi')
     if roi is None:
-        return 0, 0, 2, 2
+        return 0, 0, size, size
 
     for axis in ('x', 'y'):
-        if roi[axis + 'End'] > 2:
+        if roi[axis + 'End'] > size:
             slot = camera['alias']
-            raise ValueError(f'{slot}: {axis.upper()} end exceeds 2.')
+            raise ValueError(f'{slot}: {axis.upper()} end exceeds {size}.')
 
     return roi['xStart'], roi['yStart'], roi['xEnd'], roi['yEnd']
 
@@ -33,6 +35,9 @@ class SimulatedCamera:
         self.slot = camera['alias']
         self.serial = camera['serial']
         self.bits = int(camera['pixel_format'].removeprefix('Mono'))
+        gain_db = max(-120, min(120, camera.get('gain_db', 0)))
+        self.binned = camera.get('sensor_binning', False)
+        self.gain = 10 ** (gain_db / 20)
         self.region = simulated_region(camera)
         self.order = 0
         self.armed = False
@@ -74,7 +79,9 @@ class SimulatedCamera:
         peak = (1 << self.bits) - 1
         sample = sample_index + 1
         x, y, right, bottom = self.region
-        pattern = (int(self.slot[3:]), sample & peak, self.order & peak, peak)
+        first = sample & peak if self.binned else int(self.slot[3:])
+        pattern = (first, sample & peak, self.order & peak, peak)
+        pattern = [min(peak, round(n * self.gain)) for n in pattern]
         pixels = np.array(
             [
                 [pattern[2 * row + col] for col in range(x, right)]

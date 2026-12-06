@@ -77,8 +77,16 @@ class PatternCamera(CameraAdapter):
         self.pixel_format = pixel_format
         self.dtype = np.dtype('uint8' if pixel_format == 'Mono8' else 'uint16')
 
+    def _check_gain(self, gain_db):
+        type(self).last_gain = gain_db
+
+    def _enable_sensor_binning(self):
+        self.factor = 2
+
     def _check_resolution(self):
-        return 16, 16
+        type(self).last_factor = self.factor
+        size = 16 // self.factor
+        return size, size
 
     def _check_roi(self, roi, resolution):
         self.size = resolution
@@ -108,6 +116,7 @@ class PatternCamera(CameraAdapter):
         return PatternStream(self, assignment, roles)
 
     def connect(self, assignment):
+        self.factor = 1
         self.events.append(('open', assignment.get('device_id')))
         self.exposure_us = 300
 

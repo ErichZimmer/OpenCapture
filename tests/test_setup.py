@@ -21,6 +21,7 @@ class SetupTests(unittest.TestCase):
         self.base = Path(temp.name)
         self.detected = {"devices": [], "cameraDevices": [], "issues": []}
         self.inventory = Mock()
+        self.inventory.latest = self.detected
         self.inventory.snapshot.side_effect = lambda refresh=False: copy.deepcopy(self.detected)
         self.client = self.application()
 
@@ -131,6 +132,26 @@ class SetupTests(unittest.TestCase):
             'acA2500-60um': ('genicam', 95, 17),
             'a2a1920-160umBAS': ('genicam', 65, 17),
         })
+
+        limits = {
+            'camera-aca2500-60um': (1_000_000, 60, 12, False),
+            'camera-a2a1920-160umbas': (10_000_000, 164, 48, True),
+        }
+        for row in cameras:
+            maximum, fps, gain, sensor = limits[row['id']]
+            self.assertEqual(row['minExposureUs'], 100)
+            self.assertEqual(row['defaultExposureUs'], 300)
+            self.assertEqual(row['maxExposureUs'], maximum)
+            self.assertEqual(row['maxFrameRateHz'], fps)
+            self.assertEqual(row['minGainDb'], 0)
+            self.assertEqual(row['maxGainDb'], gain)
+            self.assertEqual(row['sensorBinning'], sensor)
+            self.assertNotIn('pixelBinning', row)
+            formats = ['Mono8', 'Mono10']
+            if row['id'] == 'camera-a2a1920-160umbas':
+                formats.append('Mono12')
+            self.assertEqual(row['bitDepths'], formats)
+
         sync, = library['profiles']
         self.assertEqual(sync['name'], 'OpenSync')
         self.assertEqual(sync['adapter'], 'opensync')

@@ -897,6 +897,14 @@ class _Run:
                 self.fault(f'{camera.slot} drain failed: {error}')
                 self.match_through = self.matched
 
+    def pending_exposure_seconds(self):
+        pending = (
+            camera.assignment.exposure_us
+            for camera in self.cameras
+            if camera.received < camera.expected
+        )
+        return max(pending, default=0) / 1_000_000
+
     def observe_execution(self, frames_received=False):
         previous = self.status
         try:
@@ -928,7 +936,12 @@ class _Run:
         execution_ended = self.started or stopped
         if status == 'ABORTED' or (status == 'IDLE' and execution_ended):
             if self.terminal_drain_deadline is None:
-                self.terminal_drain_deadline = monotonic() + self.controller.drain_timeout
+                grace = self.controller.drain_timeout
+                if status == 'IDLE' and not stopped:
+                    # OpenSync can finish while the last shutter is open.
+                    grace += self.pending_exposure_seconds()
+
+                self.terminal_drain_deadline = monotonic() + grace
             self.terminal = True
         elif status not in (None, 'IDLE') and not (active or aborting):
             self.fault(f'Unexpected synchronizer status: {status}')
@@ -948,6 +961,12 @@ class _Run:
             self.transition('Draining')
 
         transfer_deadline = monotonic() + self.controller.drain_timeout
+        if self.terminal_drain_deadline is not None:
+            transfer_deadline = max(
+                transfer_deadline,
+                self.terminal_drain_deadline,
+            )
+
         deadline = transfer_deadline
         if any(getattr(camera.stream, 'finish_by', None) for camera in self.cameras):
             # FrameStart has no live edge counter. Give the SDK a bounded
@@ -1028,7 +1047,13 @@ class _Run:
         )
 
     def monitor(self):
-        start_deadline = monotonic() + self.controller.start_timeout
+        # A frame can be the only start evidence if OpenSync finishes
+        # between polls. Leave the start timeout available for transfer.
+        start_deadline = (
+            monotonic()
+            + self.controller.start_timeout
+            + self.pending_exposure_seconds()
+        )
         completion_deadline = None
         terminal_deadline = None
 

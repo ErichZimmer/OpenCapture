@@ -1,3 +1,4 @@
+import math
 import tempfile
 import time
 from collections import deque
@@ -8,7 +9,15 @@ from PIL import Image
 
 from ..calibration.rig import SynchronizationLost
 from ..validation import ProjectError
-from .camera import DEFAULT_DRAIN_TIMEOUT, CameraAdapter, Frame, StreamEvent
+from .camera import (
+    DEFAULT_DRAIN_TIMEOUT,
+    CameraAdapter,
+    Frame,
+    StreamEvent,
+    sensor_requested,
+)
+
+BINNING_AXES = ('BinningHorizontal', 'BinningVertical')
 
 
 class PylonCamera:
@@ -18,6 +27,7 @@ class PylonCamera:
         self.camera = None
         self.folder = None
         self.snapshot = None
+        self.reset_sensor = None
 
     def _attach(self, *, camera_events):
         factory = self.pylon.TlFactory.GetInstance()
@@ -82,11 +92,21 @@ class PylonCamera:
             if self.snapshot is not None:
                 if not self.camera.IsOpen():
                     self.camera.Open()
+
+                # Restore full dimensions before replaying a saved ROI.
+                if self.reset_sensor is not None:
+                    self.reset_sensor(self.camera)
+
                 self.pylon.FeaturePersistence.Load(
                     str(self.snapshot),
                     self.camera.GetNodeMap(),
                     True,
                 )
+
+                # Some snapshots include the binning factors themselves.
+                if self.reset_sensor is not None:
+                    self.reset_sensor(self.camera)
+                    self.reset_sensor = None
                 self.snapshot = None
         except Exception as error:
             # The transport can fail before pylon reports removal.
@@ -114,6 +134,7 @@ class BaslerStream:
         *,
         camera=None,
     ):
+        sensor_requested(assignment)
         self.slot = assignment['alias']
         self.serial = assignment['serial']
         self.assignment = assignment
@@ -211,6 +232,7 @@ class BaslerStream:
             self.connection = PylonCamera(self.pylon, self.serial)
             self.camera = self.connection.open()
             adapter = GenICamAdapter()
+            adapter.connection = self.connection
             adapter.camera = self.camera
             adapter.configure_output(self.assignment)
 
@@ -513,6 +535,127 @@ class GenICamAdapter(CameraAdapter):
             feature.SetValue(pixel_format)
         if feature.Value != pixel_format:
             raise ValueError(f'PixelFormat did not accept {pixel_format}.')
+
+    def _feature(self, name, value, *, verify=False):
+        node = self.camera.GetNodeMap().GetNode(name)
+        if node is None:
+            raise ValueError(f'{name} is unavailable.')
+        try:
+            if not verify and node.Value != value:
+                node.SetValue(value)
+            if node.Value != value:
+                raise ValueError(f'read back {node.Value!r}')
+        except Exception as error:
+            raise ValueError(f'{name}={value}: {error}') from error
+
+    def _check_gain(self, gain_db):
+        nodes = self.camera.GetNodeMap()
+        auto = nodes.GetNode('GainAuto')
+        if auto is not None:
+            self._feature('GainAuto', 'Off')
+
+        gain = nodes.GetNode('Gain')
+        if gain is None:
+            if gain_db != 0:
+                raise ValueError('Manual Gain is unavailable.')
+            return
+        if not gain.Min <= gain_db <= gain.Max:
+            message = f'{gain_db} dB outside {gain.Min} to {gain.Max} dB.'
+            raise ValueError(message)
+
+        if gain.Value != gain_db:
+            gain.SetValue(gain_db)
+        if auto is not None:
+            self._feature('GainAuto', 'Off', verify=True)
+
+        # Float nodes may quantize without advertising an increment.
+        step = 0.1
+        if not hasattr(gain, 'HasInc') or gain.HasInc():
+            increment = getattr(gain, 'Inc', None)
+            if increment and math.isfinite(increment) and increment > 0:
+                step = increment
+        actual = gain.Value
+        if not math.isclose(actual, gain_db, abs_tol=step / 2 + 1e-6):
+            raise ValueError(f'{gain_db} dB read back {actual} dB.')
+
+    def _select_sensor(self):
+        selector = self.camera.GetNodeMap().GetNode('BinningSelector')
+        if selector is None or not self._readable(selector):
+            raise ValueError('BinningSelector is unavailable or unreadable.')
+        if 'Sensor' not in selector.Symbolics:
+            raise ValueError('The Sensor stage is unavailable.')
+
+        self._feature('BinningSelector', 'Sensor')
+
+    @staticmethod
+    def _readable(node):
+        if hasattr(node, 'IsValid') and not node.IsValid():
+            return False
+        if hasattr(node, 'IsAvailable') and not node.IsAvailable():
+            return False
+        if hasattr(node, 'IsReadable'):
+            return node.IsReadable()
+
+        # Older pypylon returns raw GenApi nodes instead of parameters.
+        from pypylon import genicam
+
+        return genicam.IsAvailable(node) and genicam.IsReadable(node)
+
+    def _set_factors(self, factor):
+        nodes = self.camera.GetNodeMap()
+        axes = [nodes.GetNode(name) for name in BINNING_AXES]
+        if any(node is None or not self._readable(node) for node in axes):
+            raise ValueError('Sensor Binning needs both axes.')
+
+        # Own cleanup before a factor or mode write can partially succeed.
+        if factor == 2:
+            self.connection.reset_sensor = self._reset_sensor
+
+        if any(node.Value != factor for node in axes):
+            # A previous crop can obstruct changing the factors.
+            self._check_resolution()
+            for size in ('Width', 'Height'):
+                self._set_dimension(size, getattr(self.camera, size).Min)
+
+            for axis in BINNING_AXES:
+                self._feature(axis, factor)
+
+        for axis in BINNING_AXES:
+            self._feature(axis, factor, verify=True)
+
+    def _sensor_sum(self, *, verify=False):
+        nodes = self.camera.GetNodeMap()
+        for axis in BINNING_AXES:
+            name = axis + 'Mode'
+            mode = nodes.GetNode(name)
+            # Ace 2 sensor binning is fixed to Sum without mode nodes.
+            if mode is None:
+                continue
+            if hasattr(mode, 'IsValid') and not mode.IsValid():
+                continue
+            self._feature(name, 'Sum', verify=verify)
+
+    def _enable_sensor_binning(self):
+        self._select_sensor()
+        self._set_factors(2)
+        self._sensor_sum()
+
+    def _verify_binning(self):
+        self._feature('BinningSelector', 'Sensor', verify=True)
+        for axis in BINNING_AXES:
+            self._feature(axis, 2, verify=True)
+        self._sensor_sum(verify=True)
+
+    def _reset_sensor(self, camera):
+        # Cleanup may have reattached the same serial after a disconnect.
+        self.camera = camera
+        try:
+            self._select_sensor()
+            self._set_factors(1)
+        except Exception as error:
+            serial = self.connection.serial
+            message = f'{serial}: cannot restore 1×1 Sensor Binning: {error}'
+            raise RuntimeError(message) from error
 
     def _set_dimension(self, name, value):
         try:

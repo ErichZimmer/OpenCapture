@@ -3,6 +3,7 @@ from ..validation import (
     DEFAULT_EXPOSURE_US,
     MAX_PROFILE_CHANNELS,
     ProjectError,
+    camera_capabilities,
     camera_exposure,
     check_trigger_limits,
     object_fields,
@@ -149,7 +150,19 @@ def _synchronizer_profile(payload, identifier, name, adapter):
 
 
 def _camera_profile(payload, identifier, name, adapter, reading):
-    fields = ('name', 'adapter', 'triggerInput', 'bitDepth', *CAMERA_VALUES)
+    fields = (
+        'name',
+        'adapter',
+        'triggerInput',
+        'bitDepth',
+        'bitDepths',
+        'minGainDb',
+        'maxGainDb',
+        'sensorBinning',
+        *CAMERA_VALUES,
+    )
+    if reading:
+        fields += ('pixelBinning',)
     object_fields(payload, fields, ('adapter',))
     _check_numbers(payload, CAMERA_VALUES)
     _check_limits(payload, 'minExposureUs', 'maxExposureUs')
@@ -169,10 +182,7 @@ def _camera_profile(payload, identifier, name, adapter, reading):
         None if reading else payload,
     )
 
-    depth = payload.get('bitDepth', 'Mono8')
-    if depth not in ('Mono8', 'Mono10', 'Mono12'):
-        raise ProjectError('Choose Mono8, Mono10 or Mono12 for Bit depth.')
-
+    capabilities = camera_capabilities(payload, writing=not reading)
     pin = payload.get('triggerInput')
     if 'triggerInput' in payload and (
         type(pin) is not int or not 0 <= pin <= 7
@@ -184,7 +194,7 @@ def _camera_profile(payload, identifier, name, adapter, reading):
         name=name,
         adapter=adapter,
         trigger_input=pin,
-        bit_depth=depth,
+        **capabilities,
         trigger_delay_us=payload.get('triggerDelayUs'),
         trigger_jitter_us=payload.get('triggerJitterUs'),
         exposure_jitter_us=payload.get('exposureJitterUs'),

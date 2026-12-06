@@ -49,12 +49,14 @@ from .validation import (
     ProjectError,
     camera_identity,
     camera_exposure,
+    check_camera_output,
     camera_roi,
     catalog_index,
     object_fields,
     check_internal_rate,
     read_acquisition_settings,
     saved_camera_exposure,
+    saved_camera_output,
     settings_changes,
 )
 
@@ -415,7 +417,6 @@ def _cameras(rows, files):
     fields = (
         'alias',
         'serial',
-        'pixel_format',
         'exposure_us',
         'trigger_input',
         'trigger_edge',
@@ -426,7 +427,14 @@ def _cameras(rows, files):
     serials = {}
     devices = set()
     for row in rows:
-        object_fields(row, (*fields, 'device_id', 'roi'), fields)
+        optional = (
+            'device_id',
+            'roi',
+            'pixel_format',
+            'gain_db',
+            'sensor_binning',
+        )
+        object_fields(row, (*fields, *optional), fields)
         alias = row['alias']
         if alias not in CAMERA_SLOTS or alias in aliases:
             raise ProjectError('Choose unique slots cam0–cam7.')
@@ -451,9 +459,22 @@ def _cameras(rows, files):
             raise ProjectError('Provide distinct device IDs for cameras sharing a serial.')
         serials[identity] = selector
 
-        if row['pixel_format'] not in PIXEL_FORMATS:
-            raise ProjectError('Choose an unpacked monochrome pixel format.')
-        exposure = camera_exposure(row['exposure_us'], f'{alias} exposure')
+        output = {
+            'bitDepth': row.get('pixel_format', 'Mono8'),
+            'gainDb': row.get('gain_db', 0),
+            'sensorBinning': row.get('sensor_binning', False),
+        }
+        if output['bitDepth'] not in PIXEL_FORMATS:
+            message = f'{alias}: choose an unpacked monochrome pixel format.'
+            raise ProjectError(message)
+        settings = profile.as_record()
+        check_camera_output(alias, output, settings, legacy_yaml=True)
+        exposure = camera_exposure(
+            row['exposure_us'],
+            f'{alias} exposure',
+            settings,
+        )
+
         line = _text(row['trigger_input'], 'camera trigger input')
         if not re.fullmatch(r'Line[0-9]+', line):
             raise ProjectError('Choose a numbered camera trigger input.')
@@ -466,7 +487,9 @@ def _cameras(rows, files):
             profile=profile,
             device_id=selector,
             roi=camera_roi(row.get('roi'), alias),
-            pixel_format=row['pixel_format'],
+            pixel_format=output['bitDepth'],
+            gain_db=output['gainDb'],
+            sensor_binning=output['sensorBinning'],
             exposure_us=exposure,
             trigger_input=line,
             trigger_edge=row['trigger_edge'],
@@ -623,13 +646,20 @@ def saved_camera_serial(device):
 
 
 def camera_assignment(slot, device, profile, records):
+    profile = dict(profile)
+    profile.pop('pixelBinning', None)
+    record = records.get(slot, {})
+    output = saved_camera_output(record, profile)
+    check_camera_output(slot, output, profile)
+
     camera = {
         'alias': slot,
         'serial': saved_camera_serial(device),
         'profile': profile,
-        'pixel_format': profile.get('bitDepth', 'Mono8'),
+        'pixel_format': output['bitDepth'],
+        'gain_db': output['gainDb'],
+        'sensor_binning': output['sensorBinning'],
     }
-    record = records.get(slot, {})
     camera['exposure_us'] = saved_camera_exposure(record, profile)
     roi = record.get('roi')
     if roi is not None:
@@ -665,7 +695,13 @@ def saved_synchronizer_selector(device, adapter):
 
 
 def _project_document(
-    folder, project, ids, destination, start, on_overtrigger,
+    folder,
+    project,
+    ids,
+    destination,
+    start,
+    on_overtrigger,
+    camera_slot,
 ):
     assignments = read_camera_assignments(project['cameras'], ids)
     sync = read_synchronizer_assignment(
@@ -690,6 +726,8 @@ def _project_document(
     )
 
     cameras = []
+    if camera_slot is not None:
+        assignments = [row for row in assignments if row.slot == camera_slot]
     records = camera_files(folder, assignments, _saved_record)
     for assignment in assignments:
         device = ids['cameraDevices'][assignment.device_id]
@@ -816,6 +854,7 @@ def project_experiment(
     *,
     synchronizer_profiles=(),
     camera_profiles=(),
+    camera_slot=None,
 ):
     folder = outside_state(folder, app_data_root())
     project = _saved_record(contained_path(folder, 'project.json'))
@@ -872,6 +911,7 @@ def project_experiment(
             destination,
             start,
             on_overtrigger,
+            camera_slot,
         )
     except (AttributeError, KeyError, TypeError, IndexError) as error:
         raise ProjectError(f'Invalid saved project setup: {error}') from error

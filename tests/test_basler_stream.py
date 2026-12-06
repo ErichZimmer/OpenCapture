@@ -28,10 +28,22 @@ class Feature:
         self.Value = value
         self.Symbolics = choices
 
+    def IsReadable(self):
+        return True
+
     def SetValue(self, value):
         if self.Symbolics and value not in self.Symbolics:
             raise ValueError(f'Unsupported value {value}')
         self.Value = value
+
+
+class UnreadableSelector:
+    def IsReadable(self):
+        return False
+
+    @property
+    def Symbolics(self):
+        raise AssertionError('Cannot read selector choices.')
 
 
 class BaslerStreamTests(unittest.TestCase):
@@ -87,6 +99,199 @@ class BaslerStreamTests(unittest.TestCase):
         stream = BaslerStream(self.assignment, ('A', 'B'), self.sdk)
         self.addCleanup(stream.close)
         return stream
+
+    def binning_nodes(self, *, sensor=True):
+        camera = self.camera
+        stages = {}
+        for name in (('Region1', 'Sensor') if sensor else ('Region1',)):
+            stages[name] = {
+                'BinningHorizontal': Feature(1),
+                'BinningVertical': Feature(1),
+            }
+        for axis in ('Horizontal', 'Vertical'):
+            stages['Region1'][f'Binning{axis}Mode'] = Feature('Sum')
+
+        selector = Feature('Region1', tuple(stages))
+        gain = Feature(2)
+        gain.Min, gain.Max, gain.Inc = 0, 12, 0.1
+        nodes = {'GainAuto': Feature('Continuous'), 'Gain': gain}
+        nodes['BinningSelector'] = selector if sensor else UnreadableSelector()
+
+        def get_node(name):
+            return nodes.get(name, stages[selector.Value].get(name))
+
+        camera.GetNodeMap.return_value.GetNode.side_effect = get_node
+
+        class Size(Feature):
+            Min = Inc = 1
+
+            def __init__(self, axis):
+                super().__init__(40)
+                self.axis = axis
+
+            @property
+            def Max(self):
+                size = 64
+                for stage in stages.values():
+                    size //= stage[self.axis].Value
+                return size
+
+        camera.Width = Size('BinningHorizontal')
+        camera.Height = Size('BinningVertical')
+        camera.OffsetX.Value = 8
+        return nodes, stages
+
+    def assert_no_binning_lookups(self):
+        lookup = self.camera.GetNodeMap.return_value.GetNode
+        names = [call.args[0] for call in lookup.call_args_list]
+        self.assertFalse(any(name.startswith('Binning') for name in names))
+
+    def enable_sensor(self):
+        self.assignment.update(
+            profile={'sensorBinning': True},
+            sensor_binning=True,
+        )
+
+    def test_sensor_sum_then_unbinned_capture(self):
+        nodes, stages = self.binning_nodes()
+        sensor = stages['Sensor']
+        for axis in ('Horizontal', 'Vertical'):
+            sensor[f'Binning{axis}Mode'] = Feature('Average')
+
+        self.enable_sensor()
+        self.assignment.update(gain_db=4.25)
+        stream = self.open()
+        stream.arm()
+        self.assertEqual(nodes['BinningSelector'].Value, 'Sensor')
+        self.assertEqual(self.camera.Width.Value, 32)
+        self.assertEqual(self.camera.Height.Value, 32)
+        self.assertEqual(self.camera.OffsetX.Value, 0)
+        self.assertEqual(nodes['GainAuto'].Value, 'Off')
+        self.assertEqual(nodes['Gain'].Value, 4.25)
+        self.assertEqual(self.camera.PixelFormat.Value, 'Mono12')
+        for axis in ('BinningHorizontal', 'BinningVertical'):
+            self.assertEqual(sensor[axis].Value, 2)
+            self.assertEqual(sensor[axis + 'Mode'].Value, 'Sum')
+            self.assertEqual(stages['Region1'][axis].Value, 1)
+
+        stream.close()
+        for axis in ('BinningHorizontal', 'BinningVertical'):
+            self.assertEqual(sensor[axis].Value, 1)
+
+        self.camera.GetNodeMap.return_value.GetNode.reset_mock()
+        nodes['BinningSelector'] = UnreadableSelector()
+        self.assignment['sensor_binning'] = False
+        stream = self.open()
+        stream.arm()
+        self.assertEqual(self.camera.Width.Value, 64)
+        self.assertEqual(self.camera.Height.Value, 64)
+        stream.close()
+        self.assert_no_binning_lookups()
+
+    def test_rejected_gain_without_binning(self):
+        nodes, _ = self.binning_nodes(sensor=False)
+        adapter = GenICamAdapter()
+        adapter.camera = self.camera
+        self.assignment['gain_db'] = 2.03
+        with patch.object(nodes['Gain'], 'SetValue'):
+            adapter.configure_output(self.assignment)
+            self.assignment['gain_db'] = 3
+            with self.assertRaisesRegex(RuntimeError, 'cam7.*Gain.*read back'):
+                adapter.configure_output(self.assignment)
+
+        self.assignment['gain_db'] = 13
+        with self.assertRaisesRegex(RuntimeError, 'cam7.*Gain.*outside'):
+            adapter.configure_output(self.assignment)
+        self.assert_no_binning_lookups()
+
+    def test_unsupported_request_is_rejected_before_open(self):
+        self.assignment.update(
+            profile={'sensorBinning': False},
+            sensor_binning=True,
+        )
+        with self.assertRaisesRegex(ProjectError, 'cam7.*Sensor Binning'):
+            self.open().arm()
+        self.factory.EnumerateDevices.assert_not_called()
+
+    def test_unavailable_sensor_never_uses_other_stage(self):
+        nodes, _ = self.binning_nodes(sensor=False)
+        self.enable_sensor()
+        unavailable = UnreadableSelector()
+        unavailable.IsAvailable = lambda: False
+        unavailable.IsReadable = lambda: True
+        for selector in (
+            None,
+            UnreadableSelector(),
+            unavailable,
+            Feature('Region1', ('Region1',)),
+        ):
+            nodes['BinningSelector'] = selector
+            stream = self.open()
+            message = 'cam7.*123.*Sensor Binning.*unavailable'
+            with self.assertRaisesRegex(RuntimeError, message):
+                stream.arm()
+            stream.close()
+
+        self.camera.StartGrabbing.assert_not_called()
+        lookup = self.camera.GetNodeMap.return_value.GetNode
+        names = [call.args[0] for call in lookup.call_args_list]
+        self.assertNotIn('BinningHorizontal', names)
+
+    def test_partial_change_and_failed_reset_can_retry(self):
+        _, stages = self.binning_nodes()
+        self.enable_sensor()
+        horizontal = stages['Sensor']['BinningHorizontal']
+        vertical = stages['Sensor']['BinningVertical']
+        stream = self.open()
+        with (
+            patch.object(vertical, 'SetValue', side_effect=OSError('write')),
+            self.assertRaisesRegex(RuntimeError, 'cam7.*Vertical.*write'),
+        ):
+            stream.arm()
+        self.assertEqual(horizontal.Value, 2)
+        self.camera.StartGrabbing.assert_not_called()
+
+        with (
+            patch.object(horizontal, 'SetValue'),
+            self.assertRaisesRegex(RuntimeError, '123.*restore 1×1'),
+        ):
+            stream.close()
+        stream.close()
+        self.assertEqual((horizontal.Value, vertical.Value), (1, 1))
+
+    def test_output_changes_cannot_silently_disable_binning(self):
+        _, stages = self.binning_nodes()
+        self.enable_sensor()
+        sensor = stages['Sensor']
+        feature = self.camera.PixelFormat
+
+        def set_format(value):
+            feature.Value = value
+            sensor['BinningVertical'].Value = 1
+
+        stream = self.open()
+        with (
+            patch.object(feature, 'SetValue', set_format),
+            self.assertRaisesRegex(RuntimeError, 'cam7.*Vertical.*read back'),
+        ):
+            stream.arm()
+        stream.close()
+        self.assertEqual(sensor['BinningHorizontal'].Value, 1)
+        self.camera.StartGrabbing.assert_not_called()
+
+    def test_binned_roi_failure_restores_both_axes(self):
+        _, stages = self.binning_nodes()
+        self.enable_sensor()
+        self.assignment['roi'] = {
+            'xStart': 4, 'yStart': 1, 'xEnd': 33, 'yEnd': 9,
+        }
+        stream = self.open()
+        with self.assertRaisesRegex(RuntimeError, 'cam7.*X end exceeds 32'):
+            stream.arm()
+        stream.close()
+        self.camera.StartGrabbing.assert_not_called()
+        for axis in ('BinningHorizontal', 'BinningVertical'):
+            self.assertEqual(stages['Sensor'][axis].Value, 1)
 
     def test_camera_increments_readback_and_full_frame(self):
         self.camera.Width.Min = 4
@@ -564,15 +769,21 @@ class BaslerStreamTests(unittest.TestCase):
                 self.assertEqual(self.camera.Close.call_count, int(not borrowed))
 
     def test_calibration_uses_assigned_frame_start_stream_and_drains(self):
+        self.check_calibration(sensor=True)
+
+    def test_aca_calibration_never_looks_up_binning_nodes(self):
+        self.check_calibration(sensor=False)
+        self.assert_no_binning_lookups()
+
+    def check_calibration(self, sensor):
         self.sdk.CameraEventHandler = object
         self.camera.CounterEventSource = Feature('FrameStart', ['FrameStart'])
         self.camera.EventSelector = Feature('FrameStartOvertrigger')
         self.camera.EventSelector.Symbolics = ['FrameStartOvertrigger']
         self.camera.EventNotification = Feature('Off')
-        self.camera.GetNodeMap.return_value.GetNode.side_effect = {
-            'EventSelector': self.camera.EventSelector,
-        }.get
-        self.camera.PixelFormat.Value = 'Mono12'
+        nodes, stages = self.binning_nodes(sensor=sensor)
+        nodes['EventSelector'] = self.camera.EventSelector
+        self.camera.PixelFormat.Value = 'Mono8'
         self.camera.ExposureTime.Value = 300
         self.camera.ExposureTime.Min = 10
         self.camera.ExposureTime.Max = 1000
@@ -599,9 +810,13 @@ class BaslerStreamTests(unittest.TestCase):
                 'cameraDevices': [{'id': device, 'serial': '123'}],
                 'cameraProfiles': [{
                     'id': 'ace',
+                    'name': 'a2A1920-160umBAS' if sensor else 'acA2500-60um',
                     'adapter': 'genicam',
                     'triggerInput': 2,
-                    'bitDepth': 'Mono12',
+                    'bitDepths': ['Mono8', 'Mono10'],
+                    'minGainDb': 0,
+                    'maxGainDb': 12,
+                    'sensorBinning': sensor,
                 }],
                 'devices': [{'id': detected['id'], 'serial': 'S123'}],
                 'profiles': [{'id': 'sync', 'adapter': 'opensync'}],
@@ -627,13 +842,32 @@ class BaslerStreamTests(unittest.TestCase):
             'opencapture.adapters.opensync.scan_opensync',
             return_value=([detected], []),
         ))
-        workspace['cameraFiles'] = {'cam0': {'exposureUs': 400}}
+        workspace['cameraFiles'] = {
+            'cam0': {
+                'exposureUs': 400,
+                'bitDepth': 'Mono10',
+                'gainDb': 3.5,
+                'sensorBinning': sensor,
+                'roi': {'xStart': 15, 'yStart': 15, 'xEnd': 16, 'yEnd': 16},
+            },
+        }
         rig = hardware_rig_factory()(workspace)
         rig.open()
         self.assertFalse(port.is_open)
 
         self.addCleanup(rig.close)
+        result = Mock()
+        result.GrabSucceeded.return_value = True
+        result.Array = np.array([[500]], dtype=np.uint16)
+        self.camera.GrabOne.return_value = nullcontext(result)
+        self.assertEqual(rig.preview(device).getpixel((0, 0)), 500)
+        self.assertEqual(self.camera.PixelFormat.Value, 'Mono10')
+        self.assertEqual(nodes['Gain'].Value, 3.5)
+        for stage in stages.values():
+            self.assertEqual(stage['BinningHorizontal'].Value, 1)
         rig.start('timed', 5)
+        if sensor:
+            self.assertEqual(stages['Sensor']['BinningHorizontal'].Value, 2)
         self.assertEqual(self.camera.TriggerSource.Value, 'Line2')
         self.assertEqual(self.camera.WaitForFrameTriggerReady.call_count, 2)
         self.assertEqual(port.values[':PULS0:BCO'], '0')
@@ -641,7 +875,7 @@ class BaslerStreamTests(unittest.TestCase):
         self.assertEqual(port.values[':PULS2:STAT'], '1')
 
         packets = []
-        for count, pixel in ((81, 4095), (82, 500)):
+        for count, pixel in ((81, 1023), (82, 500)):
             result = Mock()
             result.GrabSucceeded.return_value = True
             result.Array = np.array([[pixel]], dtype=np.uint16)
@@ -658,13 +892,16 @@ class BaslerStreamTests(unittest.TestCase):
         identity, frames = rig.next_group()
         self.assertEqual(identity, '1/1')
         self.assertEqual(frames[device]['exposureUs'], 400)
-        self.assertEqual(frames[device]['image'].getpixel((0, 0)), 4095)
+        self.assertEqual(frames[device]['image'].getpixel((0, 0)), 1023)
         ((identity, frames),) = list(rig.finish_groups())
         self.assertEqual(identity, '1/2')
         self.assertEqual(frames[device]['image'].getpixel((0, 0)), 500)
 
         rig.stop()
         rig.stop()
+        for stage in stages.values():
+            self.assertEqual(stage['BinningHorizontal'].Value, 1)
+            self.assertEqual(stage['BinningVertical'].Value, 1)
         self.assertFalse(port.is_open)
         self.assertEqual(self.camera.ExposureTime.Value, 300)
         self.camera.AcquisitionStop.Execute.assert_called_once()
@@ -674,11 +911,11 @@ class BaslerStreamTests(unittest.TestCase):
         self.assertEqual(self.camera.ExposureTime.Value, 400)
         self.assertEqual(port.values[':PULS0:TRIG:MOD'], 'TRIG')
         result.ChunkCounterValue.SetValue(90)
-        result.Array[0, 0] = 1200
+        result.Array[0, 0] = 900
         packets.append(result)
         identity, frames = rig.next_group()
         self.assertEqual(identity, '2/1')
-        self.assertEqual(frames[device]['image'].getpixel((0, 0)), 1200)
+        self.assertEqual(frames[device]['image'].getpixel((0, 0)), 900)
 
         rig.close()
         self.assertEqual(self.camera.ExposureTime.Value, 300)

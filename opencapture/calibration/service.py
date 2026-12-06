@@ -3,17 +3,33 @@ import math
 import threading
 import time
 from bisect import bisect_right
+from fractions import Fraction
 from uuid import UUID
 
 from filelock import Timeout
 
+from ..acquisition.sequence import check_camera_interval
 from ..host import capture_host_lock
-from ..profiles.definitions import current_trigger_profile
+from ..profiles.definitions import current_trigger_profile, parse_profile_record
 from ..validation import ProjectError, check_internal_rate, object_fields
 from .dataset import CalibrationDataset
 from .rig import FixtureRig, SynchronizationLost
 
 LOG = logging.getLogger(__name__)
+
+
+def check_timed_cameras(workspace, rate):
+    interval_us = Fraction(1_000_000) / Fraction(str(rate))
+    profiles = {
+        row['id']: row for row in workspace['opensync']['cameraProfiles']
+    }
+    for camera in workspace['project']['cameras']:
+        record = profiles[camera['profileId']].copy()
+        record.pop('archived', None)
+        profile = parse_profile_record('cameraProfiles', record)
+        slot = camera['slot']
+        exposure = workspace['cameraFiles'][slot]['exposureUs']
+        check_camera_interval(profile, exposure, interval_us)
 
 
 def number(value, label, low, high):
@@ -397,8 +413,7 @@ class CalibrationService:
         self.units = units
         self._remember_capture_settings()
 
-    def _refresh_camera_settings(self):
-        current = self.projects.load(self.owner[0])
+    def _refresh_camera_settings(self, current):
         previous = self.workspace
         cameras = previous['project']['cameras']
         if current['project']['cameras'] != cameras:
@@ -456,6 +471,7 @@ class CalibrationService:
         if not self.rig.cameras or not self.sync_assigned:
             raise ProjectError('Assign cameras and a synchronizer before acquisition.', 409)
 
+        current = self.projects.load(self.owner[0])
         self.rate = None
         if mode == 'timed':
             rate = number(
@@ -470,12 +486,13 @@ class CalibrationService:
             profiles = self.projects.library.read()['profiles']
             profile = current_trigger_profile(self.profile, profiles)
             check_internal_rate(profile, rate)
+            check_timed_cameras(current, rate)
             self.rate = rate
 
         self.capture_history = [(0, self._retained_pose())]
 
         try:
-            self._refresh_camera_settings()
+            self._refresh_camera_settings(current)
             self.rig.start(mode, self.rate)
         except Exception as error:
             self._fault(error)
@@ -503,7 +520,8 @@ class CalibrationService:
             device = camera['deviceId']
             if self.state == 'idle':
                 try:
-                    self._refresh_camera_settings()
+                    current = self.projects.load(self.owner[0])
+                    self._refresh_camera_settings(current)
                     return self.rig.preview(device)
                 except Exception as error:
                     self.state = 'fault'

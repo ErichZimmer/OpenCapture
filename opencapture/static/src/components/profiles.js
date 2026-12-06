@@ -25,9 +25,14 @@ function numericControl(value, key, placeholder = '—') {
         control.step = '1';
         if (key === 'defaultExposureUs') {
             control.required = true;
-            control.max = '1000000';
             control.value = value ?? 300;
         }
+    }
+
+    if (key.endsWith('GainDb')) {
+        control.removeAttribute('min');
+        control.required = true;
+        control.value = value ?? 0;
     }
 
     control.placeholder = placeholder;
@@ -67,13 +72,28 @@ function section(title, fields, profile, className = 'oc-two-columns') {
     return block;
 }
 
+function capability(label, key, enabled) {
+    const control = input(label, 'checkbox');
+    control.dataset.key = key;
+    control.checked = enabled;
+    control.disabled = label === 'Mono8';
+
+    const choice = element('label', 'oc-camera-choice');
+    choice.append(control, label);
+    return choice;
+}
+
 function cameraDetails(profile, adapters) {
-    const depth = document.createElement('select');
-    depth.dataset.key = 'bitDepth';
+    const depth = region('Bit Depth');
+    const formats = profile.bitDepths ?? [profile.bitDepth];
     for (const format of ['Mono8', 'Mono10', 'Mono12']) {
-        depth.add(new Option(format, format));
+        const enabled = format === 'Mono8' || formats.includes(format);
+        depth.append(capability(format, 'bitDepths', enabled));
     }
-    depth.value = profile.bitDepth ?? 'Mono8';
+
+    const binning = region('2×2 Binning');
+    const sensor = capability('Sensor Binning', 'sensorBinning', profile.sensorBinning);
+    binning.append(sensor);
 
     const triggerInput = document.createElement('select');
     triggerInput.dataset.key = 'triggerInput';
@@ -85,7 +105,8 @@ function cameraDetails(profile, adapters) {
 
     return [
         adapterField(adapters, profile.adapter),
-        field('Bit depth', depth),
+        depth,
+        binning,
         field('Trigger input', triggerInput),
         section(
             'Measured timing',
@@ -102,6 +123,8 @@ function cameraDetails(profile, adapters) {
         section(
             'Camera limits',
             [
+                ['minGainDb', 'Minimum gain (dB)'],
+                ['maxGainDb', 'Maximum gain (dB)'],
                 ['minExposureUs', 'Minimum exposure (µs)'],
                 ['maxExposureUs', 'Maximum exposure (µs)'],
                 ['defaultExposureUs', 'Default exposure (µs)'],
@@ -325,6 +348,13 @@ function readFields(form) {
             if (control.value !== '') {
                 target.triggerInput = Number(control.value);
             }
+        } else if (control.dataset.key === 'bitDepths') {
+            target.bitDepths ??= [];
+            if (control.checked) {
+                target.bitDepths.push(control.value);
+            }
+        } else if (control.type === 'checkbox') {
+            target[control.dataset.key] = control.checked;
         } else if (control.type === 'number') {
             target[control.dataset.key] = control.value === '' ? null : control.valueAsNumber;
         } else {

@@ -20,6 +20,8 @@ SETTINGS = {
     'notes': 16000,
 }
 
+CAMERA_FORMATS = ('Mono8', 'Mono10', 'Mono12')
+OUTPUT_FIELDS = ('bitDepth', 'gainDb', 'sensorBinning')
 DEFAULT_EXPOSURE_US = 300
 ACQUISITION_DEFAULTS = AcquisitionSettings().as_record()
 
@@ -259,6 +261,9 @@ def catalog_index(definitions):
                 message = 'Missing flashlamp oscillator definitions in the device catalog.'
                 raise ProjectError(message, 409)
 
+    for profile in definitions['cameraProfiles']:
+        camera_capabilities(profile)
+
     for camera in definitions['cameraDevices']:
         for key in ('vendor', 'model'):
             if camera.get(key) is not None and not isinstance(camera[key], str):
@@ -407,8 +412,8 @@ def camera_identity(device):
 
 
 def camera_exposure(value, label, profile=None):
-    if type(value) is not int or not 1 <= value <= 1_000_000:
-        raise ProjectError(f'{label} must be 1–1,000,000 whole µs.')
+    if type(value) is not int or value < 1:
+        raise ProjectError(f'{label} must be positive whole µs.')
 
     if profile is not None:
         low = profile.get('minExposureUs')
@@ -427,6 +432,102 @@ def check_device_exposure(slot, value, limits):
     low, high = limits
     if not low <= value <= high:
         message = f'{slot} exposure must be between {low} and {high} µs.'
+        raise ProjectError(message)
+
+
+def gain_value(value, label):
+    if type(value) not in (int, float) or not abs(value) <= float_info.max:
+        raise ProjectError(f'{label} must be a finite number in dB.')
+
+    return value
+
+
+def camera_capabilities(payload, *, writing=False):
+    depth = payload.get('bitDepth')
+    if 'bitDepth' in payload and depth not in CAMERA_FORMATS:
+        raise ProjectError('Choose Mono8, Mono10 or Mono12 for Bit depth.')
+
+    formats = None
+    if 'bitDepths' in payload:
+        choices = payload['bitDepths']
+        if (
+            not isinstance(choices, list)
+            or 'Mono8' not in choices
+            or any(item not in CAMERA_FORMATS for item in choices)
+            or len(set(choices)) != len(choices)
+        ):
+            message = 'Select Mono8 and optionally Mono10 and Mono12.'
+            raise ProjectError(message)
+
+        formats = tuple(item for item in CAMERA_FORMATS if item in choices)
+    elif writing:
+        formats = ('Mono8',)
+        if depth and depth != 'Mono8':
+            formats += (depth,)
+
+    if ('minGainDb' in payload) != ('maxGainDb' in payload):
+        raise ProjectError('Specify both gain limits in dB.')
+    low = gain_value(payload.get('minGainDb', 0), 'Minimum gain')
+    high = gain_value(payload.get('maxGainDb', 0), 'Maximum gain')
+    if low > high:
+        raise ProjectError('Minimum gain cannot exceed maximum gain.')
+
+    if type(payload.get('sensorBinning', False)) is not bool:
+        raise ProjectError('sensorBinning must be true or false.')
+
+    return {
+        'bit_depth': depth,
+        'bit_depths': formats,
+        'min_gain_db': low,
+        'max_gain_db': high,
+        'sensor_binning': payload.get('sensorBinning', False),
+    }
+
+
+def saved_camera_output(record, profile):
+    return {
+        'bitDepth': record.get('bitDepth', profile.get('bitDepth', 'Mono8')),
+        'gainDb': record.get('gainDb', 0),
+        'sensorBinning': record.get('sensorBinning', False),
+    }
+
+
+def check_camera_output(slot, output, profile=None, *, legacy_yaml=False):
+    depth = output['bitDepth']
+    if not isinstance(depth, str):
+        raise ProjectError(f'{slot}: Bit Depth must be a format name.')
+    gain = gain_value(output['gainDb'], f'{slot} Gain')
+    check_sensor_binning(slot, output['sensorBinning'], profile)
+
+    # Allow a saved choice to be displayed even after capabilities change.
+    if profile is None:
+        return
+
+    formats = profile.get('bitDepths')
+    if formats is None:
+        # Older YAML specified the output independently of the profile.
+        formats = ('Mono8', profile.get('bitDepth', 'Mono8'))
+        if legacy_yaml:
+            formats = (*CAMERA_FORMATS, 'Mono16')
+
+    if depth not in formats:
+        message = f'{slot}: unsupported Bit Depth {depth!r} in this profile.'
+        raise ProjectError(message)
+
+    low = profile.get('minGainDb', 0)
+    high = profile.get('maxGainDb', 0)
+    if not low <= gain <= high:
+        raise ProjectError(f'{slot}: Gain must be {low} to {high} dB.')
+
+
+def check_sensor_binning(slot, enabled, profile):
+    if type(enabled) is not bool:
+        raise ProjectError(f'{slot}: sensorBinning must be true or false.')
+
+    if not enabled or profile is None:
+        return
+    if profile.get('sensorBinning') is not True:
+        message = f'{slot}: profile does not support Sensor Binning.'
         raise ProjectError(message)
 
 

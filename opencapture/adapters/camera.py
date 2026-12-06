@@ -9,7 +9,19 @@ from typing import Protocol, Self
 import numpy as np
 from PIL import Image
 
+from ..validation import check_sensor_binning
+
 DEFAULT_DRAIN_TIMEOUT = 5.0
+
+
+def sensor_requested(assignment):
+    enabled = assignment.get('sensor_binning', False)
+    if enabled is False:
+        return False
+
+    profile = assignment.get('profile') or {}
+    check_sensor_binning(assignment['alias'], enabled, profile)
+    return enabled
 
 
 @dataclass(frozen=True)
@@ -97,10 +109,10 @@ class CameraAdapter(ABC):
     must leave the camera idle. The controller owns the stream before it
     calls arm() and closes it even after a partially completed arm.
 
-    While open, configure_output selects the format, measures full
-    resolution and applies the ROI. Streams borrow that device until
-    closed. Session exit restores temporary settings. close() must
-    support retry after incomplete cleanup.
+    While open, configure_output applies binning, format and gain,
+    measures effective resolution and applies the ROI. Streams borrow
+    that device until closed. Session exit restores temporary settings.
+    close() must support retry after incomplete cleanup.
     """
 
     @classmethod
@@ -135,15 +147,37 @@ class CameraAdapter(ABC):
         Apply and verify the crop, or the full frame when cleared.
         """
 
+    def _enable_sensor_binning(self):
+        raise ValueError('Sensor Binning is unavailable on this adapter.')
+
+    def _check_gain(self, gain_db):
+        if gain_db != 0:
+            raise ValueError('This adapter does not support manual gain.')
+
+    def _verify_binning(self):
+        pass
+
     def configure_output(self, assignment):
         slot = assignment['alias']
-        field = 'Bit depth'
+        sensor = sensor_requested(assignment)
+        field = 'Sensor Binning'
         try:
+            if sensor:
+                self._enable_sensor_binning()
+
+            field = 'Bit depth'
             self._check_bit_depth(assignment['pixel_format'])
 
             field = 'Region of interest'
             resolution = self._check_resolution()
             self._check_roi(assignment.get('roi'), resolution)
+
+            field = 'Gain'
+            self._check_gain(assignment.get('gain_db', 0))
+
+            if sensor:
+                field = 'Sensor Binning'
+                self._verify_binning()
 
             field = 'Bit depth'
             if self.pixel_format != assignment['pixel_format']:
@@ -154,6 +188,7 @@ class CameraAdapter(ABC):
 
     @contextmanager
     def open(self, assignment: dict) -> Iterator[Self]:
+        sensor_requested(assignment)
         try:
             self.connect(assignment)
             yield self
