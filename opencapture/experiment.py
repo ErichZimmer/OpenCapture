@@ -335,6 +335,9 @@ def _capture(value):
         raise ProjectError('Choose a software or physical run start.')
 
     settings = ACQUISITION_DEFAULTS.copy()
+    if value['mode'] == 'autocorrelation':
+        settings['interframeUs'] = 60
+
     for field, key in CAPTURE_SETTINGS.items():
         if field in value:
             settings[key] = value[field]

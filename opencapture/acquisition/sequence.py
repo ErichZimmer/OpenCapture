@@ -46,19 +46,32 @@ def _validation_period(capture, cameras, laser):
     return Fraction(1_000_000) / _exact_number(frequency)
 
 
+@dataclass(frozen=True, slots=True)
+class _ShutterWindow:
+    earliest_open: int | Fraction
+    latest_open: int | Fraction
+    earliest_close: int | Fraction
+    latest_close: int | Fraction
+
+
 def _shutter_window(exposure, profile):
     delay = _exact_number(profile.trigger_delay_us)
     trigger_jitter = _exact_number(profile.trigger_jitter_us)
     exposure_jitter = _exact_number(profile.exposure_jitter_us)
+    earliest_open = max(0, delay - trigger_jitter)
     latest_open = delay + trigger_jitter
-    earliest_close = max(0, delay - trigger_jitter) + exposure - exposure_jitter
-    latest_close = latest_open + exposure + exposure_jitter
-    return latest_open, earliest_close, latest_close
+
+    return _ShutterWindow(
+        earliest_open=earliest_open,
+        latest_open=latest_open,
+        earliest_close=earliest_open + exposure - exposure_jitter,
+        latest_close=latest_open + exposure + exposure_jitter,
+    )
 
 
 def camera_recovery_us(exposure_us, profile):
-    _, _, latest_close = _shutter_window(exposure_us, profile)
-    return latest_close + _exact_number(profile.blind_time_us)
+    window = _shutter_window(exposure_us, profile)
+    return window.latest_close + _exact_number(profile.blind_time_us)
 
 
 def check_camera_interval(profile, exposure_us, interval_us):
@@ -119,14 +132,22 @@ def _pair_offsets(cameras, spacing, width):
     midpoint = delay + exposure + Fraction(gap, 2)
     first = midpoint - Fraction(spacing + width, 2)
     for camera in cameras:
-        opening, close, _ = _shutter_window(exposure, camera.profile)
+        window = _shutter_window(exposure, camera.profile)
         for start in (first, first + spacing - interval):
-            if start < opening or start + width > close:
+            if (
+                start < window.latest_open
+                or start + width > window.earliest_close
+            ):
                 message = 'The light pulses must fit in every camera exposure.'
                 raise ProjectError(message)
 
-        if gap < _exact_number(camera.profile.blind_time_us):
-            raise ProjectError('The shutter gap must allow camera recovery.')
+        available = interval + window.earliest_open - window.latest_close
+        if available < _exact_number(camera.profile.blind_time_us):
+            message = (
+                f'The shutter gap for {camera.alias} must allow camera '
+                'recovery after accounting for jitter.'
+            )
+            raise ProjectError(message)
 
     offsets = _recorded_offsets(0, [interval, first, first + spacing])
     if offsets is None:
@@ -139,8 +160,8 @@ def _check_camera_period(camera, capture, period, interval):
     remaining = period - spacing
     exposure = camera.exposure_us
     profile = camera.profile
-    _, _, close = _shutter_window(exposure, profile)
-    if close > remaining:
+    window = _shutter_window(exposure, profile)
+    if window.latest_close > remaining:
         raise ProjectError('The exposures exceed the sample period.')
     if capture.sample_count == 1:
         return
@@ -358,8 +379,8 @@ def plan_sequence(capture, cameras, opensync):
             for camera in cameras
         ]
         window = (
-            max(start for start, _, _ in windows),
-            min(end for _, end, _ in windows),
+            max(row.latest_open for row in windows),
+            min(row.earliest_close for row in windows),
         )
         offsets = _light_offsets(spacing, durations, window)
         triggers = {0: mode}

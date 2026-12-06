@@ -139,6 +139,25 @@ class ExperimentTests(unittest.TestCase):
         with self.assertRaisesRegex(ProjectError, 'sample period'):
             self.resolve()
 
+    def test_yaml_omitted_interframe_time_follows_capture_mode(self):
+        camera = self.document['cameras'][0]
+        profiles = read_record(SAMPLES / 'opensync.json')['cameraProfiles']
+        camera['profile'] = profiles[0]
+        camera['exposure_us'] = 100
+        capture = self.document['capture']
+        del capture['interframe_us']
+
+        for mode, spacing, edges in (
+            ('autocorrelation', 60, [17, 18, 77, 78]),
+            ('double_exposure_ab', 100, [99, 100, 199, 200]),
+        ):
+            with self.subTest(mode=mode):
+                capture['mode'] = mode
+                plan = self.resolve().as_dict()
+                self.assertEqual(plan['capture']['interframe_us'], spacing)
+                diode = plan['sequence']['pulse_params']['channel_1']
+                self.assertEqual(diode['data'], [t / 1e6 for t in edges])
+
     def test_sample_events_and_counts_on_each_camera_output(self):
         extra = copy.deepcopy(self.document['cameras'][0])
         extra.update(alias='cam0', serial='42')

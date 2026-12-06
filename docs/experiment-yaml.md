@@ -80,8 +80,9 @@ For autocorrelation, select `autocorrelation` and set `interframe_us: 60`
 to put the second pulse inside the 300 µs exposure.
 
 **Interframe time (µs)** (`interframe_us`) is the separation Δt between
-light pulse centers. The resolved sequence records it as
-`programmed_illumination_separation_us`. In Double Exposure,
+light pulse centers. If omitted from YAML, it defaults to 100 µs for
+Double Exposure and 60 µs for Autocorrelation. The resolved sequence
+records it as `programmed_illumination_separation_us`. In Double Exposure,
 `programmed_ab_spacing_us` records the separate camera trigger interval.
 These are requested values. Measured timing requires bench evidence.
 
@@ -91,8 +92,9 @@ exposure E (`exposure_us`) and minimum shutter gap G
 zero if applicable. Relative to trigger A, trigger B occurs at E + G.
 The shutters open at D and D + E + G. Light pulse centers fall at
 D + E + G/2 ± Δt/2. Each pulse must fit entirely within its shutter
-window, including any trigger and exposure jitter. The gap must allow
-the specified blind time.
+window, including any trigger and exposure jitter. The time from the
+latest possible close of shutter A to the earliest possible opening of
+shutter B must cover each camera's specified blind time.
 
 For example, with D = 20, E = 100 and G = 60 µs, triggers occur at
 0 and 160 µs. The shutters span 20–120 and 180–280 µs.

@@ -97,6 +97,27 @@ class PairTimingTests(unittest.TestCase):
             self.plan()
         self.plan(interframe_us=82)
 
+    def test_pair_recovery_uses_worst_case_shutter_gap(self):
+        for delay, jitter, available, rejected in (
+            (0, 0, 55, 60),
+            (20, 2, 51, 52),
+            (0, 2, 53, 54),
+        ):
+            with self.subTest(delay=delay, jitter=jitter):
+                self.camera['profile']['triggerDelayUs'] = delay
+                self.peer['profile'] = {
+                    **self.camera['profile'],
+                    'triggerJitterUs': jitter,
+                    'exposureJitterUs': 5,
+                    'blindTimeUs': rejected,
+                }
+                with self.assertRaisesRegex(ProjectError, 'recovery'):
+                    self.plan(interframe_us=100)
+
+                self.peer['profile']['blindTimeUs'] = available
+                _, channels = self.plan(interframe_us=100)
+                self.assertEqual(channels[2], [0, 1e-6, 160e-6, 161e-6])
+
     def test_flashlamp_optical_events_and_electrical_edges(self):
         capture = self.document['capture']
         capture['interframe_us'] = 60
