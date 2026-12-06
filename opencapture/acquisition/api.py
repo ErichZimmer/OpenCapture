@@ -21,7 +21,11 @@ from PIL import Image
 from ..adapters.registry import selected_synchronizer
 from ..adapters.synchronizer import SynchronizerOpenError
 from ..dataset import open_dataset_input
-from ..experiment import load_project_plan
+from ..experiment import (
+    load_project_plan,
+    project_experiment,
+    resolve_acquisition,
+)
 from ..host import capture_host_lock, start_device_operation
 from ..projects.folders import safe_child
 from ..projects.store import write_record
@@ -253,6 +257,32 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
             pending_apply.finish()
 
         pending_apply = None
+
+    @api.get('/timing')
+    def requested_timing(project):
+        # capture_project also creates the output folder. Inspection only
+        # needs the manifest lock and the same saved setup and profiles.
+        with projects.lock, projects._locked_folder(project) as folder:
+            saved, catalog = projects._project_data(project, folder)
+            library = plan_profiles()
+            document = project_experiment(
+                folder,
+                destination=None,
+                synchronizer_profiles=library['profiles'],
+                camera_profiles=library['cameraProfiles'],
+            )
+            plan = resolve_acquisition(document)
+
+        sequence = plan['sequence']
+        return jsonify(
+            revision=saved['revision'],
+            outputs=plan['opensync']['outputs'],
+            functions=catalog['outputFunctions'],
+            clock_params=sequence['clock_params'],
+            pulse_params=sequence['pulse_params'],
+            warm_up_triggers=plan['capture']['warm_up_triggers'] or 0,
+            trigger_skips=plan['capture']['trigger_skips'] or 0,
+        )
 
     @api.post('/apply/cleanup')
     def cleanup_apply(project):

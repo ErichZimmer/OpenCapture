@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const {randomUUID} = require('node:crypto');
+const {createHash, randomUUID} = require('node:crypto');
 const path = require('node:path');
 const {chromium} = require('playwright');
 
@@ -797,6 +797,108 @@ async function verifyRestoredFocusCamera(page) {
     await focus.waitFor({state: 'detached'});
 }
 
+async function verifyTiming(page, origin) {
+    const vendor = origin + '/static/vendor/';
+    const manifest = await (await page.request.get(vendor + 'manifest.sha256')).text();
+    for (const name of ['ChartLibrary.js', 'uPlot.iife.min.js', 'uPlot.min.css', 'uPlot.LICENSE.txt']) {
+        const response = await page.request.get(vendor + 'uPlot/' + name);
+        assert.equal(response.status(), 200);
+        const hash = createHash('sha256').update(await response.body()).digest('hex');
+        assert.ok(manifest.includes(`${hash}  uPlot/${name}`));
+    }
+
+    await page.evaluate(
+        async function observeChart() {
+            const {default: load} = await import('/static/vendor/uPlot/ChartLibrary.js');
+            window.originalChart = await load();
+            window.uPlot = new Proxy(
+                window.originalChart,
+                {
+                    construct: function captureChart(Chart, args) {
+                        window.chart = new Chart(...args);
+                        return window.chart;
+                    }
+                }
+            );
+        }
+    );
+
+    const reply = page.waitForResponse('**/capture/timing');
+    await page.getByRole('button', {name: /^Utilities$/}).click();
+    await page.getByRole('menuitem', {name: 'Visualize Timing'}).click();
+    const timing = await (await reply).json();
+    const dialog = page.locator('html-import.oc-timing');
+    await dialog.locator('canvas').waitFor();
+    const [axis, ...rows] = await page.evaluate(
+        function plottedValues() {
+            return window.chart.data;
+        }
+    );
+    assert.equal(rows.length, timing.outputs.length);
+    for (const [index, levels] of rows.entries()) {
+        const edges = [];
+        for (let i = 1; i < axis.length; i++) {
+            if (levels[i] !== levels[i - 1]) {
+                edges.push(axis[i]);
+            }
+        }
+        const pulse = timing.pulse_params[`channel_${index + 1}`];
+        const expected = pulse.data.map(
+            function toMicroseconds(time) {
+                return time * 1e6;
+            }
+        );
+        assert.deepEqual(edges, expected);
+    }
+
+    const period = timing.clock_params.period * 1e6;
+    assert.ok(axis.at(-1) < period);
+    await dialog.getByLabel('Used channels only').check();
+    const labels = dialog.locator('.oc-timing-row strong');
+    assert.deepEqual(await labels.allTextContents(), [
+        'Channel 1', 'Channel 2', 'Channel 3', 'Channel 4', 'Channel 5'
+    ]);
+    await dialog.getByLabel('Full period').check();
+    const end = await page.evaluate(
+        function extent() {
+            return window.chart.data[0].at(-1);
+        }
+    );
+    assert.equal(end, period);
+
+    await dialog.getByLabel('Cursor A (µs)').fill('1.25');
+    await dialog.getByLabel('Cursor B (µs)').fill('4.75');
+    assert.match(await dialog.locator('output').innerText(), /3\.5 µs/);
+    const overlay = dialog.locator('.u-over');
+    const bounds = await overlay.boundingBox();
+    await page.mouse.move(bounds.x + 12, bounds.y + (bounds.height * 0.9));
+    await dialog.getByText(/Leading .*Trailing .*Trigger width/).waitFor();
+
+    const size = page.viewportSize();
+    await page.setViewportSize({
+        width: 700,
+        height: 700
+    });
+    await page.waitForFunction(
+        function chartResized() {
+            return window.chart.width < 700;
+        }
+    );
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({state: 'detached'});
+    await page.setViewportSize(size);
+    const destroyed = await page.evaluate(
+        function restoreChart() {
+            const removed = window.chart.root.parentElement === null;
+            window.uPlot = window.originalChart;
+            delete window.originalChart;
+            delete window.chart;
+            return removed;
+        }
+    );
+    assert.ok(destroyed);
+}
+
 async function verifyInstalledWorkspace(url) {
     const target = new URL(url);
     assert.equal(target.hostname, '127.0.0.1');
@@ -849,6 +951,10 @@ async function verifyInstalledWorkspace(url) {
         const saved = await page.request.get(projectUrl);
         const project = (await saved.json()).project;
         assert.equal(project.acquisition.onOvertrigger, 'continue');
+
+        await closePiv(page);
+        await verifyTiming(page, target.origin);
+        await openPiv(page);
 
         const start = page.getByRole('button', {name: 'Start Capture', exact: true});
         await verifyLostCaptureStart(page, start);

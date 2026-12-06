@@ -152,6 +152,85 @@ class SynchronizerContractTests(unittest.TestCase):
         self.assertEqual(self.vendor.events[-1], ('close',))
         self.assertEqual(self.response(self.client.get(url + '/capture/current')), {})
 
+    def test_requested_timing_matches_load_without_device_access(self):
+        self.enterContext(patch(
+            'opencapture.acquisition.hardware.selected_camera',
+            return_value=PatternCamera,
+        ))
+        url, workspace = self.create_project()
+        folder = Path(workspace['projectPath'])
+        manifest = folder / 'project.json'
+        project = json.loads(manifest.read_bytes())
+        library = self.response(self.client.get('/api/profiles'))
+        self.response(self.client.put(
+            '/api/profiles/cameraProfiles/bench-camera',
+            json={
+                'revision': library['revision'],
+                'profile': {
+                    'name': 'Bench camera',
+                    'adapter': 'genicam',
+                    'triggerInput': 1,
+                    'triggerDelayUs': 2.25,
+                },
+            },
+        ))
+
+        for external in (False, True):
+            with self.subTest(external=external):
+                if external:
+                    project['synchronizer']['trigger'] = 'falling'
+                    project['acquisition'].update(
+                        triggerMode='triggered',
+                        triggerDelayUs=12,
+                        repetitionFrequencyHz=None,
+                        triggerSkips=2,
+                        warmUpTriggers=3,
+                    )
+                    manifest.write_text(json.dumps(project), encoding='utf-8')
+
+                images = folder / 'images'
+                if images.exists():
+                    images.rmdir()
+                stale = folder / 'synchronizer-timing.json'
+                stale.write_bytes(b'stale')
+                original = manifest.read_bytes()
+                self.vendor.events.clear()
+                with patch.object(self.inventory, 'snapshot') as discover:
+                    reply = self.client.get(url + '/capture/timing')
+                timing = self.response(reply)
+                discover.assert_not_called()
+                self.assertEqual(self.vendor.events, [])
+                self.assertFalse(images.exists())
+                self.assertEqual(manifest.read_bytes(), original)
+                self.assertEqual(stale.read_bytes(), b'stale')
+
+                clock = timing['clock_params']
+                pulses = timing['pulse_params']
+                self.assertEqual(len(timing['outputs']), 10)
+                self.assertEqual(timing['outputs'][9], 'camera-0')
+                self.assertFalse(pulses['channel_2']['state'])
+                self.assertEqual(pulses['channel_2']['data'], [])
+                offset = 12 if external else 0
+                self.assertEqual(pulses['channel_10']['data'], [
+                    offset / 1e6,
+                    (offset + 1) / 1e6,
+                ])
+                self.assertEqual(pulses['channel_1']['data'], [
+                    (offset + 2.25) / 1e6,
+                    (offset + 3.25) / 1e6,
+                ])
+                if external:
+                    self.assertEqual(clock['trigger_edge'], 'FALL')
+                    self.assertEqual(timing['warm_up_triggers'], 3)
+                    self.assertEqual(timing['trigger_skips'], 2)
+
+                result = self.response(self.client.post(
+                    url + '/capture/apply',
+                    json={'revision': project['revision']},
+                ))
+                self.assertTrue(result['ready'], result)
+                self.assertIn(('load', clock, pulses), self.vendor.events)
+
     def test_calibration_uses_the_registered_adapter(self):
         _, workspace = self.create_project()
         wiring = {

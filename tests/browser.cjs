@@ -197,6 +197,61 @@ async function verifyTriggerLimits(page, projectFile) {
     assert.equal(saved.acquisition.repetitionFrequencyHz, 19);
 }
 
+async function verifyExternalTiming(page) {
+    const timing = {
+        clock_params: {
+            trigger_mode: 'TRIG',
+            trigger_edge: 'FALL',
+            period: 12e-6
+        },
+        warm_up_triggers: 2,
+        trigger_skips: 1,
+        outputs: ['camera-0', 'unassigned', 'diode-1'],
+        functions: [],
+        pulse_params: {
+            channel_1: {
+                state: true,
+                data: [3e-6, 4e-6]
+            },
+            channel_2: {
+                state: false,
+                data: []
+            },
+            channel_3: {
+                state: true,
+                data: [3.25e-6, 3.75e-6, 8.25e-6, 8.75e-6]
+            }
+        }
+    };
+    await page.route(
+        '**/capture/timing',
+        async function serveExternalSequence(route) {
+            await route.fulfill({json: timing});
+        },
+        {times: 1}
+    );
+    await openMenuCommand(page, 'Utilities', 'Visualize Timing');
+    const dialog = page.locator('html-import.oc-timing');
+    await dialog.getByText(/External trigger.*Next trigger arrival unknown/).waitFor();
+    assert.equal(await dialog.getByLabel('Full period').count(), 0);
+    await dialog.getByLabel('Used channels only').check();
+    const labels = dialog.locator('.oc-timing-row strong');
+    assert.deepEqual(await labels.allTextContents(), ['Channel 1', 'Channel 3']);
+
+    const box = await dialog.locator('.u-over').boundingBox();
+    const y = box.y + (box.height * 0.75);
+    await page.mouse.move(box.x + (box.width * 0.93), y);
+    await dialog.getByText(/Leading 8\.25 µs · Trailing 8\.75 µs · Pulse width 0\.5 µs/).waitFor();
+    await page.mouse.down();
+    await page.mouse.move(box.x + (box.width * 0.4), y);
+    await page.mouse.up();
+    const cursor = await dialog.getByLabel('Cursor B (µs)').inputValue();
+    assert.ok(Number(cursor) > 3 && Number(cursor) < 4);
+    await screenshot(page, 'external-timing');
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({state: 'detached'});
+}
+
 async function verifyInterframeControl(page) {
     const menus = await page.locator('.ws-menu-toggle').allInnerTexts();
     assert.deepEqual(menus.slice(0, 2), ['Projects', 'Acquisition']);
@@ -431,6 +486,7 @@ async function verifyWorkspace(t) {
     await openMenuCommand(page, 'Projects', 'Load Project…');
     await cancelled;
     assert.equal(await page.title(), 'Jet experiment · OpenCapture');
+    await verifyExternalTiming(page);
     await verifyInterframeControl(page);
     await page.reload();
     await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
@@ -621,6 +677,11 @@ async function verifyWorkspace(t) {
     const savedProject = JSON.parse(await readFile(createdFile, 'utf8'));
     assert.equal(savedProject.imageLayout, legacyProject.imageLayout);
     assert.equal(savedProject.cameras.length, 0);
+
+    await openMenuCommand(page, 'Utilities', 'Visualize Timing');
+    await error.getByText(/Assign a synchronizer/).waitFor();
+    await dismiss.click();
+    await error.waitFor({state: 'detached'});
     await verifyProjectImages(page, path.dirname(createdFile));
 
     await page.getByRole('button', {name: 'project.json', exact: true}).click();

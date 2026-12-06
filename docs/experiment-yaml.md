@@ -160,6 +160,25 @@ offsets must preserve the programmed spacing between light pulses.
   saved project's integer range of 0 through 2⁵³ − 1. `save_tiffs` preserves
   the project's output choice and defaults to true.
 
+### Inspect requested timing
+
+Open **Utilities → Visualize Timing** to inspect one active sequence
+from the project's saved PIV settings and assigned profiles. The window
+uses the output parameters that Send and Start request. It works offline
+without connecting to devices. To inspect changes, click **Save** in
+**Acquisition → PIV Images** and reopen the timing window.
+
+Each row shows a synchronizer output relative to T0. Camera pulses show
+the trigger width. The shutter duration comes from Camera Parameters.
+Hover over a row to read the nearest pulse's edges and width. Drag the
+nearest cursor or type times in µs to compare edges using B − A.
+
+The plot fits the pulses by default. **Used channels only** hides inactive
+outputs and preserves channel numbers. **Full period** shows the entire
+Free Run clock interval. With external triggering, the displayed clock
+period does not predict the next trigger. Warm-up and skipped triggers
+are outside the displayed sequence.
+
 ## Equipment and routing
 
 Assign one to eight unique slots `cam0` through `cam7` and quote each
