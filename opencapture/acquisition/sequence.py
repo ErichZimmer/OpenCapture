@@ -2,6 +2,7 @@ import math
 from dataclasses import dataclass, replace
 from fractions import Fraction
 
+from ..adapters.opensync import pulse_buffer
 from ..profiles.records import DiodeLaserProfile, FlashlampLaserProfile
 from ..validation import CAMERA_OUTPUT_FUNCTIONS, CAMERA_SLOTS, ProjectError
 
@@ -423,7 +424,7 @@ def plan_sequence(capture, cameras, opensync):
     return sequence, resolved
 
 
-def camera_only_plan(cameras, outputs, mode, rate, max_width, level):
+def camera_only_plan(cameras, outputs, mode, rate, max_width, level, profile):
     timed = mode == 'timed'
     channels = list(dict.fromkeys(row['opensync_output'] for row in cameras))
     events = _sample_events({0: 'single_exposure'}, channels, [], [], [])
@@ -442,6 +443,7 @@ def camera_only_plan(cameras, outputs, mode, rate, max_width, level):
         'capture': capture,
         'cameras': cameras,
         'opensync': {
+            'profile': profile,
             'laser_profile': None,
             'outputs': outputs,
             'trigger': ['disabled' if timed else 'rising'],
@@ -553,6 +555,20 @@ def finite_waveform(plan):
     return FiniteWaveform(edges, float(shift), last_end)
 
 
+def _check_opensync_camera_period(channel, edges, period_s):
+    # Match :PULS0:PER in pulse_settings. Each buffer duration is
+    # rounded separately, including delays before and between pulses.
+    period_us = Fraction(f'{period_s * 1_000_000:.12g}')
+    durations = pulse_buffer(channel, edges).split(',')[1::2]
+    total_us = sum(Fraction(t.removesuffix('US')) for t in durations)
+    if total_us > period_us:
+        message = (
+            f'Camera output {channel} including the final OpenSync '
+            'OFF interval must fit in the sample period.'
+        )
+        raise ProjectError(message)
+
+
 def synchronizer_config(plan):
     capture = plan['capture']
     sync = plan['opensync']
@@ -580,11 +596,15 @@ def synchronizer_config(plan):
 
     # Conversion to seconds can erase the gap before the next trigger.
     period_s = period_us / 1_000_000
-    for camera in plan['cameras']:
-        channel = camera['opensync_output']
-        if waveform.edges[channel][-1] >= period_s:
+    channels = {camera['opensync_output'] for camera in plan['cameras']}
+    for channel in channels:
+        edges = waveform.edges[channel]
+        if edges[-1] >= period_s:
             message = f'Camera output {channel} must fit in the sample period.'
             raise ProjectError(message)
+
+        if sync['profile']['adapter'] == 'opensync':
+            _check_opensync_camera_period(channel, edges, period_s)
 
     warm_up = capture['warm_up_triggers'] or 0
     samples = capture['samples'] or 0

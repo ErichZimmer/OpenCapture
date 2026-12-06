@@ -1,5 +1,6 @@
 import unittest
 
+from opencapture.adapters.opensync import pulse_settings
 from opencapture.experiment import resolve_acquisition
 from opencapture.projects.store import SAMPLES, read_record
 from opencapture.user_state import STARTER
@@ -148,10 +149,26 @@ class PairTimingTests(unittest.TestCase):
         with self.assertRaisesRegex(ProjectError, 'sample period'):
             resolve_acquisition(document)
 
-        profile['triggerTtlWidthUs'] = 111_110
+        # The first width rounds to the clock period. The second leaves
+        # less than the trailing OFF interval in the serialized buffer.
+        for width in (111_111.111111, 111_111.067112):
+            with self.subTest(width=width):
+                profile['triggerTtlWidthUs'] = width
+                with self.assertRaisesRegex(ProjectError, 'sample period'):
+                    resolve_acquisition(document)
+
+        profile['triggerTtlWidthUs'] = 111_111.067111
         sequence = resolve_acquisition(document)['sequence']
-        edges = sequence['pulse_params']['channel_2']['data']
-        self.assertLess(edges[-1], sequence['clock_params']['period'])
+        clock = sequence['clock_params']
+        pulses = sequence['pulse_params']
+        self.assertLess(pulses['channel_2']['data'][-1], clock['period'])
+
+        settings = dict(pulse_settings(clock, pulses))
+        self.assertEqual(settings[':PULS0:PER'], '111111.111111US')
+        self.assertEqual(
+            settings[':PULS2:BUF'],
+            'ON,111111.067111US,OFF,0.044US',
+        )
 
     def test_diode_limits_and_containment(self):
         for spacing, error in (

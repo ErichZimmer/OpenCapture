@@ -109,6 +109,13 @@ class AdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "software trigger"):
             adapter.trigger()
         self.assertNotIn("*TRG", transport.history)
+
+        history = list(transport.history)
+        with patch.dict(wiring, pulseWidthUs=111_111.111111):
+            with self.assertRaisesRegex(ValueError, 'sample period'):
+                adapter.prepare_camera_triggers(cameras, 'timed', 9)
+        self.assertEqual(transport.history, history)
+
         adapter.prepare_camera_triggers(cameras, "timed", 2)
         self.assertEqual(transport.values[":PULS0:PER"], "0.5")
         self.assertEqual(transport.values[":PULS0:TRIG:MOD"], "DIS")
@@ -148,10 +155,13 @@ class AdapterTests(unittest.TestCase):
         }
         session = CalibrationSynchronizer(
             wiring,
-            {'devices': [], 'profiles': []},
+            {'devices': [], 'profiles': [{'id': 'sync', 'adapter': 'opensync'}]},
             assignments=assignments,
         )
-        session.assignment = {'outputs': ['camera-1', 'camera-0']}
+        session.assignment = {
+            'profileId': 'sync',
+            'outputs': ['camera-1', 'camera-0'],
+        }
         session.capture = Mock()
         session.features = Mock(
             start_modes=['software'],

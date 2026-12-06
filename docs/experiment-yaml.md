@@ -307,8 +307,11 @@ Existing profiles keep their settings.
 The pulse starts at a rising trigger or ends at a falling trigger.
 Free Run adds a common lead time when needed. For external triggers,
 set enough delay for the earliest edge. Pulses must go low between
-triggers and fit in the sample period. Changing the width leaves
-exposure, shutter gap, PIV Δt and relative light timing unchanged.
+triggers and fit in the sample period. OpenSync rounds each programmed
+duration to 12 significant digits. The camera pulses, delays and final
+0.044 µs OFF interval must fit within the rounded clock period.
+Changing the width leaves exposure, shutter gap, PIV Δt and relative
+light timing unchanged.
 
 Open **Assign Cameras** from the **Devices** menu or click a camera
 card under **Assigned Devices**. To open **Camera Parameters** for a

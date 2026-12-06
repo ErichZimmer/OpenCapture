@@ -96,6 +96,7 @@ class CalibrationSynchronizer:
             rate,
             self.max_width,
             self.wiring['outputLevel'],
+            self.profiles[self.assignment['profileId']],
         )
         clock, pulses = synchronizer_config(plan)
         self.capture.load(clock, pulses)
