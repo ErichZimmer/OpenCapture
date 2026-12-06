@@ -1,0 +1,33 @@
+.oc-timing { --modal-width: min(1100px, calc(100vw - 24px)); }
+.oc-timing .oc-dialog-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.oc-timing p { margin: 0; }
+.oc-timing-controls, .oc-timing-controls label { display: flex; align-items: center; gap: 6px; }
+.oc-timing-controls { flex-wrap: wrap; gap: 10px 18px; }
+.oc-timing-controls input[type='checkbox'] { width: 16px; min-height: 16px; margin: 0; }
+.oc-timing-controls input[type='number'] { width: 112px; }
+.oc-timing-detail, .oc-timing-controls output { font-variant-numeric: tabular-nums; }
+.oc-timing-detail { background: #eef4fa; padding: 8px; border-radius: 5px; }
+.oc-timing-scroll { max-height: 55dvh; overflow: auto; border: 1px solid var(--oc-line); }
+.oc-timing-grid { display: grid; grid-template-columns: 116px minmax(260px, 1fr); }
+.oc-timing-labels { margin-top: 56px; align-self: start; }
+.oc-timing-row {
+    box-sizing: border-box;
+    display: grid;
+    align-content: center;
+    height: 48px;
+    padding-left: 8px;
+    border-bottom: 1px solid var(--oc-line);
+    font-size: 13px;
+}
+.oc-timing-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oc-timing .u-over { cursor: crosshair; touch-action: none; }
+.oc-cursor-A { color: #964600; }
+.oc-cursor-B { color: #7234ad; }
+.oc-timing-line {
+    position: absolute;
+    inset-block: 0;
+    border-left: 1px dashed;
+    pointer-events: none;
+    font: bold 11px system-ui;
+    padding-left: 2px;
+}

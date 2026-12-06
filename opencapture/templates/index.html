@@ -46,6 +46,8 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='calibration.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='profiles.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='acquisition.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='vendor/uPlot/uPlot.min.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='timing.css') }}">
     {% include 'arcane-imports.html' %}
     <script type="module" src="{{ url_for('static', filename='src/app.js') }}"></script>
 </head>
@@ -79,7 +81,7 @@
                 {{ menu('Devices', [('cameras','Assign Cameras…',''), ('synchronizer','Assign Synchronizers…',''), ('device-discovery','Discovery Details…','')]) }}
                 {{ menu('Profiles', [('camera-profiles','Camera Profiles…',''), ('sync-profiles','Synchronizer Profiles…',''), ('laser-profiles','Laser Profiles…','')]) }}
                 {{ menu('Adapters', [('manage-adapters','Manage Adapters…','')]) }}
-                {{ menu('Utilities', [('sharpness','Sharpness',''), ('sample-result','View sample result…','')]) }}
+                {{ menu('Utilities', [('sharpness','Sharpness',''), ('timing','Visualize Timing',''), ('sample-result','View sample result…','')]) }}
                 {{ menu('Preferences', [
                     ('frame-label', 'Show frame filename', ''),
                     ('continue-on-frame-fault', 'Continue after frame count faults', ''),

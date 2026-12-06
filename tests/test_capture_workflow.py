@@ -164,6 +164,7 @@ class CaptureWorkflowTests(unittest.TestCase):
                     },
                 ),
             ]
+            responses.append(self.client.get(self.project + '/capture/timing'))
             for action in ('apply', str(uuid4())):
                 response = self.client.post(
                     self.project + '/capture/' + action,
@@ -519,6 +520,9 @@ class CaptureWorkflowTests(unittest.TestCase):
             )
         self.assertEqual(result.status_code, 422, result.data)
         self.assertIn('pulse lead', result.get_json()['error'])
+        preview = self.client.get(self.project + '/capture/timing')
+        self.assertEqual(preview.status_code, result.status_code)
+        self.assertEqual(preview.get_json(), result.get_json())
         program.assert_not_called()
 
     def test_active_capture_has_no_tiffs_and_stopping_discards_by_default(self):

@@ -532,6 +532,23 @@ def resolve_experiment(document, roots, directory=None):
         destination['folder'],
     )
 
+    snapshot = {
+        'schema_version': version,
+        'name': settings['name'],
+        'image_layout': settings['imageLayout'],
+        'destination': {**destination, 'path': str(folder)},
+        **resolve_acquisition(document, directory),
+    }
+    return CapturePlan(json.dumps(snapshot, sort_keys=True, allow_nan=False))
+
+
+def resolve_acquisition(document, directory=None):
+    """
+    Validate acquisition settings and build the requested adapter timing.
+
+    Both capture and read-only inspection use these parameters. Destination
+    checks belong to capture and do not affect the waveform.
+    """
     capture, start = _capture(document['capture'])
     with _ProfileFiles(directory) as files:
         opensync = _opensync(document['opensync'], capture, files)
@@ -549,10 +566,6 @@ def resolve_experiment(document, roots, directory=None):
 
     sequence, cameras = plan_sequence(capture, cameras, opensync)
     snapshot = {
-        'schema_version': version,
-        'name': settings['name'],
-        'image_layout': settings['imageLayout'],
-        'destination': {**destination, 'path': str(folder)},
         'capture': capture.as_capture(start, include_energy=not diode),
         'opensync': {
             **opensync,
@@ -565,7 +578,7 @@ def resolve_experiment(document, roots, directory=None):
     canonical = _canonical_numbers(snapshot)
     clock, pulses = synchronizer_config(canonical)
     canonical['sequence'].update(clock_params=clock, pulse_params=pulses)
-    return CapturePlan(json.dumps(canonical, sort_keys=True, allow_nan=False))
+    return canonical
 
 
 def load_experiment(path, roots):

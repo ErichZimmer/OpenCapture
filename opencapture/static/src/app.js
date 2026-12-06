@@ -154,6 +154,12 @@ async function openDialog(name, trigger, summary) {
             throw new Error('Open a project from the Projects menu first.');
         }
 
+        if (name === 'timing') {
+            const {showTiming} = await import('./components/timing.js');
+            await showTiming(snapshot.project.id, trigger);
+            return;
+        }
+
         const devicePath = '/api/projects/' + encodeURIComponent(snapshot.project.id) + '/devices';
         const assigning = name === 'cameras' || name === 'synchronizer';
         const slot = trigger?.dataset.entry;
