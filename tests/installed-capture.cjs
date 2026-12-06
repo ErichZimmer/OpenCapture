@@ -851,6 +851,11 @@ async function verifyTiming(page, origin) {
         assert.deepEqual(edges, expected);
     }
 
+    const pulses = timing.pulse_params;
+    assert.deepEqual(pulses.channel_5.data, [0, 1e-6, 365e-6, 366e-6]);
+    assert.deepEqual(pulses.channel_2.data, [299.5e-6, 329.5e-6]);
+    assert.deepEqual(pulses.channel_4.data, [399.5e-6, 429.5e-6]);
+
     const period = timing.clock_params.period * 1e6;
     assert.ok(axis.at(-1) < period);
     await dialog.getByLabel('Used channels only').check();
@@ -920,7 +925,7 @@ async function verifyInstalledWorkspace(url) {
         const workspace = await (await page.request.get(projectUrl)).json();
         assert.equal(workspace.demo, true);
         await openPiv(page);
-        await page.getByLabel('Interframe time (µs)', {exact: true}).fill('20000');
+        await page.getByLabel('Interframe time (µs)', {exact: true}).fill('100');
         await page.getByRole('spinbutton', {name: 'Pair count'}).fill('2');
         await page.getByRole('spinbutton', {name: 'Rep. frequency (Hz)'}).fill('5');
         await page.getByRole('checkbox', {name: 'Save TIFFs'}).check();

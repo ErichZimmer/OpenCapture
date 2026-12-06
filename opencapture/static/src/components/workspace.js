@@ -258,6 +258,7 @@ export function mountWorkspace(element, actions) {
     const controls = form.elements;
     const acquisitionNumbers = {
         interframeUs: controls.namedItem('spacing'),
+        diodePulseDurationUs: controls.namedItem('diode-duration'),
         pulseEnergyPercent: controls.namedItem('energy'),
         sampleCount: controls.namedItem('samples'),
         repetitionFrequencyHz: controls.namedItem('frequency'),
@@ -610,11 +611,14 @@ export function mountWorkspace(element, actions) {
 
         form.querySelector('#external-trigger-rate').textContent = `External Trigger rate — ${range}`;
 
-        const fixedPulse = next.assignedLaser?.kind === 'diode';
-        acquisitionNumbers.pulseEnergyPercent.disabled = fixedPulse;
-        form.querySelector('#energy-label').textContent = fixedPulse
-            ? 'Pulse energy (unsupported for diode)'
-            : 'Pulse energy (%)';
+        const diode = next.assignedLaser?.kind === 'diode';
+        const energy = acquisitionNumbers.pulseEnergyPercent;
+        const duration = acquisitionNumbers.diodePulseDurationUs;
+        energy.disabled = diode;
+        energy.closest('label').hidden = diode;
+        duration.disabled = !diode;
+        duration.closest('label').hidden = !diode;
+        duration.placeholder = 'Profile default';
 
         if (changed) {
             capture.select(next.project);

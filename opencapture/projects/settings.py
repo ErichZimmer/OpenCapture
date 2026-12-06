@@ -3,7 +3,8 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True, slots=True)
 class AcquisitionSettings:
-    interframe_us: int | None = 60
+    interframe_us: int | None = 100
+    diode_pulse_duration_us: int | float | None = None
     pulse_energy_percent: int = 25
     sample_count: int = 100
     trigger_mode: str = 'free'
@@ -22,6 +23,7 @@ class AcquisitionSettings:
     def from_record(cls, record):
         return cls(
             interframe_us=record['interframeUs'],
+            diode_pulse_duration_us=record.get('diodePulseDurationUs'),
             pulse_energy_percent=record['pulseEnergyPercent'],
             sample_count=record['sampleCount'],
             trigger_mode=record['triggerMode'],
@@ -40,6 +42,7 @@ class AcquisitionSettings:
     def as_record(self):
         return {
             'interframeUs': self.interframe_us,
+            'diodePulseDurationUs': self.diode_pulse_duration_us,
             'pulseEnergyPercent': self.pulse_energy_percent,
             'sampleCount': self.sample_count,
             'triggerMode': self.trigger_mode,
@@ -73,5 +76,7 @@ class AcquisitionSettings:
         }
         if include_energy:
             capture['pulse_energy_percent'] = self.pulse_energy_percent
+        elif self.diode_pulse_duration_us is not None:
+            capture['diode_pulse_duration_us'] = self.diode_pulse_duration_us
 
         return capture

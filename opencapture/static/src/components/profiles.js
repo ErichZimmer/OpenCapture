@@ -153,6 +153,7 @@ function oscillatorTable(oscillators) {
     const fields = [
         ['flashlampWidthUs', 'Flashlamp TTL pulse width (µs)'],
         ['qSwitchWidthUs', 'Q-switch TTL pulse width (µs)'],
+        ['qSwitchToLightDelayUs', 'Q-switch to light delay (µs)'],
         ['fullPowerDelayUs', 'Lamp-to-Q-switch delay at full output (µs)'],
         ['lowPowerDelayUs', 'Lamp-to-Q-switch delay at low output (µs)']
     ];

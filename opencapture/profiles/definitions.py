@@ -37,6 +37,7 @@ TRIGGER_RATES = (
 OSCILLATOR_VALUES = (
     'flashlampWidthUs',
     'qSwitchWidthUs',
+    'qSwitchToLightDelayUs',
     'fullPowerDelayUs',
     'lowPowerDelayUs',
 )
@@ -213,6 +214,7 @@ def _oscillator(payload):
     return OscillatorTiming(
         flashlamp_width_us=payload.get('flashlampWidthUs'),
         q_switch_width_us=payload.get('qSwitchWidthUs'),
+        q_switch_to_light_delay_us=payload.get('qSwitchToLightDelayUs') or 0,
         full_power_delay_us=payload.get('fullPowerDelayUs'),
         low_power_delay_us=payload.get('lowPowerDelayUs'),
     )

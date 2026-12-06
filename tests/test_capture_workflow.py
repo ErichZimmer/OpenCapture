@@ -44,7 +44,7 @@ class CaptureWorkflowTests(unittest.TestCase):
         self.folder = Path(workspace['projectPath'])
         self.settings = workspace['project']['acquisition']
         self.settings.update(
-            interframeUs=10_000,
+            interframeUs=300,
             sampleCount=2,
             repetitionFrequencyHz=5,
         )
@@ -287,6 +287,11 @@ class CaptureWorkflowTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.data)
         self.revision = response.get_json()['project']['revision']
 
+        preview = self.client.get(self.project + '/capture/timing')
+        self.assertEqual(preview.status_code, 422)
+        self.assertIn('identical', preview.get_json()['error'])
+        self.set_exposure('cam0', first['deviceId'], 390)
+
         url = self.start()
         status = self.wait(url, lambda row: row['state'] == 'Finalized')
         self.assertEqual(status['outcome'], 'success', status['faults'])
@@ -297,7 +302,7 @@ class CaptureWorkflowTests(unittest.TestCase):
         folder = Path(status['output_directory'])
         plan = yaml.safe_load((folder / 'experiment.yaml').read_bytes())
         exposures = [camera['exposure_us'] for camera in plan['cameras']]
-        self.assertEqual(exposures, [300, 390])
+        self.assertEqual(exposures, [390, 390])
         self.assertEqual(list(folder.rglob('*.tif')), [])
 
         review = self.client.get(url + '/review').get_json()

@@ -110,7 +110,19 @@ async function verifyAssignedIllumination(page) {
     await profiles.waitFor({state: 'detached'});
 
     const energy = page.locator('input[name="energy"]');
+    const duration = page.locator('input[name="diode-duration"]');
+    assert.ok(await duration.isEnabled());
     assert.ok(await energy.isDisabled());
+
+    await openMenuCommand(page, 'Acquisition', 'PIV Images');
+    await page.getByLabel('Diode pulse duration (µs)').fill('8.5');
+    const saved = page.waitForResponse('**/acquisition');
+    await page.locator('#capture-save').click();
+    const workspace = await (await saved).json();
+    assert.equal(workspace.project.acquisition.diodePulseDurationUs, 8.5);
+    await page.keyboard.press('Escape');
+    await page.locator('html-import.oc-piv').waitFor({state: 'detached'});
+
     await openMenuCommand(page, 'Utilities', 'Sharpness');
     const focus = page.locator('html-import.oc-sharpness');
     await focus.getByText('Illumination · Test diode', {exact: true}).waitFor();
@@ -122,6 +134,7 @@ async function verifyAssignedIllumination(page) {
     await sync.getByRole('button', {name: 'Save Assignment', exact: true}).click();
     await sync.waitFor({state: 'detached'});
     assert.ok(await energy.isEnabled());
+    assert.ok(await duration.isDisabled());
 
     await openMenuCommand(page, 'Utilities', 'Sharpness');
     await focus.getByText('Illumination · Replacement flashlamp', {exact: true}).waitFor();
@@ -277,7 +290,7 @@ async function verifyInterframeControl(page) {
             exact: true
         }
     );
-    assert.equal(await interframe.inputValue(), '60');
+    assert.equal(await interframe.inputValue(), '100');
     await interframe.fill('75');
     const start = page.getByRole('button', {name: 'Start Capture', exact: true});
     const result = page.locator('html-import.oc-result');
@@ -313,15 +326,16 @@ async function verifyInterframeControl(page) {
         await result.waitFor({state: 'detached'});
     }
 
+    await interframe.fill('64');
     await page.getByRole('button', {name: 'Send', exact: true}).click();
-    assert.equal(await interframe.inputValue(), '75');
+    assert.equal(await interframe.inputValue(), '64');
     const rejected = page.locator('html-import.oc-error');
     await rejected.getByText('Project saved. Send failed.', {exact: true}).waitFor();
     await rejected.getByRole('button', {name: 'OK', exact: true}).click();
     await rejected.waitFor({state: 'detached'});
 
     const saved = await (await page.request.get(projectUrl.href)).json();
-    assert.equal(saved.project.acquisition.interframeUs, 75);
+    assert.equal(saved.project.acquisition.interframeUs, 64);
     await page.keyboard.press('Escape');
     await page.locator('html-import.oc-piv').waitFor({state: 'detached'});
 }

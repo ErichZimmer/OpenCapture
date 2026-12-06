@@ -137,6 +137,7 @@ async function verifyAcquisition(page, projectFile) {
         {
             start: 'physical',
             interframeUs: 80,
+            diodePulseDurationUs: null,
             pulseEnergyPercent: 0,
             sampleCount: 27,
             triggerMode: 'triggered',

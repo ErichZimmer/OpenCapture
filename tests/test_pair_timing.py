@@ -1,0 +1,136 @@
+import unittest
+
+from opencapture.experiment import resolve_acquisition
+from opencapture.projects.store import SAMPLES, read_record
+from opencapture.validation import ProjectError
+from tests.test_experiment import experiment_document
+
+
+class PairTimingTests(unittest.TestCase):
+    def setUp(self):
+        self.catalog = read_record(SAMPLES / 'opensync.json')
+        self.document = experiment_document()
+        self.camera = self.document['cameras'][0]
+        self.camera.update(alias='cam0', exposure_us=100)
+        self.camera['profile'].update(
+            triggerDelayUs=20,
+            minInterframeUs=60,
+            maxFrameRateHz=60,
+        )
+        self.peer = {**self.camera, 'alias': 'cam1', 'serial': '456'}
+        self.document['cameras'].append(self.peer)
+        self.document['capture'].update(
+            interframe_us=80,
+            diode_pulse_duration_us=20,
+            repetition_frequency_hz=5,
+        )
+        sync = self.document['opensync']
+        sync['laser_profile'].update(
+            minDurationUs=10,
+            maxDurationUs=25,
+            minSeparationUs=70,
+            maxSeparationUs=250,
+        )
+        sync['outputs'][1:3] = ['camera-0', 'camera-1']
+
+    def plan(self, **settings):
+        capture = {**self.document['capture'], **settings}
+        plan = resolve_acquisition({**self.document, 'capture': capture})
+        sequence = plan['sequence']
+        pulses = sequence['pulse_params']
+        return sequence, [pulse['data'] for pulse in pulses.values()]
+
+    def test_diode_centers_and_shutter_boundaries_at_different_rates(self):
+        for spacing, edges in (
+            (80, [100, 120, 180, 200]),
+            (100, [90, 110, 190, 210]),
+            (240, [20, 40, 260, 280]),
+        ):
+            for rate in (5, 20):
+                with self.subTest(spacing=spacing, rate=rate):
+                    sequence, channels = self.plan(
+                        interframe_us=spacing,
+                        repetition_frequency_hz=rate,
+                    )
+                    self.assertEqual(sequence['programmed_ab_spacing_us'], 160)
+                    self.assertEqual(sequence['programmed_illumination_separation_us'], spacing)
+                    self.assertEqual(channels[0], [edge / 1e6 for edge in edges])
+                    self.assertEqual(channels[1], [0, 1e-6, 160e-6, 161e-6])
+                    self.assertEqual(channels[2], channels[1])
+
+    def test_diode_limits_and_containment(self):
+        for spacing, error in (
+            (69, 'profile minimum'),
+            (79, 'shutter gap'),
+            (241, 'fit in every camera exposure'),
+            (251, 'profile maximum'),
+        ):
+            with self.subTest(spacing=spacing), self.assertRaisesRegex(ProjectError, error):
+                self.plan(interframe_us=spacing)
+
+        for width in (9, 26):
+            with self.assertRaisesRegex(ProjectError, 'Diode pulse duration'):
+                self.plan(diode_pulse_duration_us=width)
+
+        _, channels = self.plan(interframe_us=81, diode_pulse_duration_us=19.5)
+        self.assertEqual(channels[0], [99.75e-6, 119.25e-6, 180.75e-6, 200.25e-6])
+
+    def test_each_shipped_shutter_gap(self):
+        profiles = self.catalog['cameraProfiles']
+        for record, gap in zip(profiles, (65, 95), strict=True):
+            self.camera['profile'] = self.peer['profile'] = record
+            with self.assertRaisesRegex(ProjectError, 'shutter gap'):
+                self.plan(interframe_us=gap + 19)
+            sequence, _ = self.plan(interframe_us=gap + 20)
+            self.assertEqual(sequence['programmed_ab_spacing_us'], 100 + gap)
+
+    def test_required_pair_timing_and_jitter_margin(self):
+        profile = self.camera['profile']
+        for field in ('triggerDelayUs', 'minInterframeUs'):
+            for value, error in ((None, 'cam1'), (21, 'identical')):
+                self.peer['profile'] = {**profile, field: value}
+                with self.assertRaisesRegex(ProjectError, error):
+                    self.plan()
+
+        self.peer['profile'] = {**profile, 'triggerJitterUs': 1}
+        with self.assertRaisesRegex(ProjectError, 'fit in every camera exposure'):
+            self.plan()
+        self.plan(interframe_us=82)
+
+    def test_flashlamp_optical_events_and_electrical_edges(self):
+        capture = self.document['capture']
+        capture['interframe_us'] = 60
+        del capture['diode_pulse_duration_us']
+        sync = self.document['opensync']
+        sync['laser_profile'] = self.catalog['laserProfiles'][0]
+        first, second = sync['laser_profile']['oscillators']
+        first.update(qSwitchToLightDelayUs=1.25, qSwitchWidthUs=110)
+        second.update(qSwitchToLightDelayUs=90.5, flashlampWidthUs=40)
+        sync['outputs'][:6] = [
+            'flashlamp-1', 'q-switch-1', 'flashlamp-2', 'q-switch-2',
+            'camera-0', 'camera-1',
+        ]
+
+        sequence, channels = self.plan()
+        lights = [
+            (event['offset_us'], event['illumination_duration_us'])
+            for event in sequence['events_per_sample']
+            if event['illumination_output']
+        ]
+        self.assertEqual(lights, [(120, 0), (180, 0)])
+        # At 25% energy both pump delays are 296.25 µs. Lamp 2 fires first.
+        self.assertEqual(channels[0], [29.25e-6, 59.25e-6])
+        self.assertEqual(channels[1], [325.5e-6, 435.5e-6])
+        self.assertEqual(channels[2], [0, 40e-6])
+        self.assertEqual(channels[3], [296.25e-6, 326.25e-6])
+        self.assertEqual(channels[4], [206.75e-6, 207.75e-6, 366.75e-6, 367.75e-6])
+        self.assertEqual(channels[5], channels[4])
+
+        sync['trigger'] = ['rising']
+        capture.update(timing='hardware', repetition_frequency_hz=None)
+        with self.assertRaisesRegex(ProjectError, 'allow 206.75'):
+            self.plan(trigger_delay_us=206.5)
+        _, triggered = self.plan(trigger_delay_us=206.75)
+        self.assertEqual(triggered, channels)
+        _, triggered = self.plan(trigger_delay_us=300)
+        self.assertEqual(triggered[2], [93.25e-6, 133.25e-6])

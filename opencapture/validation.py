@@ -134,7 +134,7 @@ def check_internal_rate(profile, rate):
 
 
 def acquisition_settings(value, profile=None):
-    optional = {'start', 'onOvertrigger', 'keepIncompleteCapture'}
+    optional = {'start', 'onOvertrigger', 'keepIncompleteCapture', 'diodePulseDurationUs'}
     required = ACQUISITION_DEFAULTS.keys() - optional
     allowed = ACQUISITION_DEFAULTS.keys() | {'bufferInRam'}
     object_fields(value, allowed, required)
@@ -169,6 +169,12 @@ def acquisition_settings(value, profile=None):
         if type(number) is not int or not minimum <= number <= maximum:
             message = f'{label} must be a whole number from {minimum:,} to {maximum:,}.'
             raise ProjectError(message)
+
+    duration = value.get('diodePulseDurationUs')
+    if duration is not None and (
+        type(duration) not in (int, float) or not 0 < duration <= float_info.max
+    ):
+        raise ProjectError('Diode pulse duration must be positive and finite.')
 
     rate = value['repetitionFrequencyHz']
     if rate is not None:

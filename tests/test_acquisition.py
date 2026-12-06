@@ -1019,6 +1019,9 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(report['outcome'], 'success')
 
     def hardware_timing(self, **settings):
+        for camera in self.document['cameras']:
+            camera['profile']['minInterframeUs'] = 99_700
+
         self.document['capture'].update(
             timing='hardware',
             interframe_us=100_000,
@@ -1099,6 +1102,34 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(self.sync.edges, 1)
         self.assertIs(late.read(), StreamEvent.DRAINED)
         late.close()
+
+    def test_flashlamp_pair_waits_for_light_after_last_ttl_edge(self):
+        laser = read_record(SAMPLES / 'opensync.json')['laserProfiles'][0]
+        laser['oscillators'][1]['qSwitchToLightDelayUs'] = 80
+        self.document['opensync'].update(
+            laser_profile=laser,
+            outputs=[
+                'flashlamp-1', 'q-switch-1', 'flashlamp-2', 'q-switch-2',
+                'camera-7', 'camera-0', 'unassigned', 'unassigned',
+            ],
+        )
+        self.document['capture'].update(samples=1, interframe_us=60)
+        for camera in self.document['cameras']:
+            camera['exposure_us'] = 100
+            camera['profile'].update(triggerDelayUs=20, minInterframeUs=60)
+
+        self.sync.program(self.plan().as_dict())
+        self.sync.start()
+        self.assertEqual(self.sync.status(), 'ARMING')
+        self.elapsed = 360e-6
+        self.assertEqual(self.sync.status(), 'RUNNING')
+        self.assertEqual(self.sync.edges, 2)
+        self.assertEqual(self.sync.illuminated, 1)
+
+        self.elapsed = 377e-6
+        self.assertEqual(self.sync.status(), 'RUNNING')
+        self.assertEqual(self.sync.illuminated, 2)
+        self.assertEqual(self.sync.status(), 'DISARMING')
 
     def test_simulator_finishes_after_the_last_light_pulse(self):
         self.document['capture'].update(
@@ -1657,6 +1688,9 @@ class AcquisitionTests(unittest.TestCase):
 
     def test_fast_camera_writes_while_peer_is_still_waiting(self):
         self.document['capture'].update(samples=12, interframe_us=20_000)
+        for camera in self.document['cameras']:
+            camera['profile']['minInterframeUs'] = 19_700
+
         observed = []
         deadline = time.monotonic() + 10
 
@@ -1820,6 +1854,9 @@ class AcquisitionTests(unittest.TestCase):
 
     def test_stop_after_first_indexed_frame_preserves_the_partial_pair(self):
         self.document['capture']['interframe_us'] = 50_000
+        for camera in self.document['cameras']:
+            camera['profile']['minInterframeUs'] = 49_700
+
         observed = []
         deadline = time.monotonic() + 10
 
@@ -3173,6 +3210,9 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(rows, [])
 
     def test_physical_trigger_between_arms_keeps_global_exposure_roles(self):
+        for camera in self.document['cameras']:
+            camera['profile']['minInterframeUs'] = 99_700
+
         def open_camera(assignment):
             if self.streams:
                 # The button starts the sequence after just one camera arms.
@@ -3462,7 +3502,7 @@ class AcquisitionTests(unittest.TestCase):
 
     def test_stop_after_camera_edge_before_delayed_light(self):
         for camera in self.document['cameras']:
-            camera['profile']['triggerDelayUs'] = 100_000
+            camera['profile'].update(triggerDelayUs=100_000, minInterframeUs=399_700)
 
         def before_final_light():
             if self.sync.edges == self.sync.total and self.elapsed >= stop_at:

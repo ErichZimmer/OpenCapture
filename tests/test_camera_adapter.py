@@ -75,7 +75,7 @@ class CameraAdapterTests(unittest.TestCase):
         self.assertLess(reply.status_code, 300, reply.get_data(as_text=True))
         return reply.get_json()
 
-    def project(self, *, assign_timer=True):
+    def project(self, *, assign_timer=True, paired=False):
         library = self.json(self.client.get('/api/profiles'))
         profiles = [
             ('profiles', 'timer', {
@@ -88,7 +88,9 @@ class CameraAdapterTests(unittest.TestCase):
         for i, (name, driver) in enumerate(self.drivers.items()):
             profiles.append(('cameraProfiles', name, {
                 'name': name, 'adapter': name, 'triggerInput': i,
-                'defaultExposureUs': (210, 330)[i],
+                'defaultExposureUs': 100 if paired else (210, 330)[i],
+                'triggerDelayUs': 20,
+                'minInterframeUs': 60,
                 'bitDepths': ['Mono8', 'Mono10', 'Mono12'],
                 'minGainDb': 0,
                 'maxGainDb': 12,
@@ -111,8 +113,12 @@ class CameraAdapterTests(unittest.TestCase):
             'outputs': ['diode-1', 'camera-0', 'camera-1'], 'trigger': 'disabled', 'gate': [],
         }
         acquisition = {
-            **workspace['project']['acquisition'], 'mode': 'double_exposure_ab',
-            'repetitionFrequencyHz': 5, 'sampleCount': 2, 'interframeUs': 400,
+            **workspace['project']['acquisition'],
+            'mode': 'double_exposure_ab' if paired else 'single_exposure',
+            'repetitionFrequencyHz': 5,
+            'sampleCount': 2 if paired else 4,
+            'interframeUs': 100,
+            'diodePulseDurationUs': 20 if paired else None,
         }
         sections = [('cameras', cameras), ('acquisition', acquisition)]
         if assign_timer:
@@ -134,16 +140,25 @@ class CameraAdapterTests(unittest.TestCase):
         self.fail(f'Timed out waiting for {url}: {snapshot}')
 
     def test_two_profile_selected_adapters_write_distinct_browser_and_cli_tiffs(self):
-        url, workspace = self.project()
+        url, workspace = self.project(paired=True)
         project = Path(workspace['projectPath'])
         revision = workspace['project']['revision']
+        timer = self.registry.synchronizer('timer')
+        timer.events.clear()
+        timing = self.json(self.client.get(url + '/capture/timing'))
+        self.assertEqual(timer.events, [])
+        pulses = timing['pulse_params']
+        self.assertEqual(pulses['channel_1']['data'], [90e-6, 110e-6, 190e-6, 210e-6])
+        self.assertEqual(pulses['channel_2']['data'], [0, 1e-6, 160e-6, 161e-6])
+        self.assertEqual(pulses['channel_3']['data'], pulses['channel_2']['data'])
+
         applied = self.json(self.client.post(
             url + '/capture/apply',
             json={'revision': revision},
         ))
         self.assertTrue(applied['ready'], applied)
-        self.assertEqual(self.drivers['north'].closing_exposure, 210)
-        self.assertEqual(self.drivers['south'].closing_exposure, 330)
+        self.assertEqual(self.drivers['north'].closing_exposure, 100)
+        self.assertEqual(self.drivers['south'].closing_exposure, 100)
 
         run = url + '/capture/' + str(uuid4())
         self.json(self.client.post(run, json={'revision': workspace['project']['revision']}))
@@ -152,10 +167,13 @@ class CameraAdapterTests(unittest.TestCase):
         saved = self.json(self.client.post(run + '/review/save', json={'removed_samples': []}))
         self.assertEqual([c['saved'] for c in saved['cameras']], [4, 4])
         self.check_images(Path(saved['output_directory']))
-        self.assertEqual(self.drivers['north'].stream_exposure, 210)
-        self.assertEqual(self.drivers['south'].stream_exposure, 330)
+        loads = [event for event in timer.events if event[0] == 'load']
+        self.assertEqual(loads, [('load', timing['clock_params'], pulses)] * 2)
+        self.assertEqual(self.drivers['north'].stream_exposure, 100)
+        self.assertEqual(self.drivers['south'].stream_exposure, 100)
 
         document = project_experiment(project, {'root': 'projects', 'folder': 'images'})
+        self.assertEqual(document['capture']['diode_pulse_duration_us'], 20)
         experiment = self.root / 'patterns.yaml'
         experiment.write_text(yaml.safe_dump(document), encoding='utf-8')
         with (
@@ -705,7 +723,7 @@ class CameraAdapterTests(unittest.TestCase):
             self.assertEqual(driver.events, [])
 
     def test_a_shared_vendor_driver_requires_unambiguous_device_ids(self):
-        _, workspace = self.project()
+        _, workspace = self.project(paired=True)
         folder = Path(workspace['projectPath'])
         roots = {'projects': folder}
         doc = project_experiment(folder, {'root': 'projects', 'folder': 'images'})
