@@ -188,7 +188,7 @@ for this wheel.
 | Double Exposure timing | Set an interframe time that allows camera recovery. Measure distinct A and B triggers and lighting pulses. Check two indexed, correctly ordered TIFFs per camera per pair. | Awaiting bench |
 | Autocorrelation timing | Choose a separation shorter than the exposure, allowing time for both pulses. Measure both lighting pulses inside one shutter interval and check one indexed TIFF per camera per sample. | Awaiting bench |
 | Sharpness | Open **Utilities → Sharpness**, select the assigned camera, and verify the indicated illumination. Adjust focus while watching the preview and gradient score. Close, confirm stop, then start a fresh experiment. | Awaiting bench |
-| Calibration | Use the same camera and OpenSync assignments as Single exposure. Exercise timed and triggered capture, inspect a saved group and confirm stop and exposure restoration on exit. | Awaiting bench |
+| Calibration | Use the same camera and OpenSync assignments as Single exposure. Check the image header for **Preview** on the left and **Hardware**, the camera selector and **Software Trigger** on the right. Opening the window, switching cameras and changing the rate should cause no exposure. Click **Software Trigger**, review a group, move the plate and click **Software Trigger** again. Repeat with saved and unsaved groups and Retain in RAM on and off. Verify one fresh frame from the selected camera per click, camera closure, no OpenSync pulse and no new groups, numbers or files. Switch away and back in Preview and confirm the old frame never reappears. Exercise Timed and On trigger capture, inspect a saved group and confirm Stop and exposure restoration on exit. | Awaiting bench |
 
 The acA2500-60um fixture for serial 40190752 exposes Line1 for triggering
 and FrameStart as its only counter source. Qualify Single exposure first.
@@ -206,4 +206,4 @@ observed event, and the retained TIFFs.
 
 Retain the effective YAML, run report, frame index and an original image for each mode tested. The report identifies the capture source, applied SCPI transcript, camera setting readbacks, overtrigger-event support, timestamps and terminal status. Programmed timing is recorded in microseconds. Attach the measured timings to the bench record.
 
-The calibration guide gives the wiring-file fields, counter requirements and procedure for a qualified software trigger. [Calibration guide](calibration.md)
+The calibration guide gives the wiring-file fields, counter requirements and procedure for qualifying the synchronized **Trigger** action. [Calibration guide](calibration.md)

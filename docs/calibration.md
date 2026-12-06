@@ -1,8 +1,32 @@
 # Capture Calibration Images
 
-Open **Acquisition → Calibration Images**. If the project has saved
-groups, the window shows the most recent one. Choose **Live Preview**
-to position the plate. To change **Exposure (µs)**, open the camera's
+Open **Acquisition → Calibration Images**. Above the image, **Preview**
+is a heading on the left. On the right are **Hardware** (or **Fixture
+cameras**), the camera selector and **Software Trigger**. If the project
+has saved groups, the window opens in review on the most recent one.
+Review shows the capture number and, for saved frames, the TIFF filename.
+The selector lists the group's cameras and all currently assigned slots.
+Choosing an assigned slot missing from the group leaves review and shows
+the empty Preview prompt. You can review an unassigned slot's saved
+frame, but Software Trigger is disabled for that slot.
+
+While idle, select an assigned camera and click **Software Trigger**
+for one fresh frame, even when reviewing a saved or unsaved group.
+Success replaces the image, deselects the group and shows **Preview**.
+Failure leaves the image and selection in place. If the dialog reports
+**Stop required**, click **Stop** before retrying.
+
+Only the displayed software frame is kept. Selecting a group replaces
+it. Switching cameras in Preview clears it, even if you switch back.
+Click **Software Trigger** again for a new frame. Opening the window,
+switching cameras and changing the rate cause no exposure.
+
+The camera closes after each request. Software Trigger uses no OpenSync
+signal, group number, TIFF or history entry, regardless of **Retain in
+RAM**. During acquisition, Preview shows incoming groups and Software
+Trigger is disabled. **Stop** returns to the idle prompt.
+
+To change **Exposure (µs)**, open the camera's
 `devices/camN.json` in the project tree and save **Camera Parameters**.
 Preview and capture both use each camera's saved exposure in positive
 whole µs. The [camera profile limits](experiment-yaml.md) are inclusive.
@@ -24,9 +48,8 @@ In **Profiles → Synchronizer Profiles**, set the minimum and maximum
 endpoints are inclusive. The Internal Trigger limits apply to Timed
 calibration and PIV Free Run. PIV Triggered shows the External Trigger
 limits for the incoming signal regardless of the selected start button.
-OpenCapture does not measure the incoming rate. Live Preview refreshes
-independently. Camera, laser, pulse timing and adapter constraints can
-further restrict usable rates.
+OpenCapture does not measure the incoming rate. Camera, laser, pulse
+timing and adapter constraints can further restrict usable rates.
 
 **Retain in RAM** is on by default. Uncheck it during acquisition to
 preview new groups without keeping them. Watch memory use on long runs.
@@ -110,7 +133,8 @@ Assign each wired output a participating camera function in
 **Devices → Assign Synchronizers**. A wiring override can describe
 several cameras on a physically shared output. Set
 `softwareTriggerBuilds` to a verified `[firmwareVersion, commandVersion]`
-pair to enable `*TRG` for that build. [OpenSync commands](https://github.com/ErichZimmer/OpenSync/blob/main/documents/docs/src/scpi_commands/scpi_commands_pulse.rst)
+pair to enable synchronized **Trigger** (`*TRG`) for that build.
+**Software Trigger** needs no firmware qualification. [OpenSync commands](https://github.com/ErichZimmer/OpenSync/blob/main/documents/docs/src/scpi_commands/scpi_commands_pulse.rst)
 
 With the bundled GenICam adapter, one Basler camera can use the same
 **FrameStart** counter and overtrigger event support as Single exposure.
@@ -126,7 +150,7 @@ The physical utility uses the Retain in RAM and Z settings in effect
 when it receives the complete group. For a new Z position, set the value
 before triggering the next group.
 
-Timed acquisition and acknowledged software triggers have host-side deadlines. When every camera misses such an event, the service reports the missing group and re-arms the cameras. In external-trigger mode, an upstream pulse that reaches neither a camera input nor any host-readable trigger monitor cannot be observed. Confirm the physical trigger feed during bench qualification.
+Timed acquisition and acknowledged synchronized triggers have host-side deadlines. When every camera misses such an event, the service reports the missing group and re-arms the cameras. In external-trigger mode, an upstream pulse that reaches neither a camera input nor any host-readable trigger monitor cannot be observed. Confirm the physical trigger feed during bench qualification.
 
 ## Verification
 

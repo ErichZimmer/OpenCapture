@@ -447,7 +447,7 @@ class CameraAdapterTests(unittest.TestCase):
         ))
         self.drivers['south'].marker = 987
 
-        preview = self.client.get(cal + '/frame/cam1')
+        preview = self.client.post(cal + '/preview/cam1', json={})
         self.assertEqual(preview.status_code, 200, preview.json)
         self.assertEqual(self.drivers['south'].preview_exposure, 410)
         self.assertEqual(self.drivers['south'].last_gain, 2.5)
@@ -738,7 +738,8 @@ class CameraAdapterTests(unittest.TestCase):
         cal = url + '/calibration/' + str(uuid4())
         self.json(self.client.post(cal, json={}))
         for i, driver in enumerate(self.drivers.values()):
-            reply = self.client.get(cal + f'/frame/cam{i}')
+            reply = self.client.post(cal + f'/preview/cam{i}', json={})
+            self.assertEqual(driver.events[-1], ('close session', 300))
             with Image.open(BytesIO(reply.data)) as image:
                 self.assertEqual(image.getpixel((0, 0)), driver.marker)
         self.json(self.client.post(cal + '/close', json={}))

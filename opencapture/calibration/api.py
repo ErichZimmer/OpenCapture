@@ -34,6 +34,14 @@ def calibration_routes(service, payload):
     def apply(project, token, action):
         return jsonify(service.action(project, token, action, payload()))
 
+    @api.post('/<token>/preview/<slot>')
+    def preview(project, token, slot):
+        object_fields(payload(), ())
+        image = service.preview(project, token, slot)
+        response = display_frame(image)
+        response.cache_control.no_store = True
+        return response
+
     @api.get('/<token>/frame/<slot>')
     def frame(project, token, slot):
         group = request.args.get('group')
@@ -58,6 +66,9 @@ def calibration_routes(service, payload):
         if image is None:
             return '', 204
 
+        return display_frame(image)
+
+    def display_frame(image):
         display = image
         if image.mode != 'L':
             # Scale only the browser rendition. Disk retains the complete sensor samples.

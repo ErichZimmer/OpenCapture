@@ -503,6 +503,33 @@ class CalibrationService:
         self.state = mode
         self.last_trigger = None
 
+    def _device_for(self, slot):
+        for camera in self.rig.cameras:
+            if camera['slot'] == slot:
+                return camera['deviceId']
+
+        raise ProjectError('Choose a participating camera.', 404)
+
+    def preview(self, project_id, token, slot):
+        with self.guard:
+            self._check(project_id, token)
+            if not self.ready or self.state != 'idle':
+                raise ProjectError('Stop acquisition before previewing.', 409)
+
+            device = self._device_for(slot)
+            try:
+                current = self.projects.load(project_id)
+                self._refresh_camera_settings(current)
+                return self.rig.preview(device)
+            except Exception as error:
+                self.state = 'fault'
+                self._report(error)
+                if isinstance(error, ProjectError):
+                    raise
+                raise ProjectError(self.error, 503) from error
+            finally:
+                self.heartbeat = time.monotonic()
+
     def image(self, project_id, token, slot, group):
         with self.guard:
             self._check(project_id, token)
@@ -513,22 +540,6 @@ class CalibrationService:
                         return images[slot]
                 raise ProjectError('This unsaved frame is unavailable.', 404)
 
-            camera = next((item for item in self.rig.cameras if item['slot'] == slot), None)
-            if not camera:
-                raise ProjectError('Choose a participating camera.', 404)
-
-            device = camera['deviceId']
-            if self.state == 'idle':
-                try:
-                    current = self.projects.load(self.owner[0])
-                    self._refresh_camera_settings(current)
-                    return self.rig.preview(device)
-                except Exception as error:
-                    self.state = 'fault'
-                    self._report(error)
-                    if isinstance(error, ProjectError):
-                        raise
-                    raise ProjectError(self.error, 503) from error
-
+            device = self._device_for(slot)
             frame = self.last_frames.get(device)
             return frame['image'] if frame else None
