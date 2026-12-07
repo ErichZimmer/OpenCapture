@@ -10,7 +10,7 @@ class ResolvedCamera:
     serial: str
     profile: CameraProfile
     pixel_format: str
-    exposure_us: int
+    exposure_us: int | float
     trigger_input: str
     trigger_edge: str
     device_id: str | None = None
@@ -19,6 +19,17 @@ class ResolvedCamera:
     roi: dict | None = None
     gain_db: float = 0
     sensor_binning: bool = False
+    shutter_mode: str = 'single'
+
+    @property
+    def timing(self):
+        return self.profile.timing(self.pixel_format)
+
+    @property
+    def rate_limit(self):
+        if self.shutter_mode == 'single':
+            return self.timing['maxFrameRateHz']
+        return self.timing['maxPivRateHz']
 
     @classmethod
     def from_record(cls, record):
@@ -32,6 +43,7 @@ class ResolvedCamera:
             exposure_us=record['exposure_us'],
             trigger_input=record['trigger_input'],
             trigger_edge=record['trigger_edge'],
+            shutter_mode=record.get('shutter_mode', 'single'),
             roi=record.get('roi'),
             device_id=record.get('device_id'),
             synchronizer_output=record['opensync_output'],
@@ -52,6 +64,8 @@ class ResolvedCamera:
             'opensync_output': self.synchronizer_output,
             'expected_frames': self.expected_frames,
         }
+        if self.profile.piv_shutter:
+            record['shutter_mode'] = self.shutter_mode
         if self.roi is not None:
             record['roi'] = self.roi.copy()
         if self.device_id is not None:

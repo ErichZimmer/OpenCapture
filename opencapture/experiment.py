@@ -49,6 +49,7 @@ from .validation import (
     ProjectError,
     camera_identity,
     camera_exposure,
+    exposure_profile,
     check_camera_output,
     camera_roi,
     catalog_index,
@@ -335,6 +336,10 @@ def _capture(value):
         raise ProjectError('Choose a software or physical run start.')
 
     settings = ACQUISITION_DEFAULTS.copy()
+    if timing == 'free_run':
+        settings.update(triggerDelayUs=None, triggerSkips=None)
+    else:
+        settings['repetitionFrequencyHz'] = None
     if value['mode'] == 'autocorrelation':
         settings['interframeUs'] = 60
 
@@ -414,14 +419,13 @@ def _opensync(value, capture, files):
     }
 
 
-def _cameras(rows, files):
+def _cameras(rows, files, mode):
     if not isinstance(rows, list) or not 1 <= len(rows) <= len(CAMERA_SLOTS):
         raise ProjectError('Assign one to eight cameras.')
 
     fields = (
         'alias',
         'serial',
-        'exposure_us',
         'trigger_input',
         'trigger_edge',
         'profile',
@@ -432,6 +436,7 @@ def _cameras(rows, files):
     devices = set()
     for row in rows:
         optional = (
+            'exposure_us',
             'device_id',
             'roi',
             'pixel_format',
@@ -473,11 +478,18 @@ def _cameras(rows, files):
             raise ProjectError(message)
         settings = profile.as_record()
         check_camera_output(alias, output, settings, legacy_yaml=True)
-        exposure = camera_exposure(
-            row['exposure_us'],
-            f'{alias} exposure',
-            settings,
-        )
+
+        native = mode == 'double_exposure_ab' and profile.piv_shutter
+        if native and profile.fixed_exposures:
+            shutter = 'piv_fixed'
+            exposure = profile.timing(output['bitDepth'])['exposure1Us']
+        else:
+            shutter = 'piv_adjustable' if native else 'single'
+            exposure = camera_exposure(
+                row.get('exposure_us'),
+                f'{alias} exposure',
+                exposure_profile(settings, mode),
+            )
 
         line = _text(row['trigger_input'], 'camera trigger input')
         if not re.fullmatch(r'Line[0-9]+', line):
@@ -495,6 +507,7 @@ def _cameras(rows, files):
             gain_db=output['gainDb'],
             sensor_binning=output['sensorBinning'],
             exposure_us=exposure,
+            shutter_mode=shutter,
             trigger_input=line,
             trigger_edge=row['trigger_edge'],
         )
@@ -556,7 +569,7 @@ def resolve_acquisition(document, directory=None):
     capture, start = _capture(document['capture'])
     with _ProfileFiles(directory) as files:
         opensync = _opensync(document['opensync'], capture, files)
-        cameras = _cameras(document['cameras'], files)
+        cameras = _cameras(document['cameras'], files, capture.mode)
         files.verify_references()
 
     laser = opensync['laser_profile']
@@ -632,6 +645,7 @@ def load_experiment(path, roots):
         if isinstance(document.get('cameras'), list):
             for camera in document['cameras']:
                 if isinstance(camera, dict):
+                    camera.pop('shutter_mode', None)
                     camera.pop('expected_frames', None)
                     camera.pop('opensync_output', None)
 
@@ -665,7 +679,7 @@ def saved_camera_serial(device):
     return serial
 
 
-def camera_assignment(slot, device, profile, records):
+def camera_assignment(slot, device, profile, records, mode='single_exposure'):
     profile = dict(profile)
     profile.pop('pixelBinning', None)
     record = records.get(slot, {})
@@ -680,7 +694,7 @@ def camera_assignment(slot, device, profile, records):
         'gain_db': output['gainDb'],
         'sensor_binning': output['sensorBinning'],
     }
-    camera['exposure_us'] = saved_camera_exposure(record, profile)
+    camera['exposure_us'] = saved_camera_exposure(record, profile, mode)
     roi = record.get('roi')
     if roi is not None:
         camera['roi'] = roi
@@ -722,6 +736,7 @@ def _project_document(
     start,
     on_overtrigger,
     camera_slot,
+    capture_mode,
 ):
     assignments = read_camera_assignments(project['cameras'], ids)
     sync = read_synchronizer_assignment(
@@ -732,6 +747,9 @@ def _project_document(
 
     saved = project.get('acquisition', ACQUISITION_DEFAULTS)
     settings = read_acquisition_settings(saved)
+    if capture_mode is not None:
+        settings = replace(settings, mode=capture_mode)
+
     if settings.trigger_mode == 'free':
         settings = replace(settings, trigger_skips=None, trigger_delay_us=None)
     else:
@@ -757,7 +775,9 @@ def _project_document(
         trigger_input = profile.get('triggerInput', 1)
         cameras.append(
             {
-                **camera_assignment(assignment.slot, device, profile, records),
+                **camera_assignment(
+                    assignment.slot, device, profile, records, settings.mode,
+                ),
                 'trigger_input': f'Line{trigger_input}',
                 'trigger_edge': 'rising',
             }
@@ -875,6 +895,7 @@ def project_experiment(
     synchronizer_profiles=(),
     camera_profiles=(),
     camera_slot=None,
+    capture_mode=None,
 ):
     folder = outside_state(folder, app_data_root())
     project = _saved_record(contained_path(folder, 'project.json'))
@@ -932,6 +953,7 @@ def project_experiment(
             start,
             on_overtrigger,
             camera_slot,
+            capture_mode,
         )
     except (AttributeError, KeyError, TypeError, IndexError) as error:
         raise ProjectError(f'Invalid saved project setup: {error}') from error

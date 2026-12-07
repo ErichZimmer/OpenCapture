@@ -372,8 +372,15 @@ export function mountWorkspace(element, actions) {
         keepIncomplete.setAttribute('aria-checked', String(keepChecked));
 
         if (acquisition) {
+            const timingFields = ['repetitionFrequencyHz', 'triggerSkips', 'triggerDelayUs', 'warmUpTriggers'];
             for (const [key, input] of Object.entries(acquisitionNumbers)) {
-                input.value = acquisition[key] ?? '';
+                const fallback = timingFields.includes(key) ? input.defaultValue : '';
+                input.value = acquisition[key] ?? fallback;
+            }
+
+            const delay = acquisitionNumbers.triggerDelayUs;
+            if (delay.valueAsNumber === 0) {
+                delay.value = delay.defaultValue;
             }
 
             triggerMode.value = acquisition.triggerMode;

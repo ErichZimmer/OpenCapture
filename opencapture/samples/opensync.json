@@ -60,149 +60,171 @@
   "cameraDevices": [
     {
       "id": "camera-device-01",
-      "name": "Basler a2a1920-160umBAS",
+      "name": "Basler a2A1920-160umBAS",
       "serial": "40192001",
       "connection": "USB3",
       "port": "Port 7",
       "defaultProfileId": "camera-a2a1920-160umbas",
-      "model": "a2a1920-160umBAS"
+      "model": "a2A1920-160umBAS"
     },
     {
       "id": "camera-device-02",
-      "name": "Basler a2a1920-160umBAS",
+      "name": "Basler a2A1920-160umBAS",
       "serial": "40192002",
       "connection": "USB3",
       "port": "Port 8",
       "defaultProfileId": "camera-a2a1920-160umbas",
-      "model": "a2a1920-160umBAS"
+      "model": "a2A1920-160umBAS"
     },
     {
       "id": "camera-device-03",
-      "name": "Basler a2a1920-160umBAS",
+      "name": "Basler a2A1920-160umBAS",
       "serial": "40192003",
       "connection": "USB3",
       "port": "Port 9",
       "defaultProfileId": "camera-a2a1920-160umbas",
-      "model": "a2a1920-160umBAS"
+      "model": "a2A1920-160umBAS"
     },
     {
       "id": "camera-device-04",
-      "name": "Basler a2a1920-160umBAS",
+      "name": "Basler a2A1920-160umBAS",
       "serial": "40192004",
       "connection": "USB3",
       "port": "Port 10",
       "defaultProfileId": "camera-a2a1920-160umbas",
-      "model": "a2a1920-160umBAS"
+      "model": "a2A1920-160umBAS"
     },
     {
       "id": "camera-device-05",
-      "name": "Basler a2a1920-160umBAS",
+      "name": "Basler a2A1920-160umBAS",
       "serial": "40192005",
       "connection": "USB3",
       "port": "Port 11",
       "defaultProfileId": "camera-a2a1920-160umbas",
-      "model": "a2a1920-160umBAS"
+      "model": "a2A1920-160umBAS"
     },
     {
       "id": "camera-device-06",
-      "name": "Basler a2a1920-160umBAS",
+      "name": "Basler a2A1920-160umBAS",
       "serial": "40192006",
       "connection": "USB3",
       "port": "Port 12",
       "defaultProfileId": "camera-a2a1920-160umbas",
-      "model": "a2a1920-160umBAS"
+      "model": "a2A1920-160umBAS"
     },
     {
       "id": "camera-device-07",
-      "name": "Basler a2a1920-160umBAS",
+      "name": "Basler a2A1920-160umBAS",
       "serial": "40192007",
       "connection": "USB3",
       "port": "Port 13",
       "defaultProfileId": "camera-a2a1920-160umbas",
-      "model": "a2a1920-160umBAS"
+      "model": "a2A1920-160umBAS"
     },
     {
       "id": "camera-device-08",
-      "name": "Basler a2a1920-160umBAS",
+      "name": "Basler a2A1920-160umBAS",
       "serial": "40192008",
       "connection": "USB3",
       "port": "Port 14",
       "defaultProfileId": "camera-a2a1920-160umbas",
-      "model": "a2a1920-160umBAS"
+      "model": "a2A1920-160umBAS"
     },
     {
       "id": "camera-device-09",
-      "name": "Basler a2a1920-160umBAS",
+      "name": "Basler a2A1920-160umBAS",
       "serial": "40192009",
       "connection": "USB3",
       "port": "Port 15",
       "defaultProfileId": "camera-a2a1920-160umbas",
-      "model": "a2a1920-160umBAS"
+      "model": "a2A1920-160umBAS"
     },
     {
       "id": "camera-device-10",
-      "name": "Basler a2a1920-160umBAS",
+      "name": "Basler a2A1920-160umBAS",
       "serial": "40192010",
       "connection": "USB3",
       "port": "Port 16",
       "defaultProfileId": "camera-a2a1920-160umbas",
-      "model": "a2a1920-160umBAS"
+      "model": "a2A1920-160umBAS"
     },
     {
       "id": "camera-device-11",
-      "name": "Basler a2a1920-160umBAS",
+      "name": "Basler a2A1920-160umBAS",
       "serial": "40192011",
       "connection": "USB3",
       "port": "Port 17",
       "defaultProfileId": "camera-a2a1920-160umbas",
-      "model": "a2a1920-160umBAS"
+      "model": "a2A1920-160umBAS"
     },
     {
       "id": "camera-device-12",
-      "name": "Basler a2a1920-160umBAS",
+      "name": "Basler a2A1920-160umBAS",
       "serial": "40192012",
       "connection": "USB3",
       "port": "Port 18",
       "defaultProfileId": "camera-a2a1920-160umbas",
-      "model": "a2a1920-160umBAS"
+      "model": "a2A1920-160umBAS"
     }
   ],
   "cameraProfiles": [
     {
       "id": "camera-a2a1920-160umbas",
-      "bitDepths": ["Mono8", "Mono10", "Mono12"],
+      "name": "a2A1920-160umBAS",
+      "bitDepths": [
+        "Mono8",
+        "Mono12"
+      ],
       "minGainDb": 0,
       "maxGainDb": 48,
       "sensorBinning": true,
-      "name": "a2a1920-160umBAS",
       "adapter": "genicam",
+      "triggerInput": 1,
+      "triggerTtlWidthUs": 100,
       "triggerDelayUs": 17,
-      "triggerJitterUs": null,
-      "exposureJitterUs": null,
-      "blindTimeUs": null,
-      "minInterframeUs": 65,
-      "minExposureUs": 100,
-      "maxExposureUs": 10000000,
-      "defaultExposureUs": 300,
-      "maxFrameRateHz": 164
-    },
-    {
-      "id": "camera-aca2500-60um",
-      "bitDepths": ["Mono8", "Mono10"],
-      "minGainDb": 0,
-      "maxGainDb": 12,
-      "sensorBinning": false,
-      "name": "acA2500-60um",
-      "adapter": "genicam",
-      "triggerDelayUs": 17,
-      "triggerJitterUs": null,
-      "exposureJitterUs": null,
-      "blindTimeUs": null,
-      "minInterframeUs": 95,
       "minExposureUs": 100,
       "maxExposureUs": 1000000,
       "defaultExposureUs": 300,
-      "maxFrameRateHz": 60
+      "pivShutter": false,
+      "timingByDepth": {
+        "Mono8": {
+          "minInterframeUs": 65,
+          "maxFrameRateHz": 160
+        },
+        "Mono12": {
+          "minInterframeUs": 130,
+          "maxFrameRateHz": 80
+        }
+      }
+    },
+    {
+      "id": "camera-aca2500-60um",
+      "name": "acA2500-60um",
+      "bitDepths": [
+        "Mono8",
+        "Mono10"
+      ],
+      "minGainDb": 0,
+      "maxGainDb": 12,
+      "sensorBinning": false,
+      "adapter": "genicam",
+      "triggerInput": 1,
+      "triggerTtlWidthUs": 100,
+      "triggerDelayUs": 17,
+      "minExposureUs": 100,
+      "maxExposureUs": 1000000,
+      "defaultExposureUs": 300,
+      "pivShutter": false,
+      "timingByDepth": {
+        "Mono8": {
+          "minInterframeUs": 95,
+          "maxFrameRateHz": 60
+        },
+        "Mono10": {
+          "minInterframeUs": 95,
+          "maxFrameRateHz": 30
+        }
+      }
     }
   ],
   "outputFunctions": [

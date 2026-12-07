@@ -33,7 +33,7 @@ def _validation_period(capture, cameras, laser):
     if frequency is not None:
         _check_range('Sample frequency', frequency, minimum, maximum)
     elif capture.sample_count > 1:
-        frame_rates = [row.profile.max_frame_rate_hz for row in cameras]
+        frame_rates = [row.rate_limit for row in cameras]
         if maximum == 0 or 0 in frame_rates:
             message = 'Repeated samples require a positive equipment rate.'
             raise ProjectError(message)
@@ -56,6 +56,7 @@ class _ShutterWindow:
 
 
 def _shutter_window(exposure, profile):
+    exposure = _exact_number(exposure)
     delay = _exact_number(profile.trigger_delay_us)
     trigger_jitter = _exact_number(profile.trigger_jitter_us)
     exposure_jitter = _exact_number(profile.exposure_jitter_us)
@@ -75,32 +76,36 @@ def camera_recovery_us(exposure_us, profile):
     return window.latest_close + _exact_number(profile.blind_time_us)
 
 
-def check_camera_interval(profile, exposure_us, interval_us):
+def minimum_single_interval_us(exposure_us, profile, timing):
+    window = _shutter_window(exposure_us, profile)
+    recovered = window.latest_close + _exact_number(profile.blind_time_us)
+    gap = _exact_number(timing['minInterframeUs'])
+    next_open = window.latest_close + gap
+    return max(recovered, next_open - window.earliest_open)
+
+
+def check_camera_interval(profile, exposure_us, interval_us, depth='Mono8'):
     if interval_us <= _exact_number(profile.trigger_ttl_width_us or 1):
         message = 'Camera trigger TTL width must fit between triggers.'
         raise ProjectError(message)
 
-    if interval_us < camera_recovery_us(exposure_us, profile):
-        message = 'The camera must finish recovery before its next trigger.'
+    timing = profile.timing(depth)
+    if interval_us < minimum_single_interval_us(exposure_us, profile, timing):
+        message = 'Camera recovery and the shutter gap must fit between triggers.'
         raise ProjectError(message)
 
-    _check_range(
-        'Camera trigger spacing',
-        interval_us,
-        profile.min_interframe_us,
-        None,
-    )
     _check_range(
         'Camera frame rate',
         Fraction(1_000_000) / interval_us,
         None,
-        profile.max_frame_rate_hz,
+        timing['maxFrameRateHz'],
     )
 
 
 def _pair_timing(camera):
     profile = camera.profile
-    if profile.trigger_delay_us is None or profile.min_interframe_us is None:
+    gap = camera.timing['minInterframeUs']
+    if profile.trigger_delay_us is None or gap is None:
         message = (
             'Double Exposure requires trigger delay (triggerDelayUs) and '
             'minimum shutter gap (minInterframeUs) in the camera profile '
@@ -110,8 +115,8 @@ def _pair_timing(camera):
 
     return (
         _exact_number(profile.trigger_delay_us),
-        camera.exposure_us,
-        _exact_number(profile.min_interframe_us),
+        _exact_number(camera.exposure_us),
+        _exact_number(gap),
     )
 
 
@@ -136,15 +141,20 @@ def _pair_offsets(cameras, spacing, width):
     interval = exposure + gap
     midpoint = delay + exposure + Fraction(gap, 2)
     first = midpoint - Fraction(spacing + width, 2)
+    second = first + spacing - interval
+
     for camera in cameras:
         window = _shutter_window(exposure, camera.profile)
-        for start in (first, first + spacing - interval):
-            if (
-                start < window.latest_open
-                or start + width > window.earliest_close
-            ):
-                message = 'The light pulses must fit in every camera exposure.'
-                raise ProjectError(message)
+        if (
+            first < window.latest_open
+            or first + width > window.earliest_close
+            or second < window.latest_open
+            or (
+                camera.shutter_mode == 'single'
+                and second + width > window.earliest_close
+            )
+        ):
+            raise ProjectError('The light pulses must fit in every camera exposure.')
 
         available = interval + window.earliest_open - window.latest_close
         if available < _exact_number(camera.profile.blind_time_us):
@@ -166,13 +176,20 @@ def _check_camera_period(camera, capture, period, interval):
     exposure = camera.exposure_us
     profile = camera.profile
     window = _shutter_window(exposure, profile)
+    if camera.shutter_mode != 'single':
+        if period <= window.latest_open + spacing:
+            raise ProjectError('The second exposure must open within the sample period.')
+        if capture.sample_count > 1:
+            _check_range('PIV pair rate', 1_000_000 / period, None, camera.rate_limit)
+        return
+
     if window.latest_close > remaining:
         raise ProjectError('The exposures exceed the sample period.')
     if capture.sample_count == 1:
         return
 
     if interval is None:
-        check_camera_interval(profile, exposure, remaining)
+        check_camera_interval(profile, exposure, remaining, camera.pixel_format)
         return
 
     if remaining < max(spacing, camera_recovery_us(exposure, profile)):
@@ -182,7 +199,7 @@ def _check_camera_period(camera, capture, period, interval):
         'Camera frame rate',
         2_000_000 / period,
         None,
-        profile.max_frame_rate_hz,
+        camera.rate_limit,
     )
 
 
@@ -377,7 +394,11 @@ def plan_sequence(capture, cameras, opensync):
         if isinstance(laser, FlashlampLaserProfile):
             durations = [0, 0]
         interval, offsets = _pair_offsets(cameras, spacing, durations[0])
-        triggers = {0: 'A', interval: 'B'}
+        triggers = {0: 'A'}
+        if any(camera.shutter_mode == 'single' for camera in cameras):
+            if any(camera.shutter_mode != 'single' for camera in cameras):
+                raise ProjectError('Double Exposure requires matching shutter modes.')
+            triggers[interval] = 'B'
     else:
         windows = [
             _shutter_window(camera.exposure_us, camera.profile)
@@ -408,7 +429,7 @@ def plan_sequence(capture, cameras, opensync):
         message = 'The sequence must emit one edge per illumination pulse.'
         raise ProjectError(message)
 
-    roles = [event['frame_role'] for event in events if event['camera_outputs']]
+    roles = ['A', 'B'] if paired else [mode]
     expected = capture.sample_count * len(roles)
     resolved = [
         replace(camera, synchronizer_output=output, expected_frames=expected)

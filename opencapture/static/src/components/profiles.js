@@ -83,8 +83,103 @@ function capability(label, key, enabled) {
     return choice;
 }
 
+function shutterTiming(profile, depth) {
+    const group = region('PIV shutter');
+    const choices = element('div', 'oc-two-columns');
+    const piv = capability('PIV Shutter', 'pivShutter', profile.pivShutter);
+    const fixed = capability('Fixed Exposures', 'fixedExposures', profile.fixedExposures);
+    choices.append(piv, fixed);
+    group.append(choices);
+
+    const adjustment = section(
+        'Adjustable Exposure 1',
+        [
+            ['minExposureUs', 'Min Exposure 1 (µs)'],
+            ['maxExposureUs', 'Max Exposure 1 (µs)'],
+            ['defaultExposureUs', 'Default Exposure 1 (µs)']
+        ],
+        profile.pivExposure ?? {},
+        'oc-three-columns'
+    );
+    for (const control of adjustment.querySelectorAll('input')) {
+        control.dataset.pivExposure = '';
+        control.required = true;
+    }
+
+    const scroller = element('div', 'oc-profile-table-scroll');
+    const table = element('table', 'oc-oscillators');
+    table.setAttribute('aria-label', 'Shutter timing by bit depth');
+    const header = table.createTHead().insertRow();
+    const parameter = element('th', '', 'Parameter');
+    parameter.scope = 'col';
+    header.append(parameter);
+
+    const formats = depth.querySelectorAll('input');
+    for (const format of formats) {
+        const heading = element('th', '', format.value);
+        heading.scope = 'col';
+        header.append(heading);
+    }
+
+    const rows = table.createTBody();
+    const fields = [
+        ['minInterframeUs', 'Min interframe time (µs)'],
+        ['maxFrameRateHz', 'Max FPS · Single shutter'],
+        ['maxPivRateHz', 'Max FPS · Double shutter'],
+        ['exposure1Us', 'Exposure 1 · Double shutter (μs)']
+    ];
+    for (const [key, label] of fields) {
+        const row = rows.insertRow();
+        const heading = element('th', '', label);
+        heading.scope = 'row';
+        row.append(heading);
+
+        for (const format of formats) {
+            const timing = profile.timingByDepth ? profile.timingByDepth[format.value] : profile;
+            const control = numericControl(format.checked ? timing?.[key] : null, key, '');
+            control.dataset.depth = format.value;
+            control.required = true;
+            control.setAttribute('aria-label', format.value + ', ' + label);
+            row.insertCell().append(control);
+        }
+    }
+
+    function updateTiming() {
+        const native = piv.querySelector('input').checked;
+        const fixedControl = fixed.querySelector('input');
+        fixedControl.disabled = !native;
+        const adjustable = native && !fixedControl.checked;
+        adjustment.hidden = !adjustable;
+        for (const control of adjustment.querySelectorAll('input')) {
+            control.disabled = !adjustable;
+        }
+
+        for (const [index, format] of formats.entries()) {
+            for (const row of rows.rows) {
+                const control = row.cells[index + 1].firstChild;
+                const key = control.dataset.key;
+                const nativeRate = key === 'maxPivRateHz' && !native;
+                const fixedLength = key === 'exposure1Us' && !(native && fixedControl.checked);
+                control.disabled = !format.checked || nativeRate || fixedLength;
+            }
+        }
+    }
+
+    depth.addEventListener('change', updateTiming);
+    piv.addEventListener('change', updateTiming);
+    fixed.addEventListener('change', updateTiming);
+    updateTiming();
+
+    scroller.append(table);
+    group.append(adjustment);
+
+    const byDepth = region('Timing by bit depth');
+    byDepth.append(scroller);
+    return [group, byDepth];
+}
+
 function cameraDetails(profile, adapters) {
-    const depth = region('Bit Depth');
+    const depth = region('Supported bit depths');
     const formats = profile.bitDepths ?? [profile.bitDepth];
     for (const format of ['Mono8', 'Mono10', 'Mono12']) {
         const enabled = format === 'Mono8' || formats.includes(format);
@@ -103,42 +198,50 @@ function cameraDetails(profile, adapters) {
 
     triggerInput.value = String(profile.triggerInput ?? '');
     const width = numericControl(profile.triggerTtlWidthUs, 'triggerTtlWidthUs', '1');
-    const trigger = element('div', 'oc-two-columns');
+    const trigger = region('Trigger');
     trigger.append(
         field('Trigger input', triggerInput),
-        field('Trigger TTL width (µs)', width)
+        field('Trigger TTL width (µs)', width),
+        field(
+            'Trigger-to-exposure delay (µs)',
+            numericControl(profile.triggerDelayUs, 'triggerDelayUs')
+        )
     );
 
-    return [
-        adapterField(adapters, profile.adapter),
+    const hardware = element('div', 'oc-camera-profile-column');
+    hardware.append(
         depth,
         binning,
-        trigger,
         section(
-            'Measured timing',
+            'Gain',
             [
-                ['triggerDelayUs', 'Trigger-to-exposure delay (µs)'],
-                ['triggerJitterUs', 'Trigger jitter (µs)'],
-                ['exposureJitterUs', 'Exposure jitter (µs)'],
-                ['blindTimeUs', 'Blind time (µs)'],
-                ['minInterframeUs', 'Minimum interframe time (µs)']
+                ['minGainDb', 'Min gain (dB)'],
+                ['maxGainDb', 'Max gain (dB)']
             ],
             profile,
-            'oc-timing-list'
+            'oc-camera-field-rows'
         ),
+        trigger
+    );
+
+    const shutter = element('div', 'oc-camera-profile-column oc-shutter-column');
+    shutter.append(
         section(
-            'Camera limits',
+            'Single shutter',
             [
-                ['minGainDb', 'Minimum gain (dB)'],
-                ['maxGainDb', 'Maximum gain (dB)'],
-                ['minExposureUs', 'Minimum exposure (µs)'],
-                ['maxExposureUs', 'Maximum exposure (µs)'],
-                ['defaultExposureUs', 'Default exposure (µs)'],
-                ['maxFrameRateHz', 'Maximum frame rate (fps)']
+                ['minExposureUs', 'Min exposure (µs)'],
+                ['maxExposureUs', 'Max exposure (µs)'],
+                ['defaultExposureUs', 'Default exposure (µs)']
             ],
-            profile
-        )
-    ];
+            profile,
+            'oc-three-columns'
+        ),
+        ...shutterTiming(profile, depth)
+    );
+
+    const columns = element('div', 'oc-camera-profile-columns');
+    columns.append(hardware, shutter);
+    return [adapterField(adapters, profile.adapter), columns];
 }
 
 function oscillatorTable(oscillators) {
@@ -345,8 +448,17 @@ function readFields(form) {
     const result = {};
 
     for (const control of form.querySelectorAll('[data-key]')) {
+        if (control.disabled && control.dataset.key !== 'bitDepths') {
+            continue;
+        }
+
         let target = result;
-        if (control.dataset.oscillator !== undefined) {
+        if (control.dataset.depth) {
+            result.timingByDepth ??= {};
+            target = result.timingByDepth[control.dataset.depth] ??= {};
+        } else if (control.dataset.pivExposure !== undefined) {
+            target = result.pivExposure ??= {};
+        } else if (control.dataset.oscillator !== undefined) {
             result.oscillators ??= [{}, {}];
             target = result.oscillators[Number(control.dataset.oscillator)];
         }
@@ -430,9 +542,8 @@ export async function showProfiles(kind, library, project, commit, trigger) {
             item.setAttribute('aria-pressed', String(item.dataset.profile === record?.id));
         }
 
-        const label = category === 'cameraProfiles' ? 'Profile Name' : 'Profile name';
         form.replaceChildren(
-            profileName(label, record?.name ?? ''),
+            profileName('Profile name', record?.name ?? ''),
             ...details(record ?? defaults, adapters)
         );
 
@@ -519,6 +630,10 @@ export async function showProfiles(kind, library, project, commit, trigger) {
     const create = button('New Profile', function newProfile(event) {
         return selectDraft(undefined, event.currentTarget);
     }, 'oc-button oc-profile-new');
+
+    if (category === 'cameraProfiles') {
+        create.classList.add('oc-primary');
+    }
 
     for (const record of records) {
         const item = button(record.name, function chooseProfile(event) {

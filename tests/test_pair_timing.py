@@ -1,5 +1,6 @@
 import unittest
 
+from opencapture.acquisition.simulated import SimulatedDevices
 from opencapture.adapters.opensync import pulse_settings
 from opencapture.experiment import resolve_acquisition
 from opencapture.projects.store import SAMPLES, read_record
@@ -202,6 +203,115 @@ class PairTimingTests(unittest.TestCase):
                 self.plan(interframe_us=gap + 19)
             sequence, _ = self.plan(interframe_us=gap + 20)
             self.assertEqual(sequence['programmed_ab_spacing_us'], 100 + gap)
+
+    def test_basler_depth_selects_waveform_and_sustained_pair_limit(self):
+        cases = (
+            ('camera-a2a1920-160umbas', 'Mono8', 65, 80),
+            ('camera-a2a1920-160umbas', 'Mono12', 130, 40),
+            ('camera-aca2500-60um', 'Mono8', 95, 30),
+            ('camera-aca2500-60um', 'Mono10', 95, 15),
+        )
+        for model, depth, gap, rate in cases:
+            with self.subTest(model=model, depth=depth):
+                profile = read_record(STARTER / 'profiles' / f'{model}.json')
+                for camera in (self.camera, self.peer):
+                    camera.update(profile=profile, pixel_format=depth, exposure_us=300)
+                settings = self.document['capture']
+                settings.update(interframe_us=gap + 20, repetition_frequency_hz=rate)
+
+                plan = resolve_acquisition(self.document)
+                sequence = plan['sequence']
+                channels = sequence['pulse_params']
+                self.assertEqual(channels['channel_2']['data'], [
+                    0, 100e-6, (300 + gap) / 1e6, (400 + gap) / 1e6,
+                ])
+                self.assertEqual(channels['channel_1']['data'], [
+                    297e-6, 317e-6, (317 + gap) / 1e6, (337 + gap) / 1e6,
+                ])
+                for camera in plan['cameras']:
+                    self.assertEqual(camera['expected_frames'], 2 * settings['samples'])
+
+                with self.assertRaisesRegex(ProjectError, 'frame rate'):
+                    self.plan(repetition_frequency_hz=rate + 1)
+
+    def test_repeated_single_shutter_gap_at_mono12_rate_limit(self):
+        profile = read_record(
+            STARTER / 'profiles' / 'camera-a2a1920-160umbas.json',
+        )
+        for mode in ('single_exposure', 'autocorrelation'):
+            with self.subTest(mode=mode):
+                for camera in self.document['cameras']:
+                    camera.update(
+                        profile=profile,
+                        pixel_format='Mono12',
+                        exposure_us=12_370,
+                    )
+
+                self.plan(mode=mode, repetition_frequency_hz=80)
+                self.camera['exposure_us'] += 1
+                with self.assertRaisesRegex(ProjectError, 'shutter gap'):
+                    self.plan(mode=mode, repetition_frequency_hz=80)
+
+    def test_native_pair_simulation_and_mode_changes(self):
+        profile = self.camera['profile']
+        del profile['minInterframeUs']
+        del profile['maxFrameRateHz']
+        timing = {'minInterframeUs': 60, 'maxFrameRateHz': 8, 'maxPivRateHz': 5}
+        profile.update(
+            bitDepths=['Mono8'],
+            timingByDepth={'Mono8': timing},
+            pivShutter=True,
+            minExposureUs=90,
+            maxExposureUs=110,
+        )
+        for fixed in (True, False):
+            with self.subTest(fixed=fixed):
+                profile['fixedExposures'] = fixed
+                if fixed:
+                    timing['exposure1Us'] = 130.5
+                else:
+                    del timing['exposure1Us']
+                    profile['pivExposure'] = {
+                        'minExposureUs': 80, 'maxExposureUs': 105, 'defaultExposureUs': 85,
+                    }
+
+                plan = resolve_acquisition(self.document)
+                if fixed:
+                    for row in (self.camera, self.peer):
+                        del row['exposure_us']
+                    self.assertEqual(resolve_acquisition(self.document), plan)
+                    for row in (self.camera, self.peer):
+                        row['exposure_us'] = 100
+
+                now = 0
+                devices = SimulatedDevices('fixture', clock=lambda: now)
+                devices.program(plan)
+                camera = devices.open_camera(plan['cameras'][0])
+                camera.arm()
+                devices.start()
+                devices.status()
+
+                now = devices.light_offsets[0]
+                devices.status()
+                self.assertEqual(camera.read().role, 'A')
+                self.assertIsNone(camera.read())
+                now = devices.light_offsets[1]
+                devices.status()
+                self.assertEqual(camera.read().role, 'B')
+                self.assertIsNone(camera.read())
+
+                with self.assertRaisesRegex(ProjectError, 'PIV pair rate'):
+                    self.plan(repetition_frequency_hz=6)
+                sequence, channels = self.plan(mode='single_exposure')
+                self.assertEqual(sequence['frame_roles'], ['single_exposure'])
+                self.assertEqual(channels[1], [0, 1e-6])
+                with self.assertRaisesRegex(ProjectError, 'frame rate'):
+                    self.plan(mode='single_exposure', repetition_frequency_hz=9)
+
+        self.camera['exposure_us'] = 108
+        with self.assertRaisesRegex(ProjectError, 'profile maximum'):
+            self.plan()
+        self.plan(mode='single_exposure')
 
     def test_required_pair_timing_and_jitter_margin(self):
         profile = self.camera['profile']

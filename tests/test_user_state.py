@@ -53,6 +53,8 @@ class UserStateTests(unittest.TestCase):
             self.assertEqual(profile.pop('defaultExposureUs'), 300)
             self.assertEqual(profile.pop('triggerTtlWidthUs'), 100)
             for field in (
+                'timingByDepth',
+                'pivShutter',
                 'bitDepths',
                 'minGainDb',
                 'maxGainDb',

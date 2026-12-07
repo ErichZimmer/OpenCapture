@@ -125,6 +125,12 @@ class SimulatedDevices:
             for event in events
             if event['camera_outputs']
         ]
+        if self.roles == ('A', 'B') and len(self.offsets) == 1:
+            # A native shutter opens B internally after Exposure 1 and the gap.
+            interval = sequence['programmed_ab_spacing_us']
+            delay = plan['cameras'][0]['profile']['triggerDelayUs']
+            self.offsets.append((shift + delay + interval) / 1_000_000)
+
         pulse_ends = [
             (shift + event['offset_us'] + event['illumination_duration_us']) / 1_000_000
             for event in events

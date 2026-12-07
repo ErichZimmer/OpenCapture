@@ -52,14 +52,20 @@ export async function showRegion(workspace, slot, save, trigger) {
             return row.id === camera.profileId;
         }
     );
-    const defaultExposure = profile.defaultExposureUs ?? 300;
+    let limits = profile;
+    const mode = workspace.project.acquisition?.mode ?? 'double_exposure_ab';
+    if (mode === 'double_exposure_ab' && profile.pivShutter) {
+        limits = profile.pivExposure ?? {};
+    }
+
+    const defaultExposure = limits.defaultExposureUs ?? profile.defaultExposureUs ?? 300;
     const record = workspace.cameraFiles[slot];
     const {roi, exposureUs} = record;
     const dialog = await createDialog(`Camera Parameters · ${slot}`, 'roi', trigger);
     const exposure = input(exposureUs, 'number');
-    exposure.min = Math.max(1, Math.ceil(profile.minExposureUs ?? 1));
-    if (profile.maxExposureUs !== null && profile.maxExposureUs !== undefined) {
-        exposure.max = Math.floor(profile.maxExposureUs);
+    exposure.min = Math.max(1, Math.ceil(limits.minExposureUs ?? 1));
+    if (limits.maxExposureUs !== null && limits.maxExposureUs !== undefined) {
+        exposure.max = Math.floor(limits.maxExposureUs);
     }
     exposure.step = '1';
     exposure.required = true;

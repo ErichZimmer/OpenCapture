@@ -1,8 +1,11 @@
 {
   "type": "camera",
   "id": "camera-a2a1920-160umbas",
-  "name": "a2a1920-160umBAS",
-  "bitDepths": ["Mono8", "Mono10", "Mono12"],
+  "name": "a2A1920-160umBAS",
+  "bitDepths": [
+    "Mono8",
+    "Mono12"
+  ],
   "minGainDb": 0,
   "maxGainDb": 48,
   "sensorBinning": true,
@@ -10,12 +13,18 @@
   "triggerInput": 1,
   "triggerTtlWidthUs": 100,
   "triggerDelayUs": 17,
-  "triggerJitterUs": null,
-  "exposureJitterUs": null,
-  "blindTimeUs": null,
-  "minInterframeUs": 65,
   "minExposureUs": 100,
-  "maxExposureUs": 10000000,
+  "maxExposureUs": 1000000,
   "defaultExposureUs": 300,
-  "maxFrameRateHz": 164
+  "pivShutter": false,
+  "timingByDepth": {
+    "Mono8": {
+      "minInterframeUs": 65,
+      "maxFrameRateHz": 160
+    },
+    "Mono12": {
+      "minInterframeUs": 130,
+      "maxFrameRateHz": 80
+    }
+  }
 }

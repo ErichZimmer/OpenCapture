@@ -711,7 +711,7 @@ async function verifyWorkspace(t) {
     assert.ok(await page.locator('#image-download').isHidden());
 
     for (const [item, profile, filename] of [
-        ['Camera Profiles…', 'a2a1920-160umBAS', 'camera-profiles'],
+        ['Camera Profiles…', 'a2A1920-160umBAS', 'camera-profiles'],
         ['Synchronizer Profiles…', 'OpenSync', 'sync-profiles']
     ]) {
         await openMenuCommand(page, 'Profiles', item);

@@ -177,7 +177,8 @@ class BaslerStream:
         activation = 'RisingEdge' if rising else 'FallingEdge'
         trigger = self.assignment['trigger_input']
         self._set_feature('PixelFormat', self.assignment['pixel_format'])
-        self._set_feature('ExposureTime', self.assignment['exposure_us'])
+        if self.assignment.get('shutter_mode') != 'piv_fixed':
+            self._set_feature('ExposureTime', self.assignment['exposure_us'])
         self._set_feature('TriggerSource', trigger)
         self._set_feature('TriggerActivation', activation)
         self._set_feature('TriggerMode', 'On')

@@ -157,12 +157,25 @@ class CameraAdapter(ABC):
     def _verify_binning(self):
         pass
 
+    def configure_shutter(self, mode):
+        """
+        Select single, piv_fixed or piv_adjustable on the open device.
+
+        Native-capable adapters implement all supported modes and skip the
+        stream exposure override for piv_fixed.
+        """
+        if mode != 'single':
+            raise ValueError('This adapter does not support native PIV shutter.')
+
     def configure_output(self, assignment):
         slot = assignment['alias']
         sensor = sensor_requested(assignment)
-        field = 'Sensor Binning'
+        field = 'Shutter'
         try:
+            self.configure_shutter(assignment.get('shutter_mode', 'single'))
+
             if sensor:
+                field = 'Sensor Binning'
                 self._enable_sensor_binning()
 
             field = 'Bit depth'

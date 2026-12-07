@@ -13,7 +13,7 @@ from ..dataset import open_dataset_input
 from ..experiment import project_experiment, resolve_experiment
 from ..profiles.definitions import parse_profile_record
 from ..validation import ProjectError
-from .sequence import camera_recovery_us
+from .sequence import minimum_single_interval_us
 
 
 def focus_plan(
@@ -30,6 +30,7 @@ def focus_plan(
         synchronizer_profiles=synchronizer_profiles,
         camera_profiles=camera_profiles,
         camera_slot=slot,
+        capture_mode='single_exposure',
     )
     cameras = [row for row in document['cameras'] if row['alias'] == slot]
     if len(cameras) != 1:
@@ -47,12 +48,15 @@ def focus_plan(
 
     camera = cameras[0]
     profile = parse_profile_record('cameraProfiles', camera['profile'])
-    minimum_spacing = Fraction(str(profile.min_interframe_us or 0))
-    recovery = camera_recovery_us(camera['exposure_us'], profile)
-    interval_us = max(recovery, minimum_spacing)
+    timing = profile.timing(camera['pixel_format'])
+    interval_us = minimum_single_interval_us(
+        camera['exposure_us'],
+        profile,
+        timing,
+    )
     maximum_rate = Fraction(1_000_000) / interval_us
-    if profile.max_frame_rate_hz is not None:
-        profile_rate = Fraction(str(profile.max_frame_rate_hz))
+    if timing['maxFrameRateHz'] is not None:
+        profile_rate = Fraction(str(timing['maxFrameRateHz']))
         maximum_rate = min(maximum_rate, profile_rate)
 
     light_spacing = laser.min_separation_us
@@ -77,7 +81,6 @@ def focus_plan(
         frequency = min(frequency, laser.max_frequency_hz)
 
     document['capture'].update(
-        mode='single_exposure',
         samples=60,
         timing='free_run',
         repetition_frequency_hz=frequency,

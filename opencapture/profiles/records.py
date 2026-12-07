@@ -28,6 +28,27 @@ class CameraProfile:
     default_exposure_us: int = DEFAULT_EXPOSURE_US
     trigger_ttl_width_us: TimingValue = None
 
+    timing_by_depth: dict | None = None
+    piv_shutter: bool = False
+    fixed_exposures: bool = False
+    piv_exposure: dict | None = None
+
+    def measured_margins(self):
+        return {
+            'triggerJitterUs': self.trigger_jitter_us,
+            'exposureJitterUs': self.exposure_jitter_us,
+            'blindTimeUs': self.blind_time_us,
+        }
+
+    def timing(self, depth):
+        if self.timing_by_depth is not None:
+            return self.timing_by_depth[depth]
+
+        return {
+            'minInterframeUs': self.min_interframe_us,
+            'maxFrameRateHz': self.max_frame_rate_hz,
+        }
+
     def as_record(self):
         record = {
             'id': self.id,
@@ -37,15 +58,29 @@ class CameraProfile:
             'maxGainDb': self.max_gain_db,
             'sensorBinning': self.sensor_binning,
             'triggerDelayUs': self.trigger_delay_us,
-            'triggerJitterUs': self.trigger_jitter_us,
-            'exposureJitterUs': self.exposure_jitter_us,
-            'blindTimeUs': self.blind_time_us,
-            'minInterframeUs': self.min_interframe_us,
             'minExposureUs': self.min_exposure_us,
             'maxExposureUs': self.max_exposure_us,
             'defaultExposureUs': self.default_exposure_us,
-            'maxFrameRateHz': self.max_frame_rate_hz,
         }
+        if self.timing_by_depth is None:
+            record.update(
+                minInterframeUs=self.min_interframe_us,
+                maxFrameRateHz=self.max_frame_rate_hz,
+                **self.measured_margins(),
+            )
+        else:
+            for key, value in self.measured_margins().items():
+                if value is not None:
+                    record[key] = value
+            record['timingByDepth'] = {
+                depth: timing.copy() for depth, timing in self.timing_by_depth.items()
+            }
+            record['pivShutter'] = self.piv_shutter
+            if self.piv_shutter:
+                record['fixedExposures'] = self.fixed_exposures
+            if self.piv_exposure is not None:
+                record['pivExposure'] = self.piv_exposure.copy()
+
         if self.bit_depths is not None:
             record['bitDepths'] = list(self.bit_depths)
         if self.bit_depth is not None:

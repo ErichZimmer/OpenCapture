@@ -15,6 +15,7 @@ import yaml
 from filelock import Timeout
 from PIL import Image
 
+from opencapture.acquisition.sharpness import focus_plan
 from opencapture.app import create_app as application_factory
 from opencapture.calibration.dataset import CalibrationDataset
 from opencapture.calibration.rig import FixtureRig, HardwareCaptureRig, SynchronizationLost
@@ -146,7 +147,7 @@ class CalibrationTests(unittest.TestCase):
         workspace = self.client.get(project).json
         device = self.cameras[0]['deviceId']
         opened = self.good('')
-        self.assertEqual(opened['limits'][device], [100, 10_000_000])
+        self.assertEqual(opened['limits'][device], [100, 1_000_000])
 
         saved = self.client.put(project + '/roi', json={
             'revision': workspace['project']['revision'],
@@ -154,7 +155,7 @@ class CalibrationTests(unittest.TestCase):
                 'slot': 'cam0',
                 'deviceId': device,
                 'bounds': None,
-                'exposureUs': 10_000_000,
+                'exposureUs': 1_000_000,
             },
         })
         self.assertEqual(saved.status_code, 200, saved.json)
@@ -166,7 +167,68 @@ class CalibrationTests(unittest.TestCase):
 
         group, = self.acquire([None])
         exposures = [frame['exposureUs'] for frame in group['frames']]
-        self.assertEqual(exposures, [10_000_000, 300])
+        self.assertEqual(exposures, [1_000_000, 300])
+
+    def test_single_shutter_utilities_resolve_missing_camera_exposure(self):
+        self.enterContext(patch.object(Path, 'home', return_value=self.root))
+        library = self.client.get('/api/profiles').json
+        identifier = self.cameras[0]['profileId']
+        profile = next(
+            row for row in library['cameraProfiles']
+            if row['id'] == identifier
+        )
+        del profile['id']
+        profile.update(
+            pivShutter=True,
+            minExposureUs=200,
+            maxExposureUs=400,
+            defaultExposureUs=300,
+            pivExposure={
+                'minExposureUs': 80,
+                'maxExposureUs': 120,
+                'defaultExposureUs': 100,
+            },
+        )
+        for row in profile['timingByDepth'].values():
+            row['maxPivRateHz'] = 30
+        response = self.client.put(
+            f'/api/profiles/cameraProfiles/{identifier}',
+            json={'revision': library['revision'], 'profile': profile},
+        )
+        self.assertEqual(response.status_code, 200, response.json)
+
+        path = self.folder / 'devices' / 'cam0.json'
+        record = json.loads(path.read_bytes())
+        del record['exposureUs']
+        path.write_text(json.dumps(record), encoding='utf-8')
+        saved_path = self.folder / 'devices' / 'cam1.json'
+        saved = json.loads(saved_path.read_bytes())
+        saved['exposureUs'] = 350
+        saved_path.write_text(json.dumps(saved), encoding='utf-8')
+
+        project = self.client.get('/api/projects/jet-experiment').json
+        self.assertEqual(project['cameraFiles']['cam0']['exposureUs'], 100)
+        with self.subTest(utility='Sharpness'):
+            plan = focus_plan(
+                self.folder,
+                {'projects': self.folder},
+                'cam0',
+                camera_profiles=response.json['cameraProfiles'],
+            )
+            camera, = plan.as_dict()['cameras']
+            self.assertEqual(camera['exposure_us'], 300)
+
+        with self.subTest(utility='Calibration'):
+            state = self.good('')
+            self.assertEqual(state['exposures'], {
+                self.cameras[0]['deviceId']: 300,
+                self.cameras[1]['deviceId']: 350,
+            })
+            self.assertEqual(self.post('preview/cam0').status_code, 200)
+            self.good('start', {'mode': 'timed', 'rate': 5})
+            self.good('stop')
+
+        self.assertNotIn('exposureUs', json.loads(path.read_bytes()))
 
     def test_timed_capture_uses_project_only_camera_profile(self):
         library = self.client.get('/api/profiles').json

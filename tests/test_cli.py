@@ -276,7 +276,6 @@ class CommandTests(unittest.TestCase):
             camera = {**copy.deepcopy(prototype), 'alias': slot, 'serial': f'S{index}'}
             document['cameras'].append(camera)
             document['opensync']['outputs'][index + 1] = f'camera-{index}'
-        document['cameras'][2]['pixel_format'] = 'Mono12'
 
         for mode, spacing, roles in (
             ('double_exposure_ab', 400, ['A', 'B']),
@@ -284,6 +283,9 @@ class CommandTests(unittest.TestCase):
             ('autocorrelation', 60, ['autocorrelation']),
         ):
             with self.subTest(mode=mode):
+                # Paired cameras must share a shutter gap.
+                depth = 'Mono8' if mode == 'double_exposure_ab' else 'Mono12'
+                document['cameras'][2]['pixel_format'] = depth
                 document['capture'].update(mode=mode, samples=2, interframe_us=spacing)
                 self.path.write_text(yaml.safe_dump(document), encoding='utf-8')
                 args = ['run', str(self.path), '--simulate', '--projects', str(self.root)]
@@ -314,7 +316,7 @@ class CommandTests(unittest.TestCase):
                     for channel in range(2, 6):
                         self.assertEqual(
                             pulses[f'channel_{channel}']['data'],
-                            [0, 1e-6, 365e-6, 366e-6],
+                            [0, 100e-6, 365e-6, 465e-6],
                         )
 
                 report = yaml.safe_load((folder / 'run.yaml').read_bytes())
@@ -345,7 +347,7 @@ class CommandTests(unittest.TestCase):
                         self.assertEqual(row['exposure_role'], roles[role_index])
 
                         pixels = read_frame(folder / row['path'])
-                        peak = 4095 if index == 2 else 255
+                        peak = 4095 if index == 2 and depth == 'Mono12' else 255
                         self.assertEqual(pixels.tolist(), [[index, sample], [order, peak]])
 
     def test_cli_exit_agrees_with_report_after_lost_acknowledgement(self):

@@ -75,7 +75,7 @@ class CameraAdapterTests(unittest.TestCase):
         self.assertLess(reply.status_code, 300, reply.get_data(as_text=True))
         return reply.get_json()
 
-    def project(self, *, assign_timer=True, paired=False):
+    def project(self, *, assign_timer=True, paired=False, native=None):
         library = self.json(self.client.get('/api/profiles'))
         profiles = [
             ('profiles', 'timer', {
@@ -96,6 +96,23 @@ class CameraAdapterTests(unittest.TestCase):
                 'maxGainDb': 12,
                 'sensorBinning': True,
             }))
+            if native:
+                profile = profiles[-1][2]
+                del profile['minInterframeUs']
+                fixed = native == 'fixed'
+                table = {}
+                for depth in profile['bitDepths']:
+                    row = {'minInterframeUs': 60, 'maxFrameRateHz': 8, 'maxPivRateHz': 5}
+                    if fixed:
+                        row['exposure1Us'] = 150 if depth == 'Mono12' else 130
+                    table[depth] = row
+
+                profile.update(pivShutter=True, fixedExposures=fixed, timingByDepth=table)
+                if not fixed:
+                    profile['pivExposure'] = {
+                        'minExposureUs': 80, 'maxExposureUs': 120, 'defaultExposureUs': 100,
+                    }
+
             cameras.append({
                 'slot': f'cam{i}', 'deviceId': f'{driver.vendor}:123', 'profileId': name,
             })
@@ -185,6 +202,62 @@ class CameraAdapterTests(unittest.TestCase):
         self.assertEqual(code, 0, log.getvalue())
         path = log.getvalue().split('Output directory: ')[-1].strip()
         self.check_images(Path(path))
+
+    def check_native_pair(self, native):
+        url, workspace = self.project(paired=True, native=native)
+        for index in range(2):
+            workspace = self.json(self.save_roi(
+                url, workspace, index, None, 110, bitDepth='Mono12',
+            ))
+
+        body = {'revision': workspace['project']['revision']}
+        timing = self.json(self.client.get(url + '/capture/timing'))
+        channels = timing['pulse_params']
+        exposure = 150 if native == 'fixed' else 110
+        for channel in ('channel_2', 'channel_3'):
+            self.assertEqual(channels[channel]['data'], [0, 1e-6])
+        self.assertEqual(channels['channel_1']['data'], [
+            (exposure + offset) / 1e6 for offset in (-10, 10, 90, 110)
+        ])
+
+        applied = self.json(self.client.post(url + '/capture/apply', json=body))
+        self.assertTrue(applied['ready'], applied)
+        run = url + '/capture/' + str(uuid4())
+        self.json(self.client.post(run, json=body))
+        result = self.wait_for(run, lambda row: row['state'] == 'Finalized')
+        self.assertEqual(result['outcome'], 'success', result)
+        self.assertEqual([row['received'] for row in result['cameras']], [4, 4])
+
+        for driver in self.drivers.values():
+            self.assertEqual(driver.last_shutter, 'piv_' + native)
+            self.assertEqual(driver.stream_exposure, exposure)
+            self.assertEqual(driver.closing_exposure, 300 if native == 'fixed' else 110)
+        timer = self.registry.synchronizer('timer')
+        loads = [event for event in timer.events if event[0] == 'load']
+        self.assertEqual(loads[-2:], [('load', timing['clock_params'], channels)] * 2)
+
+        acquisition = {**workspace['project']['acquisition'], 'mode': 'single_exposure'}
+        reopened = self.json(self.client.put(url + '/acquisition', json={
+            **body, 'acquisition': acquisition,
+        }))
+        applied = self.json(self.client.post(url + '/capture/apply', json={
+            'revision': reopened['project']['revision'],
+        }))
+        self.assertTrue(applied['ready'], applied)
+        for driver in self.drivers.values():
+            self.assertEqual(driver.last_shutter, 'single')
+            self.assertEqual(driver.closing_exposure, 110)
+
+        project = Path(workspace['projectPath'])
+        for slot in ('cam0', 'cam1'):
+            record = json.loads((project / 'devices' / f'{slot}.json').read_bytes())
+            self.assertEqual((record['bitDepth'], record['exposureUs']), ('Mono12', 110))
+
+    def test_fixed_native_pair(self):
+        self.check_native_pair('fixed')
+
+    def test_adjustable_native_pair(self):
+        self.check_native_pair('adjustable')
 
     def save_roi(self, url, workspace, index, bounds, exposure=None, **output):
         camera = workspace['project']['cameras'][index]

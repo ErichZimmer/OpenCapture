@@ -638,6 +638,7 @@ class FiniteHardwareTests(unittest.TestCase):
         ports = [FirmwarePort(override), FirmwarePort(override)]
 
         profile = definitions['cameraProfiles'][0].copy()
+        del profile['triggerInput']
         endpoint = '/api/profiles/cameraProfiles/' + profile.pop('id')
         library = client.get('/api/profiles').get_json()
         saved = client.put(endpoint, json={
