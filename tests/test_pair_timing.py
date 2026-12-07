@@ -103,6 +103,18 @@ class PairTimingTests(unittest.TestCase):
         _, triggered = self.plan(trigger_delay_us=12.25)
         self.assertEqual(triggered, falling)
 
+    def test_opensync_camera_pair_preserves_the_internal_low_gap(self):
+        document = experiment_document()
+        camera = document['cameras'][0]
+        camera['exposure_us'] = 995
+        camera['profile']['triggerTtlWidthUs'] = 100
+
+        sequence = resolve_acquisition(document)['sequence']
+        clock = sequence['clock_params']
+        pulses = sequence['pulse_params']
+        settings = dict(pulse_settings(clock, pulses))
+        self.assertEqual(settings[':PULS2:BUF'], 'ON,100US,OFF,995US,ON,100US')
+
     def test_camera_pulses_need_distinct_edges_and_must_fit(self):
         for width, error in (
             (160, 'overlapping'),
@@ -149,15 +161,13 @@ class PairTimingTests(unittest.TestCase):
         with self.assertRaisesRegex(ProjectError, 'sample period'):
             resolve_acquisition(document)
 
-        # The first width rounds to the clock period. The second leaves
-        # less than the trailing OFF interval in the serialized buffer.
-        for width in (111_111.111111, 111_111.067112):
-            with self.subTest(width=width):
-                profile['triggerTtlWidthUs'] = width
-                with self.assertRaisesRegex(ProjectError, 'sample period'):
-                    resolve_acquisition(document)
+        # The serialized width equals the rounded clock period.
+        profile['triggerTtlWidthUs'] = 111_111.111111
+        with self.assertRaisesRegex(ProjectError, 'sample period'):
+            resolve_acquisition(document)
 
-        profile['triggerTtlWidthUs'] = 111_111.067111
+        # A final edge 20 ns before the clock repeats leaves a valid gap.
+        profile['triggerTtlWidthUs'] = 111_111.091111
         sequence = resolve_acquisition(document)['sequence']
         clock = sequence['clock_params']
         pulses = sequence['pulse_params']
@@ -165,10 +175,7 @@ class PairTimingTests(unittest.TestCase):
 
         settings = dict(pulse_settings(clock, pulses))
         self.assertEqual(settings[':PULS0:PER'], '111111.111111US')
-        self.assertEqual(
-            settings[':PULS2:BUF'],
-            'ON,111111.067111US,OFF,0.044US',
-        )
+        self.assertEqual(settings[':PULS2:BUF'], 'ON,111111.091111US')
 
     def test_diode_limits_and_containment(self):
         for spacing, error in (

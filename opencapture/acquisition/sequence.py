@@ -562,10 +562,10 @@ def _check_opensync_camera_period(channel, edges, period_s):
     period_us = Fraction(f'{period_s * 1_000_000:.12g}')
     durations = pulse_buffer(channel, edges).split(',')[1::2]
     total_us = sum(Fraction(t.removesuffix('US')) for t in durations)
-    if total_us > period_us:
+    if total_us >= period_us:
         message = (
-            f'Camera output {channel} including the final OpenSync '
-            'OFF interval must fit in the sample period.'
+            f'Camera output {channel} must end before the next '
+            'OpenSync sample period.'
         )
         raise ProjectError(message)
 

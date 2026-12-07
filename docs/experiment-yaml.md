@@ -309,9 +309,12 @@ Existing profiles keep their settings.
 The pulse starts at a rising trigger or ends at a falling trigger.
 Free Run adds a common lead time when needed. For external triggers,
 set enough delay for the earliest edge. Pulses must go low between
-triggers and fit in the sample period. OpenSync rounds each programmed
-duration to 12 significant digits. The camera pulses, delays and final
-0.044 µs OFF interval must fit within the rounded clock period.
+triggers and fit in the sample period. Each OpenSync channel buffer ends
+with its last ON pulse. The firmware then returns the output LOW. For
+example, two 100 µs pulses separated by 995 µs of LOW time produce
+`ON,100US,OFF,995US,ON,100US`. OpenSync rounds each duration to 12
+significant digits. The sum of a camera channel’s pulse widths, initial
+delay and internal gaps must be shorter than the rounded clock period.
 Changing the width leaves exposure, shutter gap, PIV Δt and relative
 light timing unchanged.
 

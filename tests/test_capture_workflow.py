@@ -923,7 +923,7 @@ class CaptureWorkflowTests(unittest.TestCase):
                 self.assertIn('8 µs', result['illumination'])
                 self.assertIn('unsupported', result['illumination'])
 
-        self.assertEqual(waveforms, ['OFF,17US,ON,8US,OFF,0.044US'] * 2)
+        self.assertEqual(waveforms, ['OFF,17US,ON,8US'] * 2)
 
         url = self.start(focus_camera='cam0')
         try:
