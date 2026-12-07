@@ -167,7 +167,6 @@ def pulse_buffer(channel, edges):
         parts.extend(('ON', f'{(falling - rising) * 1e6:.12g}US'))
         previous = falling
 
-    parts.extend(('OFF', '0.044US'))
     return ','.join(parts)
 
 

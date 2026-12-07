@@ -121,7 +121,7 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(transport.values[":PULS0:TRIG:MOD"], "DIS")
         self.assertEqual(transport.values[':PULS0:BCO'], '0')
         self.assertEqual(transport.values[':PULS5:BCO'], '0')
-        self.assertEqual(transport.values[':PULS5:BUF'], 'ON,8US,OFF,0.044US')
+        self.assertEqual(transport.values[':PULS5:BUF'], 'ON,8US')
         self.assertEqual(transport.values[':PULS0:STAT'], '0')
         self.assertEqual([transport.values[f":PULS{n}:STAT"] for n in range(1, 9)],
                          ["0", "0", "0", "0", "1", "0", "0", "0"])
