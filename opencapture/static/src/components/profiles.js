@@ -94,8 +94,8 @@ function shutterTiming(profile, depth) {
     const adjustment = section(
         'Adjustable Exposure 1',
         [
-            ['minExposureUs', 'Minimum Exposure 1 (µs)'],
-            ['maxExposureUs', 'Maximum Exposure 1 (µs)'],
+            ['minExposureUs', 'Min Exposure 1 (µs)'],
+            ['maxExposureUs', 'Max Exposure 1 (µs)'],
             ['defaultExposureUs', 'Default Exposure 1 (µs)']
         ],
         profile.pivExposure ?? {},
@@ -123,10 +123,10 @@ function shutterTiming(profile, depth) {
 
     const rows = table.createTBody();
     const fields = [
-        ['minInterframeUs', 'Minimum interframe time (µs)'],
+        ['minInterframeUs', 'Min interframe time (µs)'],
         ['maxFrameRateHz', 'Max FPS · Single shutter'],
-        ['maxPivRateHz', 'Max FPS double shutter'],
-        ['exposure1Us', 'Exposure 1 length · PIV shutter (µs)']
+        ['maxPivRateHz', 'Max FPS · Double shutter'],
+        ['exposure1Us', 'Exposure 1 · Double shutter (μs)']
     ];
     for (const [key, label] of fields) {
         const row = rows.insertRow();
@@ -215,8 +215,8 @@ function cameraDetails(profile, adapters) {
         section(
             'Gain',
             [
-                ['minGainDb', 'Minimum gain (dB)'],
-                ['maxGainDb', 'Maximum gain (dB)']
+                ['minGainDb', 'Min gain (dB)'],
+                ['maxGainDb', 'Max gain (dB)']
             ],
             profile,
             'oc-camera-field-rows'
@@ -229,8 +229,8 @@ function cameraDetails(profile, adapters) {
         section(
             'Single shutter',
             [
-                ['minExposureUs', 'Minimum exposure (µs)'],
-                ['maxExposureUs', 'Maximum exposure (µs)'],
+                ['minExposureUs', 'Min exposure (µs)'],
+                ['maxExposureUs', 'Max exposure (µs)'],
                 ['defaultExposureUs', 'Default exposure (µs)']
             ],
             profile,

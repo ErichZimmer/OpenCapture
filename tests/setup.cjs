@@ -375,14 +375,14 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await profiles.getByLabel('Mono12', {exact: true}).check();
     assert.equal(await profiles.getByLabel('Pixel Binning').count(), 0);
     await profiles.getByLabel('Sensor Binning').check();
-    await profiles.getByLabel('Maximum gain (dB)').fill('12');
+    await profiles.getByLabel('Max gain (dB)').fill('12');
     await triggerInput.selectOption('3');
     const ttlWidth = profiles.getByLabel('Trigger TTL width (µs)');
     assert.equal(await ttlWidth.inputValue(), '');
     await ttlWidth.fill('37.5');
     for (const format of ['Mono8', 'Mono12']) {
         await profiles.getByLabel(format + ', Max FPS · Single shutter').fill('50');
-        await profiles.getByLabel(format + ', Minimum interframe time (µs)').fill('65');
+        await profiles.getByLabel(format + ', Min interframe time (µs)').fill('65');
     }
 
     const piv = profiles.getByLabel('PIV Shutter', {exact: true});
@@ -391,11 +391,11 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     await piv.check();
     await fixed.check();
     for (const format of ['Mono8', 'Mono12']) {
-        await profiles.getByLabel(format + ', Max FPS double shutter').fill('40');
-        await profiles.getByLabel(format + ', Exposure 1 length · PIV shutter (µs)').fill('120');
+        await profiles.getByLabel(format + ', Max FPS · Double shutter').fill('40');
+        await profiles.getByLabel(format + ', Exposure 1 · Double shutter (μs)').fill('120');
     }
-    await profiles.getByLabel('Minimum exposure (µs)').fill('100');
-    await profiles.getByLabel('Maximum exposure (µs)').fill('10000000');
+    await profiles.getByLabel('Min exposure (µs)').fill('100');
+    await profiles.getByLabel('Max exposure (µs)').fill('10000000');
     await profiles.getByLabel('Default exposure (µs)').fill('350');
     await save(profiles);
 
@@ -403,10 +403,10 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     const benchProfile = profiles.getByRole('button', {name: 'bench-camera', exact: true});
     await benchProfile.click();
     assert.ok(await fixed.isChecked());
-    assert.equal(await profiles.getByLabel('Mono12, Exposure 1 length · PIV shutter (µs)').inputValue(), '120');
+    assert.equal(await profiles.getByLabel('Mono12, Exposure 1 · Double shutter (μs)').inputValue(), '120');
     await fixed.uncheck();
-    await profiles.getByLabel('Minimum Exposure 1 (µs)', {exact: true}).fill('50');
-    await profiles.getByLabel('Maximum Exposure 1 (µs)', {exact: true}).fill('400');
+    await profiles.getByLabel('Min Exposure 1 (µs)', {exact: true}).fill('50');
+    await profiles.getByLabel('Max Exposure 1 (µs)', {exact: true}).fill('400');
     await profiles.getByLabel('Default Exposure 1 (µs)', {exact: true}).fill('200');
     await save(profiles);
 
@@ -593,7 +593,7 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
 
     await editProfiles('Camera');
     assert.equal(await ttlWidth.inputValue(), '37.5');
-    await profiles.getByLabel('Maximum exposure (µs)').fill('');
+    await profiles.getByLabel('Max exposure (µs)').fill('');
     const defaultExposure = profiles.getByLabel('Default exposure (µs)');
     await defaultExposure.fill('12000000');
     assert.equal(await defaultExposure.getAttribute('max'), null);
