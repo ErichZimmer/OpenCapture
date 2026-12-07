@@ -21,11 +21,11 @@ CAMERA_VALUES = (
     'minExposureUs',
     'maxExposureUs',
     'defaultExposureUs',
-)
-LEGACY_CAMERA_TIMING = (
     'triggerJitterUs',
     'exposureJitterUs',
     'blindTimeUs',
+)
+LEGACY_CAMERA_TIMING = (
     'minInterframeUs',
     'maxFrameRateHz',
 )

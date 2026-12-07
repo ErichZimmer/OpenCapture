@@ -89,7 +89,16 @@ class ProfileLibrary:
             )
             updated = None
             if not delete:
-                updated = parse_profile(category, body['profile'], identifier)
+                payload = body['profile']
+                if (
+                    isinstance(previous, CameraProfile)
+                    and isinstance(payload, dict)
+                    and 'timingByDepth' in payload
+                ):
+                    # The depth editor has no controls for measured margins.
+                    payload = {**previous.measured_margins(), **payload}
+
+                updated = parse_profile(category, payload, identifier)
 
             # Older device files inherit the former explicit profile choice.
             if (

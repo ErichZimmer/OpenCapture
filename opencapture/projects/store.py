@@ -240,18 +240,20 @@ def _camera_file(camera, profile, record, mode):
     }
 
 
-def _workspace_record(workspace):
+def _workspace_record(workspace, exposure_mode=None):
     project = project_record(workspace['project'])
     profiles = {
         row['id']: row for row in workspace['opensync']['cameraProfiles']
     }
-    mode = project.get('acquisition', ACQUISITION_DEFAULTS)['mode']
+    if exposure_mode is None:
+        exposure_mode = project.get('acquisition', ACQUISITION_DEFAULTS)['mode']
+
     files = {}
     for camera in project['cameras']:
         slot = camera['slot']
         profile = profiles[camera['profileId']]
         record = workspace['cameraFiles'].get(slot, {})
-        files[slot] = _camera_file(camera, profile, record, mode)
+        files[slot] = _camera_file(camera, profile, record, exposure_mode)
 
     return {**workspace, 'project': project, 'cameraFiles': files}
 
@@ -505,7 +507,7 @@ class ProjectStore:
 
         return {'devices': [], 'cameraDevices': [], 'issues': []}
 
-    def load(self, identifier, *, discover=False):
+    def load(self, identifier, *, discover=False, exposure_mode=None):
         with self.lock, self._locked_folder(identifier) as folder:
             inventory = None if discover else self._cached_inventory()
             workspace, _ = self._records(
@@ -514,7 +516,7 @@ class ProjectStore:
                 inventory=inventory,
             )
 
-        return _workspace_record(workspace)
+        return _workspace_record(workspace, exposure_mode)
 
     def parent(self, value):
         folder = project_parent(self.root, value)

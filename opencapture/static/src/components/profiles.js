@@ -84,7 +84,7 @@ function capability(label, key, enabled) {
 }
 
 function shutterTiming(profile, depth) {
-    const group = region('Shutter timing');
+    const group = region('PIV Shutter');
     const piv = capability('PIV Shutter', 'pivShutter', profile.pivShutter);
     const fixed = capability('Fixed Exposures', 'fixedExposures', profile.fixedExposures);
     group.append(piv, fixed);
@@ -96,7 +96,8 @@ function shutterTiming(profile, depth) {
             ['maxExposureUs', 'Maximum Exposure 1 (µs)'],
             ['defaultExposureUs', 'Default Exposure 1 (µs)']
         ],
-        profile.pivExposure ?? {}
+        profile.pivExposure ?? {},
+        'oc-three-columns'
     );
     for (const control of adjustment.querySelectorAll('input')) {
         control.dataset.pivExposure = '';
@@ -167,8 +168,11 @@ function shutterTiming(profile, depth) {
     updateTiming();
 
     scroller.append(table);
-    group.append(scroller, adjustment);
-    return group;
+    group.append(adjustment);
+
+    const byDepth = region('Timing by bit depth');
+    byDepth.append(scroller);
+    return [group, byDepth];
 }
 
 function cameraDetails(profile, adapters) {
@@ -201,7 +205,8 @@ function cameraDetails(profile, adapters) {
         )
     );
 
-    return [
+    const hardware = element('div', 'oc-camera-profile-column');
+    hardware.append(
         adapterField(adapters, profile.adapter),
         depth,
         binning,
@@ -213,7 +218,12 @@ function cameraDetails(profile, adapters) {
                 ['maxGainDb', 'Maximum gain (dB)']
             ],
             profile
-        ),
+        )
+    );
+
+    const shutter = element('div', 'oc-camera-profile-column oc-shutter-column');
+    shutter.append(
+        ...shutterTiming(profile, depth),
         section(
             'Single shutter',
             [
@@ -221,10 +231,12 @@ function cameraDetails(profile, adapters) {
                 ['maxExposureUs', 'Maximum exposure (µs)'],
                 ['defaultExposureUs', 'Default exposure (µs)']
             ],
-            profile
-        ),
-        shutterTiming(profile, depth)
-    ];
+            profile,
+            'oc-three-columns'
+        )
+    );
+
+    return [hardware, shutter];
 }
 
 function oscillatorTable(oscillators) {

@@ -33,6 +33,13 @@ class CameraProfile:
     fixed_exposures: bool = False
     piv_exposure: dict | None = None
 
+    def measured_margins(self):
+        return {
+            'triggerJitterUs': self.trigger_jitter_us,
+            'exposureJitterUs': self.exposure_jitter_us,
+            'blindTimeUs': self.blind_time_us,
+        }
+
     def timing(self, depth):
         if self.timing_by_depth is not None:
             return self.timing_by_depth[depth]
@@ -59,11 +66,12 @@ class CameraProfile:
             record.update(
                 minInterframeUs=self.min_interframe_us,
                 maxFrameRateHz=self.max_frame_rate_hz,
-                triggerJitterUs=self.trigger_jitter_us,
-                exposureJitterUs=self.exposure_jitter_us,
-                blindTimeUs=self.blind_time_us,
+                **self.measured_margins(),
             )
         else:
+            for key, value in self.measured_margins().items():
+                if value is not None:
+                    record[key] = value
             record['timingByDepth'] = {
                 depth: timing.copy() for depth, timing in self.timing_by_depth.items()
             }

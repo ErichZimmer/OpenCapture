@@ -141,7 +141,10 @@ time contribute zero to these nominal calculations.
 
 Single exposure and Autocorrelation retain the Q-switch width as a
 conservative illumination window. Each active oscillator needs positive
-TTL widths (default 1 µs).
+TTL widths (default 1 µs). For repeated samples in either mode, the time
+from the latest possible shutter close to the next earliest opening must
+meet the selected bit depth’s minimum shutter gap. At 80 Hz the shipped
+a2A Mono12 profile allows 12,370 µs of exposure in a 12,500 µs period.
 
 - `samples` is an integer from 1 to 1,000,000. Double Exposure uses **Pair
   count**. Two-pulse spacing is 1–1,000,000 whole µs and defaults to

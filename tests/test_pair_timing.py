@@ -234,6 +234,24 @@ class PairTimingTests(unittest.TestCase):
                 with self.assertRaisesRegex(ProjectError, 'frame rate'):
                     self.plan(repetition_frequency_hz=rate + 1)
 
+    def test_repeated_single_shutter_gap_at_mono12_rate_limit(self):
+        profile = read_record(
+            STARTER / 'profiles' / 'camera-a2a1920-160umbas.json',
+        )
+        for mode in ('single_exposure', 'autocorrelation'):
+            with self.subTest(mode=mode):
+                for camera in self.document['cameras']:
+                    camera.update(
+                        profile=profile,
+                        pixel_format='Mono12',
+                        exposure_us=12_370,
+                    )
+
+                self.plan(mode=mode, repetition_frequency_hz=80)
+                self.camera['exposure_us'] += 1
+                with self.assertRaisesRegex(ProjectError, 'shutter gap'):
+                    self.plan(mode=mode, repetition_frequency_hz=80)
+
     def test_native_pair_simulation_and_mode_changes(self):
         profile = self.camera['profile']
         del profile['minInterframeUs']

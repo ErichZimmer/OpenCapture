@@ -77,7 +77,10 @@ class CalibrationService:
                 self._check(project_id, token)
                 return self.snapshot()
 
-            workspace = self.projects.load(project_id)
+            workspace = self.projects.load(
+                project_id,
+                exposure_mode='single_exposure',
+            )
 
             try:
                 self.host.acquire()
@@ -472,7 +475,10 @@ class CalibrationService:
         if not self.rig.cameras or not self.sync_assigned:
             raise ProjectError('Assign cameras and a synchronizer before acquisition.', 409)
 
-        current = self.projects.load(self.owner[0])
+        current = self.projects.load(
+            self.owner[0],
+            exposure_mode='single_exposure',
+        )
         self.rate = None
         if mode == 'timed':
             rate = number(
@@ -519,7 +525,10 @@ class CalibrationService:
 
             device = self._device_for(slot)
             try:
-                current = self.projects.load(project_id)
+                current = self.projects.load(
+                    project_id,
+                    exposure_mode='single_exposure',
+                )
                 self._refresh_camera_settings(current)
                 return self.rig.preview(device)
             except Exception as error:

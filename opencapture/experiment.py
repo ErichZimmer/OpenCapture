@@ -736,6 +736,7 @@ def _project_document(
     start,
     on_overtrigger,
     camera_slot,
+    capture_mode,
 ):
     assignments = read_camera_assignments(project['cameras'], ids)
     sync = read_synchronizer_assignment(
@@ -746,6 +747,9 @@ def _project_document(
 
     saved = project.get('acquisition', ACQUISITION_DEFAULTS)
     settings = read_acquisition_settings(saved)
+    if capture_mode is not None:
+        settings = replace(settings, mode=capture_mode)
+
     if settings.trigger_mode == 'free':
         settings = replace(settings, trigger_skips=None, trigger_delay_us=None)
     else:
@@ -891,6 +895,7 @@ def project_experiment(
     synchronizer_profiles=(),
     camera_profiles=(),
     camera_slot=None,
+    capture_mode=None,
 ):
     folder = outside_state(folder, app_data_root())
     project = _saved_record(contained_path(folder, 'project.json'))
@@ -948,6 +953,7 @@ def project_experiment(
             start,
             on_overtrigger,
             camera_slot,
+            capture_mode,
         )
     except (AttributeError, KeyError, TypeError, IndexError) as error:
         raise ProjectError(f'Invalid saved project setup: {error}') from error

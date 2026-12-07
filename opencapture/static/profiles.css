@@ -196,8 +196,45 @@
 
 .oc-profiles .oc-profile-form[data-kind='camera-profiles'] .oc-profile-adapter {
     display: grid;
-    grid-template-columns: 18% minmax(0, 1fr);
+    grid-template-columns: auto minmax(0, 1fr);
     align-items: center;
+    column-gap: 12px;
+}
+
+.oc-camera-profile-column {
+    display: grid;
+    align-content: start;
+    gap: 13px;
+    min-width: 0;
+}
+
+@media (min-width: 1000px) {
+    .oc-dialog.oc-profiles[data-profile-dialog='camera-profiles'] {
+        --modal-width: min(1440px, calc(100vw - 40px));
+    }
+
+    .oc-profiles[data-profile-dialog='camera-profiles'] .oc-profile-split {
+        grid-template-columns: minmax(190px, 18%) minmax(0, 1fr);
+    }
+
+    .oc-profiles .oc-profile-form[data-kind='camera-profiles'] {
+        display: grid;
+        grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+        grid-template-rows: auto 1fr;
+        align-items: start;
+        column-gap: 24px;
+    }
+
+    .oc-profile-form .oc-shutter-column {
+        grid-column: 2;
+        grid-row: 1 / 3;
+    }
+
+    .oc-camera-profile-column .oc-region > .oc-three-columns,
+    .oc-camera-profile-column .oc-region > .oc-two-columns {
+        column-gap: 12px;
+        padding-inline: 0;
+    }
 }
 
 .oc-profiles .oc-timing-list {

@@ -76,22 +76,24 @@ def camera_recovery_us(exposure_us, profile):
     return window.latest_close + _exact_number(profile.blind_time_us)
 
 
+def minimum_single_interval_us(exposure_us, profile, timing):
+    window = _shutter_window(exposure_us, profile)
+    recovered = window.latest_close + _exact_number(profile.blind_time_us)
+    gap = _exact_number(timing['minInterframeUs'])
+    next_open = window.latest_close + gap
+    return max(recovered, next_open - window.earliest_open)
+
+
 def check_camera_interval(profile, exposure_us, interval_us, depth='Mono8'):
     if interval_us <= _exact_number(profile.trigger_ttl_width_us or 1):
         message = 'Camera trigger TTL width must fit between triggers.'
         raise ProjectError(message)
 
-    if interval_us < camera_recovery_us(exposure_us, profile):
-        message = 'The camera must finish recovery before its next trigger.'
+    timing = profile.timing(depth)
+    if interval_us < minimum_single_interval_us(exposure_us, profile, timing):
+        message = 'Camera recovery and the shutter gap must fit between triggers.'
         raise ProjectError(message)
 
-    timing = profile.timing(depth)
-    _check_range(
-        'Camera trigger spacing',
-        interval_us,
-        timing['minInterframeUs'],
-        None,
-    )
     _check_range(
         'Camera frame rate',
         Fraction(1_000_000) / interval_us,

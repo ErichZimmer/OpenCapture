@@ -10,8 +10,11 @@ from unittest.mock import Mock, patch
 
 from opencapture.adapters.discovery import DeviceInventory, scan_genicam, scan_opensync
 from opencapture.app import create_app
+from opencapture.experiment import resolve_acquisition
 from opencapture.profiles.library import ProfileLibrary
 from opencapture.projects.store import ProjectStore
+from opencapture.validation import ProjectError
+from tests.test_experiment import experiment_document
 
 
 class SetupTests(unittest.TestCase):
@@ -38,6 +41,51 @@ class SetupTests(unittest.TestCase):
     def profile(self, category, identifier, record):
         revision = self.ok(self.client.get("/api/profiles"))["revision"]
         return self.ok(self.client.put(f"/api/profiles/{category}/{identifier}", json={"revision": revision, "profile": record}))
+
+    def test_profile_edit_preserves_measured_shutter_margins(self):
+        self.enterContext(patch.object(Path, 'home', return_value=self.base))
+        margins = {
+            'triggerJitterUs': 1,
+            'exposureJitterUs': 0.25,
+            'blindTimeUs': 30,
+        }
+        legacy = {
+            'name': 'Measured camera',
+            'adapter': 'genicam',
+            'triggerDelayUs': 20,
+            'minInterframeUs': 60,
+            'maxFrameRateHz': 60,
+            **margins,
+        }
+        saved = self.profile('cameraProfiles', 'measured', legacy)
+        document = experiment_document()
+        document['capture'].update(interframe_us=80, diode_pulse_duration_us=20)
+        camera = document['cameras'][0]
+        camera['exposure_us'] = 100
+
+        def check_margins(library):
+            camera['profile'] = next(
+                row for row in library['cameraProfiles']
+                if row['id'] == 'measured'
+            )
+            with self.assertRaisesRegex(ProjectError, 'fit in every camera'):
+                resolve_acquisition(document)
+            for key, value in margins.items():
+                self.assertEqual(camera['profile'][key], value)
+
+        check_margins(saved)
+        edited = {
+            'name': 'Renamed camera',
+            'adapter': 'genicam',
+            'triggerDelayUs': 20,
+            'bitDepths': ['Mono8'],
+            'timingByDepth': {
+                'Mono8': {'minInterframeUs': 60, 'maxFrameRateHz': 60},
+            },
+        }
+        self.profile('cameraProfiles', 'measured', edited)
+        reopened = self.ok(self.application().get('/api/profiles'))
+        check_margins(reopened)
 
     def test_trigger_limits_belong_to_each_profile(self):
         timer = {

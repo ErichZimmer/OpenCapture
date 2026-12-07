@@ -6,6 +6,27 @@ const test = require('node:test');
 const {chromium} = require('playwright');
 const {startHost, openMenuCommand, stubFolderPicker} = require('./browser-host.cjs');
 
+async function checkCameraProfileLayout(profiles) {
+    const name = profiles.getByLabel('Profile Name', {exact: true});
+    const table = profiles.getByRole('table', {name: 'Shutter timing by bit depth'});
+    await table.waitFor();
+
+    const editor = await profiles.locator('.oc-profile-form').boundingBox();
+    const list = await profiles.getByRole('group', {name: 'Available profiles'}).boundingBox();
+    const nameBox = await name.boundingBox();
+    const tableBox = await table.boundingBox();
+
+    assert.ok(list.x + list.width <= nameBox.x);
+    assert.ok(nameBox.x + nameBox.width <= tableBox.x);
+    assert.ok(nameBox.y >= editor.y && tableBox.y >= editor.y);
+    assert.ok(tableBox.y + tableBox.height <= editor.y + editor.height);
+    assert.ok(tableBox.x + tableBox.width <= editor.x + editor.width);
+
+    for (const heading of ['PIV Shutter', 'Timing by bit depth']) {
+        assert.ok(await profiles.getByRole('heading', {name: heading, exact: true}).isVisible());
+    }
+}
+
 async function openPiv(page) {
     await openMenuCommand(page, 'Acquisition', 'PIV Images');
     await page.locator('html-import.oc-piv').waitFor();
@@ -362,6 +383,8 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     }
 
     await editProfiles('Camera');
+    await checkCameraProfileLayout(profiles);
+
     await profiles.getByRole('button', {name: 'New Profile'}).click();
     await profiles.getByLabel('Profile Name', {exact: true}).fill('bench-camera');
     const triggerInput = profiles.getByRole('combobox', {name: 'Trigger input'});
@@ -412,6 +435,7 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
 
     await editProfiles('Camera');
     await benchProfile.click();
+    await checkCameraProfileLayout(profiles);
     assert.ok(await piv.isChecked());
     assert.equal(await fixed.isChecked(), false);
     assert.equal(await profiles.getByLabel('Default Exposure 1 (µs)').inputValue(), '200');
