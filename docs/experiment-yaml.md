@@ -115,8 +115,10 @@ pulses. Both laser types must meet the profile separation limits.
 
 For Double Exposure a flashlamp's optical duration is zero. Each
 oscillator's Q-switch edge precedes its light by `qSwitchToLightDelayUs`
-(default 0). The flashlamp edge precedes the Q-switch by the pump delay
-interpolated between low and full power at the selected energy.
+(default 0). For each oscillator, OpenCapture interpolates the pump
+delay between low and full power at the selected energy, then rounds
+it to the nearest whole µs, with exact halves rounded up. It subtracts
+this delay from the Q-switch time to schedule the flashlamp edge.
 The two TTL widths are independent of optical duration. Free Run shifts
 all channels equally to accommodate early edges. Triggered uses the
 specified external delay and reports the required lead if it is too short.

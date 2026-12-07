@@ -237,8 +237,12 @@ class PairTimingTests(unittest.TestCase):
         sync = self.document['opensync']
         sync['laser_profile'] = self.catalog['laserProfiles'][0]
         first, second = sync['laser_profile']['oscillators']
-        first.update(qSwitchToLightDelayUs=1.25, qSwitchWidthUs=110)
-        second.update(qSwitchToLightDelayUs=90.5, flashlampWidthUs=40)
+        first.update(qSwitchToLightDelayUs=1.25, qSwitchWidthUs=110.5)
+        second.update(
+            qSwitchToLightDelayUs=90.5,
+            flashlampWidthUs=40.25,
+            fullPowerDelayUs=137,
+        )
         sync['outputs'][:6] = [
             'flashlamp-1', 'q-switch-1', 'flashlamp-2', 'q-switch-2',
             'camera-0', 'camera-1',
@@ -251,19 +255,24 @@ class PairTimingTests(unittest.TestCase):
             if event['illumination_output']
         ]
         self.assertEqual(lights, [(120, 0), (180, 0)])
-        # At 25% energy both pump delays are 296.25 µs. Lamp 2 fires first.
-        self.assertEqual(channels[0], [29.25e-6, 59.25e-6])
-        self.assertEqual(channels[1], [325.5e-6, 435.5e-6])
-        self.assertEqual(channels[2], [0, 40e-6])
-        self.assertEqual(channels[3], [296.25e-6, 326.25e-6])
-        self.assertEqual(channels[4], [206.75e-6, 207.75e-6, 366.75e-6, 367.75e-6])
+
+        # At 25%, the leads are 296.25 and 296.75 µs before rounding.
+        # Lamp 2 sets the common pre-roll of 207.5 µs.
+        self.assertEqual(channels[0], [30.25e-6, 60.25e-6])
+        self.assertEqual(channels[1], [326.25e-6, 436.75e-6])
+        self.assertEqual(channels[2], [0, 40.25e-6])
+        self.assertEqual(channels[3], [297e-6, 327e-6])
+        self.assertEqual(
+            channels[4],
+            [207.5e-6, 208.5e-6, 367.5e-6, 368.5e-6],
+        )
         self.assertEqual(channels[5], channels[4])
 
         sync['trigger'] = ['rising']
         capture.update(timing='hardware', repetition_frequency_hz=None)
-        with self.assertRaisesRegex(ProjectError, 'allow 206.75'):
-            self.plan(trigger_delay_us=206.5)
-        _, triggered = self.plan(trigger_delay_us=206.75)
+        with self.assertRaisesRegex(ProjectError, r'allow 207\.5'):
+            self.plan(trigger_delay_us=207.25)
+        _, triggered = self.plan(trigger_delay_us=207.5)
         self.assertEqual(triggered, channels)
         _, triggered = self.plan(trigger_delay_us=300)
-        self.assertEqual(triggered[2], [93.25e-6, 133.25e-6])
+        self.assertEqual(triggered[2], [92.5e-6, 132.75e-6])
