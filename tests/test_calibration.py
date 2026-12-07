@@ -146,7 +146,7 @@ class CalibrationTests(unittest.TestCase):
         workspace = self.client.get(project).json
         device = self.cameras[0]['deviceId']
         opened = self.good('')
-        self.assertEqual(opened['limits'][device], [100, 10_000_000])
+        self.assertEqual(opened['limits'][device], [100, 1_000_000])
 
         saved = self.client.put(project + '/roi', json={
             'revision': workspace['project']['revision'],
@@ -154,7 +154,7 @@ class CalibrationTests(unittest.TestCase):
                 'slot': 'cam0',
                 'deviceId': device,
                 'bounds': None,
-                'exposureUs': 10_000_000,
+                'exposureUs': 1_000_000,
             },
         })
         self.assertEqual(saved.status_code, 200, saved.json)
@@ -166,7 +166,7 @@ class CalibrationTests(unittest.TestCase):
 
         group, = self.acquire([None])
         exposures = [frame['exposureUs'] for frame in group['frames']]
-        self.assertEqual(exposures, [10_000_000, 300])
+        self.assertEqual(exposures, [1_000_000, 300])
 
     def test_timed_capture_uses_project_only_camera_profile(self):
         library = self.client.get('/api/profiles').json

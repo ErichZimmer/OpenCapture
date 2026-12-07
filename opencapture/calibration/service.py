@@ -28,8 +28,9 @@ def check_timed_cameras(workspace, rate):
         record.pop('archived', None)
         profile = parse_profile_record('cameraProfiles', record)
         slot = camera['slot']
-        exposure = workspace['cameraFiles'][slot]['exposureUs']
-        check_camera_interval(profile, exposure, interval_us)
+        settings = workspace['cameraFiles'][slot]
+        depth = settings.get('bitDepth', profile.bit_depth or 'Mono8')
+        check_camera_interval(profile, settings['exposureUs'], interval_us, depth)
 
 
 def number(value, label, low, high):

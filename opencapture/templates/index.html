@@ -20,11 +20,11 @@
     </div>
 </div>
 {%- endmacro %}
-{% macro number_field(name, label, value='', minimum=0, maximum='', step=1, hint='') -%}
+{% macro number_field(name, label, value='', minimum=0, maximum='', step=1, hint='', optional=false) -%}
 <label class="ws-field">
     <span id="{{ name }}-label">{{ label }}</span>
     <input id="{{ name }}" name="{{ name }}" type="number" value="{{ value }}" min="{{ minimum }}"
-           {% if maximum != '' %}max="{{ maximum }}"{% endif %} {% if value != '' %}required{% endif %}
+           {% if maximum != '' %}max="{{ maximum }}"{% endif %} {% if value != '' and not optional %}required{% endif %}
            step="{{ step }}" placeholder="—" {% if hint %}title="{{ hint }}"{% endif %}>
 </label>
 {%- endmacro %}
@@ -144,19 +144,19 @@
             <div class="ws-trigger-grid">
                 <section class="ws-card ws-trigger-mode" aria-labelledby="free-run-label">
                     <label class="ws-radio-heading" id="free-run-label"><input type="radio" name="trigger-mode" value="free"{% if acquisition_defaults.triggerMode == 'free' %} checked{% endif %}> Free Run</label>
-                    {{ number_field('frequency', 'Rep. frequency (Hz)', '', '', '', 'any') }}
+                    {{ number_field('frequency', 'Rep. frequency (Hz)', acquisition_defaults.repetitionFrequencyHz, '', '', 'any', optional=true) }}
                 </section>
                 <section class="ws-card ws-trigger-mode" aria-labelledby="triggered-label">
                     <label class="ws-radio-heading" id="triggered-label"><input type="radio" name="trigger-mode" value="triggered"{% if acquisition_defaults.triggerMode == 'triggered' %} checked{% endif %}> Triggered</label>
                     <div id="external-trigger-rate" hidden></div>
                     <div class="ws-trigger-fields">
-                        {{ number_field('skips', 'Trigger skips', '', 0, 9007199254740991) }}
-                        {{ number_field('delay', 'Trigger delay (µs)', '', 0, '', 'any') }}
+                        {{ number_field('skips', 'Trigger skips', acquisition_defaults.triggerSkips, 0, 9007199254740991, optional=true) }}
+                        {{ number_field('delay', 'Trigger delay (µs)', acquisition_defaults.triggerDelayUs, 0, '', 'any', optional=true) }}
                     </div>
                 </section>
             </div>
             <div class="ws-card ws-mode-row">
-                <label class="ws-inline-field">Warm-up triggers <input name="warm-up" type="number" min="0" max="9007199254740991" step="1" placeholder="—"></label>
+                <label class="ws-inline-field">Warm-up triggers <input name="warm-up" value="{{ acquisition_defaults.warmUpTriggers }}" type="number" min="0" max="9007199254740991" step="1" placeholder="—"></label>
                 <label class="ws-inline-field ws-mode-field">Acquisition Mode
                     <select name="mode" aria-describedby="mode-description">
                         <option value="single_exposure"{% if acquisition_defaults.mode == 'single_exposure' %} selected{% endif %}>Single exposure</option>

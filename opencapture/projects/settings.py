@@ -8,10 +8,10 @@ class AcquisitionSettings:
     pulse_energy_percent: int = 25
     sample_count: int = 100
     trigger_mode: str = 'free'
-    repetition_frequency_hz: int | float | None = None
-    trigger_skips: int | None = None
-    trigger_delay_us: int | float | None = None
-    warm_up_triggers: int | None = None
+    repetition_frequency_hz: int | float | None = 1
+    trigger_skips: int | None = 0
+    trigger_delay_us: int | float | None = 0.0
+    warm_up_triggers: int | None = 0
     mode: str = 'double_exposure_ab'
     on_overtrigger: str = 'stop'
     keep_incomplete_capture: bool = False

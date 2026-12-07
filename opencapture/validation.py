@@ -417,6 +417,13 @@ def camera_identity(device):
     return manufacturer, serial
 
 
+def exposure_profile(profile, mode):
+    if mode == 'double_exposure_ab' and profile.get('pivShutter'):
+        return profile.get('pivExposure') or {}
+
+    return profile
+
+
 def camera_exposure(value, label, profile=None):
     if type(value) is not int or value < 1:
         raise ProjectError(f'{label} must be positive whole µs.')
@@ -547,8 +554,12 @@ def check_sensor_binning(slot, enabled, profile):
         raise ProjectError(message)
 
 
-def saved_camera_exposure(record, profile):
-    default = profile.get('defaultExposureUs', DEFAULT_EXPOSURE_US)
+def saved_camera_exposure(record, profile, mode='single_exposure'):
+    limits = exposure_profile(profile, mode)
+    default = limits.get(
+        'defaultExposureUs',
+        profile.get('defaultExposureUs', DEFAULT_EXPOSURE_US),
+    )
     return record.get('exposureUs', default)
 
 

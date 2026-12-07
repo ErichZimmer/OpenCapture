@@ -35,15 +35,18 @@ cameras:
     trigger_edge: rising
     profile:
       id: camera-a2a1920-160umbas
-      name: a2a1920-160umBAS
+      name: a2A1920-160umBAS
       adapter: genicam
+      bitDepths: [Mono8, Mono12]
       triggerTtlWidthUs: 100
       triggerDelayUs: 17
-      minInterframeUs: 65
       minExposureUs: 100
-      maxExposureUs: 10000000
+      maxExposureUs: 1000000
       defaultExposureUs: 300
-      maxFrameRateHz: 164
+      pivShutter: false
+      timingByDepth:
+        Mono8: {minInterframeUs: 65, maxFrameRateHz: 160}
+        Mono12: {minInterframeUs: 130, maxFrameRateHz: 80}
 synchronizer:
   device: "opensync:SYNC001"
   sequence_profile: piv-v1
@@ -84,13 +87,13 @@ to put the second pulse inside the 300 µs exposure.
 light pulse centers. If omitted from YAML, it defaults to 100 µs for
 Double Exposure and 60 µs for Autocorrelation. The resolved sequence
 records it as `programmed_illumination_separation_us`. In Double Exposure,
-`programmed_ab_spacing_us` records the separate camera trigger interval.
+`programmed_ab_spacing_us` records the interval between the two shutter openings.
 These are requested values. Measured timing requires bench evidence.
 
 Double Exposure requires the same trigger delay D (`triggerDelayUs`),
 exposure E (`exposure_us`) and minimum shutter gap G
 (`minInterframeUs`) for all cameras. Specify both profile times, including
-zero if applicable. Relative to trigger A, trigger B occurs at E + G.
+zero if applicable. A conventional camera receives trigger B at E + G.
 The shutters open at D and D + E + G. Light pulse centers fall at
 D + E + G/2 ± Δt/2. Each pulse must fit entirely within its shutter
 window, including any trigger and exposure jitter. The time from the
@@ -153,7 +156,7 @@ TTL widths (default 1 µs).
   exposure must fit in the sample period, including the offset of B.
   For repeated pairs, the interval from B to the next A must allow the
   shutter gap and camera recovery. The sustained frame rate is twice
-  the pair rate. Neither rate sets the trigger interval within a pair.
+  the pair rate for conventional shutters. Native shutters use their pair rate.
   Illumination spacing is checked across repeated samples as well.
 - `timing: hardware` requires one active OpenSync trigger input
   (`rising` or `falling`). Omit the repetition frequency. Optional
@@ -185,7 +188,9 @@ TTL widths (default 1 µs).
   shows the duration field for diodes and Send
   shows the programmed duration. Older effective YAML with a recorded
   diode waveform can be replayed when that waveform matches the plan.
-- `warm_up_triggers` is optional. Both trigger counts use the
+- PIV Images defaults to 1 Hz Free Run, zero warm-up triggers, zero skips
+  and a 0.0 µs external trigger delay. Fractional delays such as 0.001 µs
+  are supported. `warm_up_triggers` is optional. Both trigger counts use the
   saved project's integer range of 0 through 2⁵³ − 1. `save_tiffs` preserves
   the project's output choice and defaults to true.
 
@@ -198,7 +203,7 @@ without connecting to devices. To inspect changes, click **Save** in
 **Acquisition → PIV Images** and reopen the timing window.
 
 Each row shows a synchronizer output relative to T0. Camera pulses show
-the trigger width. The shutter duration comes from Camera Parameters.
+the trigger width. The first exposure comes from the resolved camera settings.
 Hover over a row to read the nearest pulse's edges and width. Drag the
 nearest cursor or type times in µs to compare edges using B − A.
 
@@ -328,18 +333,33 @@ only if supported. Enter finite, inclusive minimum and maximum gain in
 dB. Check **Sensor Binning** for 2×2 support. No camera is queried
 and opening a deployed profile leaves it unchanged.
 
-| Shipped model | Exposure (µs) | Max fps | Bit Depth | Gain | 2×2 sensor binning |
-| --- | --- | --- | --- | --- | --- |
-| [acA2500-60um](https://docs.baslerweb.com/aca2500-60um) | 100–1,000,000 | 60 | Mono8, Mono10 | 0–12 dB | No |
-| [a2A1920-160umBAS](https://docs.baslerweb.com/a2a1920-160umbas) | 100–10,000,000 | 164 | Mono8, Mono10, Mono12 | 0–48 dB | Yes |
+Both shipped Basler profiles use single shutter with a 100 µs minimum,
+300 µs default and 1,000,000 µs maximum exposure. Both use Line 1 and
+a 17 µs trigger-to-exposure delay.
 
-The requested operational floor of 100 µs applies only to these two
-profiles. Basler's [exposure time table](https://docs.baslerweb.com/exposure-time)
-lists native minima of 81 µs for acA and 19 µs in Common mode for a2A.
-The acA rating is 60 fps in fast readout mode and 47 fps in normal mode.
-Basler rates the a2A at 164 fps with default settings. The shipped acA
-and a2A profiles specify shutter gaps of 95 and 65 µs respectively.
-Their sustained rates limit repeated pairs to 30 and 82 pairs/s.
+| Model | Depth | Minimum shutter gap (µs) | Max fps | Max pairs/s | Gain | 2×2 binning |
+| --- | --- | ---: | ---: | ---: | --- | --- |
+| acA2500-60um | Mono8 | 95 | 60 | 30 | 0–12 dB | No |
+| acA2500-60um | Mono10 | 95 | 30 | 15 | 0–12 dB | No |
+| a2A1920-160umBAS | Mono8 | 65 | 160 | 80 | 0–48 dB | Yes |
+| a2A1920-160umBAS | Mono12 | 130 | 80 | 40 | 0–48 dB | Yes |
+
+In each `timingByDepth` row, `minInterframeUs` is the minimum gap
+between shutters. `maxFrameRateHz` limits single-shutter frames per
+second. Conventional Double Exposure needs two triggers and two frames
+per pair, so its sustained pair rate is half this value.
+
+Select **PIV Shutter** (`pivShutter`) for a native double-shutter
+camera. For Double Exposure, one trigger initiates A and B. The planner
+places the two light pulses around the shutter gap and uses the row's
+`maxPivRateHz` in pairs/s. With **Fixed Exposures** (`fixedExposures`),
+`exposure1Us` in that row supplies the first shutter duration. The
+adapter selects native fixed mode and skips the exposure write. YAML may
+omit the camera's `exposure_us` for fixed native pairs.
+For adjustable Exposure 1, put `minExposureUs`, `maxExposureUs` and
+`defaultExposureUs` under `pivExposure`. Camera Parameters retains
+the camera’s saved exposure across mode changes. Single exposure and
+Autocorrelation always use single-shutter settings.
 
 See Basler's [pixel format](https://docs.baslerweb.com/pixel-format),
 [gain](https://docs.baslerweb.com/gain) and
@@ -368,7 +388,7 @@ profile default. Both shipped Basler profiles default to 300 µs.
 In **Camera Parameters**, set **Exposure (µs)** for this camera.
 Its **Reset** restores the current profile default. Saved values follow
 the device across slot changes and survive edits to the profile default.
-PIV, Sharpness and calibration use the saved value. In YAML, set
+Single shutter, adjustable PIV shutter, Sharpness and calibration use the saved value. In YAML, set
 `cameras[].exposure_us` independently for each camera.
 
 Older profiles without a default use 300 µs. A missing camera exposure
@@ -427,7 +447,7 @@ Older A/B YAML files may identify a camera family without specifying
 its timing. Set `triggerDelayUs` and `minInterframeUs` in each camera's
 `profile` for the actual model, or reference a complete profile file.
 Simulation requires the same fields. The bundled `experiment.yaml`
-uses 17 µs and 65 µs for the a2a1920-160umBAS.
+uses 17 µs and 65 µs for the a2A1920-160umBAS.
 
 Review older A/B settings before use. A separation of 60 µs is shorter
 than either shipped shutter gap. Very long separations can also place

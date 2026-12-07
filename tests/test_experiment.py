@@ -61,7 +61,7 @@ def experiment_document():
                 'trigger_edge': 'rising',
                 'profile': {
                     'id': 'camera-a2a1920-160umbas',
-                    'name': 'a2a1920-160umBAS',
+                    'name': 'a2A1920-160umBAS',
                     'adapter': 'GenICam',
                     'triggerDelayUs': 0,
                     'minInterframeUs': 100,
@@ -778,7 +778,7 @@ class ExperimentTests(unittest.TestCase):
         saved['cameraProfiles'][0].update(
             triggerInput=0,
             triggerTtlWidthUs=75.5,
-            triggerJitterUs=1e-6,
+            triggerDelayUs=17.000001,
             maxExposureUs=2**53 + 1,
         )
         saved['profiles'][0].update(triggerChannels=2, gateChannels=0)
@@ -1181,7 +1181,7 @@ class ExperimentTests(unittest.TestCase):
         self.assertCountEqual(read_paths, [self.path.resolve(), profile.resolve()])
         for camera in cameras:
             self.assertEqual(camera['profile'], cameras[0]['profile'])
-            self.assertEqual(camera['profile']['name'], 'a2a1920-160umBAS')
+            self.assertEqual(camera['profile']['name'], 'a2A1920-160umBAS')
 
     def test_profile_replacement_across_case_aliases(self):
         camera = self.document['cameras'][0]

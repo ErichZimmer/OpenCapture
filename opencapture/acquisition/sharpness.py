@@ -47,12 +47,13 @@ def focus_plan(
 
     camera = cameras[0]
     profile = parse_profile_record('cameraProfiles', camera['profile'])
-    minimum_spacing = Fraction(str(profile.min_interframe_us or 0))
+    timing = profile.timing(camera['pixel_format'])
+    minimum_spacing = Fraction(str(timing['minInterframeUs'] or 0))
     recovery = camera_recovery_us(camera['exposure_us'], profile)
     interval_us = max(recovery, minimum_spacing)
     maximum_rate = Fraction(1_000_000) / interval_us
-    if profile.max_frame_rate_hz is not None:
-        profile_rate = Fraction(str(profile.max_frame_rate_hz))
+    if timing['maxFrameRateHz'] is not None:
+        profile_rate = Fraction(str(timing['maxFrameRateHz']))
         maximum_rate = min(maximum_rate, profile_rate)
 
     light_spacing = laser.min_separation_us

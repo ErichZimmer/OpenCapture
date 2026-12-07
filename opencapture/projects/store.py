@@ -21,6 +21,7 @@ from ..validation import (
     ProjectError,
     acquisition_settings,
     camera_exposure,
+    exposure_profile,
     check_camera_output,
     camera_roi,
     catalog_index,
@@ -230,12 +231,12 @@ def write_camera_files(folder, before, after, rollback):
             rollback.callback(path.unlink)
 
 
-def _camera_file(camera, profile, record):
+def _camera_file(camera, profile, record, mode):
     return {
         **camera,
         **saved_camera_output(record, profile),
         'roi': record.get('roi'),
-        'exposureUs': saved_camera_exposure(record, profile),
+        'exposureUs': saved_camera_exposure(record, profile, mode),
     }
 
 
@@ -244,12 +245,13 @@ def _workspace_record(workspace):
     profiles = {
         row['id']: row for row in workspace['opensync']['cameraProfiles']
     }
+    mode = project.get('acquisition', ACQUISITION_DEFAULTS)['mode']
     files = {}
     for camera in project['cameras']:
         slot = camera['slot']
         profile = profiles[camera['profileId']]
         record = workspace['cameraFiles'].get(slot, {})
-        files[slot] = _camera_file(camera, profile, record)
+        files[slot] = _camera_file(camera, profile, record, mode)
 
     return {**workspace, 'project': project, 'cameraFiles': files}
 
@@ -644,7 +646,8 @@ class ProjectStore:
                 for camera in project['cameras']:
                     path = stage / 'devices' / (camera['slot'] + '.json')
                     profile = profiles[camera['profileId']]
-                    write_record(path, _camera_file(camera, profile, {}))
+                    mode = project['acquisition']['mode']
+                    write_record(path, _camera_file(camera, profile, {}, mode))
 
             self._publish(stage, destination, identifier)
 
@@ -771,10 +774,11 @@ class ProjectStore:
                     raise ProjectError('The camera assignment changed.', 409)
 
                 profile = ids['cameraProfiles'][camera.profile_id]
+                mode = project.get('acquisition', ACQUISITION_DEFAULTS)['mode']
                 exposure = camera_exposure(
                     changes['exposureUs'],
                     f'{camera.slot} exposure',
-                    profile,
+                    exposure_profile(profile, mode),
                 )
                 record = {**before.get(camera.slot, {}), **changes}
                 output = saved_camera_output(record, profile)
@@ -811,6 +815,7 @@ class ProjectStore:
                 self._update_assignment(identifier, folder, section, workspace, ids, body)
                 if section == 'cameras':
                     after = {}
+                    mode = project.get('acquisition', ACQUISITION_DEFAULTS)['mode']
                     for camera in project['cameras']:
                         record = previous.get(
                             camera.device_id,
@@ -821,12 +826,13 @@ class ProjectStore:
                             camera.as_record(),
                             profile,
                             record,
+                            mode,
                         )
                         if 'exposureUs' not in record:
                             camera_exposure(
                                 assigned['exposureUs'],
                                 'Default exposure',
-                                profile,
+                                exposure_profile(profile, mode),
                             )
 
                         after[camera.slot] = assigned

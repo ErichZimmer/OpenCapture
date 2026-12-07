@@ -43,6 +43,10 @@ async function verifyAcquisition(page, projectFile) {
     );
     const savedStatus = page.getByText('Acquisition settings saved', {exact: true});
     const frequency = page.getByRole('spinbutton', {name: 'Rep. frequency (Hz)'});
+    assert.equal(await frequency.inputValue(), '1');
+    assert.equal(await page.getByLabel('Warm-up triggers').inputValue(), '0');
+    assert.equal(await page.getByLabel('Trigger skips').inputValue(), '0');
+    assert.equal(await page.getByLabel('Trigger delay (µs)').inputValue(), '0.0');
     const sendLive = page.getByRole('checkbox', {name: 'Send live'});
     assert.ok(await sendLive.isVisible());
     assert.ok(await sendLive.isDisabled());
@@ -62,6 +66,10 @@ async function verifyAcquisition(page, projectFile) {
     legacy.acquisition.sendLive = true;
     legacy.acquisition.exposureUs = 420;
     legacy.acquisition.sampleCount = 305;
+    legacy.acquisition.repetitionFrequencyHz = null;
+    legacy.acquisition.triggerDelayUs = null;
+    legacy.acquisition.triggerSkips = null;
+    legacy.acquisition.warmUpTriggers = null;
     await writeFile(projectFile, JSON.stringify(legacy), 'utf8');
     const original = await readFile(projectFile, 'utf8');
     await closePiv(page);
@@ -92,11 +100,13 @@ async function verifyAcquisition(page, projectFile) {
     assert.equal(await sendLive.isChecked(), false);
     assert.equal(await readFile(projectFile, 'utf8'), original);
 
+    assert.equal(await frequency.inputValue(), '1');
+    assert.equal(await page.getByLabel('Trigger delay (µs)').inputValue(), '0.0');
     await interframe.fill('80');
     await frequency.fill('7.5');
     await page.getByRole('radio', {name: 'Triggered'}).check();
     await page.getByRole('spinbutton', {name: 'Trigger skips'}).fill('0');
-    await page.getByRole('spinbutton', {name: 'Trigger delay (µs)'}).fill('12.25');
+    await page.getByRole('spinbutton', {name: 'Trigger delay (µs)'}).fill('0.001');
     await page.getByRole('spinbutton', {name: 'Pulse energy (%)'}).fill('0');
     await page.getByRole('spinbutton', {name: 'Warm-up triggers'}).fill('3');
     await page.getByRole('spinbutton', {name: 'Pair count'}).fill('27');
@@ -143,7 +153,7 @@ async function verifyAcquisition(page, projectFile) {
             triggerMode: 'triggered',
             repetitionFrequencyHz: 7.5,
             triggerSkips: 0,
-            triggerDelayUs: 12.25,
+            triggerDelayUs: 0.001,
             warmUpTriggers: 3,
             mode: 'double_exposure_ab',
             onOvertrigger: 'stop',
@@ -186,6 +196,7 @@ async function verifyAcquisition(page, projectFile) {
     assert.equal(await selector.inputValue(), 'physical');
     assert.equal(await interframe.inputValue(), '80');
     assert.equal(await frequency.inputValue(), '7.5');
+    assert.equal(await page.getByLabel('Trigger delay (µs)').inputValue(), '0.001');
     assert.ok(await frequency.isDisabled());
     assert.ok(await page.getByRole('radio', {name: 'Triggered'}).isChecked());
     assert.equal(await page.getByRole('combobox', {name: 'Acquisition Mode'}).inputValue(), 'single_exposure');
@@ -358,10 +369,10 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
         await triggerInput.locator('option').allTextContents(),
         ['0', '1', '2', '3', '4', '5', '6', '7']
     );
-    const mono8 = profiles.getByLabel('Mono8');
+    const mono8 = profiles.getByLabel('Mono8', {exact: true});
     assert.ok(await mono8.isChecked());
     assert.ok(await mono8.isDisabled());
-    await profiles.getByLabel('Mono12').check();
+    await profiles.getByLabel('Mono12', {exact: true}).check();
     assert.equal(await profiles.getByLabel('Pixel Binning').count(), 0);
     await profiles.getByLabel('Sensor Binning').check();
     await profiles.getByLabel('Maximum gain (dB)').fill('12');
@@ -369,10 +380,42 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     const ttlWidth = profiles.getByLabel('Trigger TTL width (µs)');
     assert.equal(await ttlWidth.inputValue(), '');
     await ttlWidth.fill('37.5');
-    await profiles.getByLabel('Maximum frame rate (fps)').fill('50');
+    for (const format of ['Mono8', 'Mono12']) {
+        await profiles.getByLabel(format + ', Max FPS for single shutter').fill('50');
+        await profiles.getByLabel(format + ', Minimum interframe time (µs)').fill('65');
+    }
+
+    const piv = profiles.getByLabel('PIV Shutter', {exact: true});
+    const fixed = profiles.getByLabel('Fixed Exposures', {exact: true});
+    assert.ok(await fixed.isDisabled());
+    await piv.check();
+    await fixed.check();
+    for (const format of ['Mono8', 'Mono12']) {
+        await profiles.getByLabel(format + ', Max FPS for native PIV shutter').fill('40');
+        await profiles.getByLabel(format + ', Exposure 1 length (µs)').fill('120');
+    }
     await profiles.getByLabel('Minimum exposure (µs)').fill('100');
     await profiles.getByLabel('Maximum exposure (µs)').fill('10000000');
     await profiles.getByLabel('Default exposure (µs)').fill('350');
+    await save(profiles);
+
+    await editProfiles('Camera');
+    const benchProfile = profiles.getByRole('button', {name: 'bench-camera', exact: true});
+    await benchProfile.click();
+    assert.ok(await fixed.isChecked());
+    assert.equal(await profiles.getByLabel('Mono12, Exposure 1 length (µs)').inputValue(), '120');
+    await fixed.uncheck();
+    await profiles.getByLabel('Minimum Exposure 1 (µs)', {exact: true}).fill('50');
+    await profiles.getByLabel('Maximum Exposure 1 (µs)', {exact: true}).fill('400');
+    await profiles.getByLabel('Default Exposure 1 (µs)', {exact: true}).fill('200');
+    await save(profiles);
+
+    await editProfiles('Camera');
+    await benchProfile.click();
+    assert.ok(await piv.isChecked());
+    assert.equal(await fixed.isChecked(), false);
+    assert.equal(await profiles.getByLabel('Default Exposure 1 (µs)').inputValue(), '200');
+    await piv.uncheck();
     await save(profiles);
 
     await editProfiles('Laser');

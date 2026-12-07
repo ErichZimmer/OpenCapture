@@ -816,7 +816,9 @@ class CaptureWorkflowTests(unittest.TestCase):
     def test_sharpness_rate_allows_camera_recovery(self):
         catalog = self.folder / 'opensync.json'
         definitions = json.loads(catalog.read_bytes())
-        definitions['cameraProfiles'][0].update(blindTimeUs=100_000, maxExposureUs=500_000)
+        profile = definitions['cameraProfiles'][0]
+        legacy_timing = profile.pop('timingByDepth')['Mono8']
+        profile.update(legacy_timing, blindTimeUs=100_000, maxExposureUs=500_000)
         catalog.write_text(json.dumps(definitions), encoding='utf-8')
         self.set_exposure('cam0', 'camera-device-01', 500_000)
 

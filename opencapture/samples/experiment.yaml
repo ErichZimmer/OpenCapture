@@ -21,18 +21,21 @@ cameras:
     trigger_edge: rising
     profile:
       id: camera-a2a1920-160umbas
-      name: a2a1920-160umBAS
+      name: a2A1920-160umBAS
       adapter: genicam
-      bitDepths: [Mono8, Mono10, Mono12]
+      triggerTtlWidthUs: 100
+      bitDepths: [Mono8, Mono12]
       minGainDb: 0
       maxGainDb: 48
       sensorBinning: true
       triggerDelayUs: 17
-      minInterframeUs: 65
       minExposureUs: 100
-      maxExposureUs: 10000000
+      maxExposureUs: 1000000
       defaultExposureUs: 300
-      maxFrameRateHz: 164
+      pivShutter: false
+      timingByDepth:
+        Mono8: {minInterframeUs: 65, maxFrameRateHz: 160}
+        Mono12: {minInterframeUs: 130, maxFrameRateHz: 80}
 opensync:
   device: "opensync:SYNC001"
   sequence_profile: piv-v1

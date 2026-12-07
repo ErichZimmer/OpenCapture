@@ -122,35 +122,30 @@ class SetupTests(unittest.TestCase):
 
         library = self.ok(self.client.get('/api/profiles'))
         cameras = library['cameraProfiles']
-        timing = {
-            row['name']: (
-                row['adapter'], row['minInterframeUs'], row['triggerDelayUs']
-            )
-            for row in cameras
+        models = {
+            'acA2500-60um': (12, False, {'Mono8': (95, 60), 'Mono10': (95, 30)}),
+            'a2A1920-160umBAS': (48, True, {'Mono8': (65, 160), 'Mono12': (130, 80)}),
         }
-        self.assertEqual(timing, {
-            'acA2500-60um': ('genicam', 95, 17),
-            'a2a1920-160umBAS': ('genicam', 65, 17),
-        })
-
-        limits = {
-            'camera-aca2500-60um': (1_000_000, 60, 12, False),
-            'camera-a2a1920-160umbas': (10_000_000, 164, 48, True),
-        }
+        self.assertEqual({row['name'] for row in cameras}, models.keys())
         for row in cameras:
-            maximum, fps, gain, sensor = limits[row['id']]
+            gain, sensor, timings = models[row['name']]
+            self.assertEqual(row['adapter'], 'genicam')
+            self.assertFalse(row['pivShutter'])
+            self.assertEqual(row['triggerInput'], 1)
+            self.assertEqual(row['triggerTtlWidthUs'], 100)
+            self.assertEqual(row['triggerDelayUs'], 17)
             self.assertEqual(row['minExposureUs'], 100)
             self.assertEqual(row['defaultExposureUs'], 300)
-            self.assertEqual(row['maxExposureUs'], maximum)
-            self.assertEqual(row['maxFrameRateHz'], fps)
+            self.assertEqual(row['maxExposureUs'], 1_000_000)
             self.assertEqual(row['minGainDb'], 0)
             self.assertEqual(row['maxGainDb'], gain)
             self.assertEqual(row['sensorBinning'], sensor)
-            self.assertNotIn('pixelBinning', row)
-            formats = ['Mono8', 'Mono10']
-            if row['id'] == 'camera-a2a1920-160umbas':
-                formats.append('Mono12')
-            self.assertEqual(row['bitDepths'], formats)
+            self.assertEqual(row['bitDepths'], list(timings))
+            for depth, (gap, rate) in timings.items():
+                self.assertEqual(row['timingByDepth'][depth], {
+                    'minInterframeUs': gap,
+                    'maxFrameRateHz': rate,
+                })
 
         sync, = library['profiles']
         self.assertEqual(sync['name'], 'OpenSync')
@@ -166,7 +161,7 @@ class SetupTests(unittest.TestCase):
         profiles = {row['name']: row['id'] for row in cameras}
         self.assertEqual(
             [row['defaultProfileId'] for row in detected],
-            [profiles['acA2500-60um'], profiles['a2a1920-160umBAS'], None],
+            [profiles['acA2500-60um'], profiles['a2A1920-160umBAS'], None],
         )
         self.assertEqual(workspace['project']['cameras'], [])
         self.assertEqual(workspace['opensync']['laserProfiles'], [])
@@ -356,8 +351,8 @@ class SetupTests(unittest.TestCase):
     def test_legacy_camera_matches_a_single_physical_serial(self):
         create_app(self.base / "legacy", profile_root=self.base / "profiles", demo=True)
         live = create_app(self.base / "legacy", profile_root=self.base / "profiles", inventory=self.inventory).test_client()
-        camera = {"id": "gentl:Basler:40192001", "serial": "40192001", "model": "a2a1920-160umBAS",
-                  "name": "Basler a2a1920-160umBAS", "connection": "USB3", "port": "USB", "connected": True}
+        camera = {"id": "gentl:Basler:40192001", "serial": "40192001", "model": "a2A1920-160umBAS",
+                  "name": "Basler a2A1920-160umBAS", "connection": "USB3", "port": "USB", "connected": True}
         self.detected["cameraDevices"] = [camera]
         url = "/api/projects/jet-experiment"
         first = self.ok(live.get(url))

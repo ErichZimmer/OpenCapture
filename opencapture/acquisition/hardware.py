@@ -57,16 +57,17 @@ class HardwareDevices:
                 with self.idle_camera.open(camera):
                     try:
                         self.idle_camera.configure_output(camera)
-                        value = camera['exposure_us']
-                        check_device_exposure(
-                            camera['alias'],
-                            value,
-                            self.idle_camera.exposure_limits,
-                        )
-                        self.idle_camera.set_exposure(value)
-                        if self.idle_camera.exposure_us != value:
-                            slot = camera['alias']
-                            raise ValueError(f'{slot} did not accept {value} µs.')
+                        if camera.get('shutter_mode') != 'piv_fixed':
+                            value = camera['exposure_us']
+                            check_device_exposure(
+                                camera['alias'],
+                                value,
+                                self.idle_camera.exposure_limits,
+                            )
+                            self.idle_camera.set_exposure(value)
+                            if self.idle_camera.exposure_us != value:
+                                slot = camera['alias']
+                                raise ValueError(f'{slot} did not accept {value} µs.')
                     except Exception as error:
                         rejected = error
             except Exception as error:
@@ -86,11 +87,13 @@ class HardwareDevices:
 
     def open_camera(self, assignment):
         adapter = self.camera_adapters[assignment['alias']]
-        check_device_exposure(
-            assignment['alias'],
-            assignment['exposure_us'],
-            adapter.exposure_limits,
-        )
+        if assignment.get('shutter_mode') != 'piv_fixed':
+            check_device_exposure(
+                assignment['alias'],
+                assignment['exposure_us'],
+                adapter.exposure_limits,
+            )
+
         stream = adapter.create_stream(assignment, self.roles, self.cancel_preparation)
         self.diagnostics[stream.slot] = getattr(stream, 'diagnostics', {})
         return stream

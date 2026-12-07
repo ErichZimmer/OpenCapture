@@ -18,13 +18,15 @@ from .records import (
 
 CAMERA_VALUES = (
     'triggerDelayUs',
+    'minExposureUs',
+    'maxExposureUs',
+    'defaultExposureUs',
+)
+LEGACY_CAMERA_TIMING = (
     'triggerJitterUs',
     'exposureJitterUs',
     'blindTimeUs',
     'minInterframeUs',
-    'minExposureUs',
-    'maxExposureUs',
-    'defaultExposureUs',
     'maxFrameRateHz',
 )
 CHANNEL_COUNTS = ('outputChannels', 'triggerChannels', 'gateChannels')
@@ -150,6 +152,55 @@ def _synchronizer_profile(payload, identifier, name, adapter):
     )
 
 
+def _shutter_settings(payload, depths):
+    native = payload.get('pivShutter', False)
+    if type(native) is not bool:
+        raise ProjectError('PIV Shutter must be checked or unchecked.')
+
+    fixed = native and payload.get('fixedExposures', False)
+    if type(fixed) is not bool:
+        raise ProjectError('Fixed Exposures must be checked or unchecked.')
+
+    if 'timingByDepth' not in payload and not native:
+        return {}
+
+    table = payload.get('timingByDepth')
+    if not depths or not isinstance(table, dict) or set(table) != set(depths):
+        raise ProjectError('Provide timing for each enabled bit depth.')
+
+    fields = ['minInterframeUs', 'maxFrameRateHz']
+    if native:
+        fields.append('maxPivRateHz')
+    if fixed:
+        fields.append('exposure1Us')
+
+    timings = {}
+    for depth in depths:
+        row = table[depth]
+        object_fields(row, fields, fields)
+        _check_numbers(row, fields)
+        for key in fields:
+            if row[key] is None or (key != 'minInterframeUs' and row[key] == 0):
+                raise ProjectError(f'Enter a valid {key} for {depth}.')
+        timings[depth] = dict(row)
+
+    exposure = None
+    if native and not fixed:
+        exposure = payload.get('pivExposure')
+        bounds = ('minExposureUs', 'maxExposureUs', 'defaultExposureUs')
+        object_fields(exposure, bounds, bounds)
+        for key in ('minExposureUs', 'maxExposureUs'):
+            camera_exposure(exposure[key], f'PIV {key}')
+        camera_exposure(exposure['defaultExposureUs'], 'PIV default', exposure)
+
+    return {
+        'timing_by_depth': timings,
+        'piv_shutter': native,
+        'fixed_exposures': fixed,
+        'piv_exposure': dict(exposure) if exposure is not None else None,
+    }
+
+
 def _camera_profile(payload, identifier, name, adapter, reading):
     fields = (
         'name',
@@ -158,15 +209,21 @@ def _camera_profile(payload, identifier, name, adapter, reading):
         'triggerTtlWidthUs',
         'bitDepth',
         'bitDepths',
+        'pivShutter',
+        'fixedExposures',
+        'pivExposure',
+        'timingByDepth',
         'minGainDb',
         'maxGainDb',
         'sensorBinning',
         *CAMERA_VALUES,
     )
+    if 'timingByDepth' not in payload:
+        fields += LEGACY_CAMERA_TIMING
     if reading:
         fields += ('pixelBinning',)
     object_fields(payload, fields, ('adapter',))
-    _check_numbers(payload, CAMERA_VALUES)
+    _check_numbers(payload, (*CAMERA_VALUES, *LEGACY_CAMERA_TIMING))
     _check_limits(payload, 'minExposureUs', 'maxExposureUs')
 
     if not reading:
@@ -197,6 +254,7 @@ def _camera_profile(payload, identifier, name, adapter, reading):
         adapter=adapter,
         trigger_input=pin,
         **capabilities,
+        **_shutter_settings(payload, capabilities['bit_depths']),
         trigger_delay_us=payload.get('triggerDelayUs'),
         trigger_jitter_us=payload.get('triggerJitterUs'),
         exposure_jitter_us=payload.get('exposureJitterUs'),

@@ -83,6 +83,94 @@ function capability(label, key, enabled) {
     return choice;
 }
 
+function shutterTiming(profile, depth) {
+    const group = region('Shutter timing');
+    const piv = capability('PIV Shutter', 'pivShutter', profile.pivShutter);
+    const fixed = capability('Fixed Exposures', 'fixedExposures', profile.fixedExposures);
+    group.append(piv, fixed);
+
+    const adjustment = section(
+        'Adjustable Exposure 1',
+        [
+            ['minExposureUs', 'Minimum Exposure 1 (µs)'],
+            ['maxExposureUs', 'Maximum Exposure 1 (µs)'],
+            ['defaultExposureUs', 'Default Exposure 1 (µs)']
+        ],
+        profile.pivExposure ?? {}
+    );
+    for (const control of adjustment.querySelectorAll('input')) {
+        control.dataset.pivExposure = '';
+        control.required = true;
+    }
+
+    const scroller = element('div', 'oc-profile-table-scroll');
+    const table = element('table', 'oc-oscillators');
+    table.setAttribute('aria-label', 'Shutter timing by bit depth');
+    const header = table.createTHead().insertRow();
+    header.insertCell();
+    const formats = depth.querySelectorAll('input');
+    for (const format of formats) {
+        const heading = element('th', '', format.value);
+        heading.scope = 'col';
+        header.append(heading);
+    }
+
+    const rows = table.createTBody();
+    const fields = [
+        ['minInterframeUs', 'Minimum interframe time (µs)'],
+        ['maxFrameRateHz', 'Max FPS for single shutter'],
+        ['maxPivRateHz', 'Max FPS for native PIV shutter'],
+        ['exposure1Us', 'Exposure 1 length (µs)']
+    ];
+    for (const [key, label] of fields) {
+        const row = rows.insertRow();
+        const heading = element('th', '', label);
+        heading.scope = 'row';
+        row.append(heading);
+        for (const format of formats) {
+            const timing = profile.timingByDepth?.[format.value] ?? profile;
+            const control = numericControl(timing[key], key);
+            control.dataset.depth = format.value;
+            control.required = true;
+            control.setAttribute('aria-label', format.value + ', ' + label);
+            row.insertCell().append(control);
+        }
+    }
+
+    function updateTiming() {
+        const native = piv.querySelector('input').checked;
+        const fixedControl = fixed.querySelector('input');
+        fixedControl.disabled = !native;
+        const adjustable = native && !fixedControl.checked;
+        adjustment.hidden = !adjustable;
+        for (const control of adjustment.querySelectorAll('input')) {
+            control.disabled = !adjustable;
+        }
+
+        for (const [index, format] of formats.entries()) {
+            header.cells[index + 1].hidden = !format.checked;
+            for (const row of rows.rows) {
+                const cell = row.cells[index + 1];
+                const control = cell.firstChild;
+                const key = control.dataset.key;
+                const nativeRate = key === 'maxPivRateHz' && !native;
+                const fixedLength = key === 'exposure1Us' && !(native && fixedControl.checked);
+                cell.hidden = !format.checked;
+                control.disabled = !format.checked || nativeRate || fixedLength;
+            }
+        }
+    }
+
+    depth.addEventListener('change', updateTiming);
+    piv.addEventListener('change', updateTiming);
+    fixed.addEventListener('change', updateTiming);
+    updateTiming();
+
+    scroller.append(table);
+    group.append(scroller, adjustment);
+    return group;
+}
+
 function cameraDetails(profile, adapters) {
     const depth = region('Bit Depth');
     const formats = profile.bitDepths ?? [profile.bitDepth];
@@ -106,7 +194,11 @@ function cameraDetails(profile, adapters) {
     const trigger = element('div', 'oc-two-columns');
     trigger.append(
         field('Trigger input', triggerInput),
-        field('Trigger TTL width (µs)', width)
+        field('Trigger TTL width (µs)', width),
+        field(
+            'Trigger-to-exposure delay (µs)',
+            numericControl(profile.triggerDelayUs, 'triggerDelayUs')
+        )
     );
 
     return [
@@ -115,29 +207,23 @@ function cameraDetails(profile, adapters) {
         binning,
         trigger,
         section(
-            'Measured timing',
-            [
-                ['triggerDelayUs', 'Trigger-to-exposure delay (µs)'],
-                ['triggerJitterUs', 'Trigger jitter (µs)'],
-                ['exposureJitterUs', 'Exposure jitter (µs)'],
-                ['blindTimeUs', 'Blind time (µs)'],
-                ['minInterframeUs', 'Minimum interframe time (µs)']
-            ],
-            profile,
-            'oc-timing-list'
-        ),
-        section(
-            'Camera limits',
+            'Gain',
             [
                 ['minGainDb', 'Minimum gain (dB)'],
-                ['maxGainDb', 'Maximum gain (dB)'],
-                ['minExposureUs', 'Minimum exposure (µs)'],
-                ['maxExposureUs', 'Maximum exposure (µs)'],
-                ['defaultExposureUs', 'Default exposure (µs)'],
-                ['maxFrameRateHz', 'Maximum frame rate (fps)']
+                ['maxGainDb', 'Maximum gain (dB)']
             ],
             profile
-        )
+        ),
+        section(
+            'Single shutter',
+            [
+                ['minExposureUs', 'Minimum exposure (µs)'],
+                ['maxExposureUs', 'Maximum exposure (µs)'],
+                ['defaultExposureUs', 'Default exposure (µs)']
+            ],
+            profile
+        ),
+        shutterTiming(profile, depth)
     ];
 }
 
@@ -345,8 +431,17 @@ function readFields(form) {
     const result = {};
 
     for (const control of form.querySelectorAll('[data-key]')) {
+        if (control.disabled && control.dataset.key !== 'bitDepths') {
+            continue;
+        }
+
         let target = result;
-        if (control.dataset.oscillator !== undefined) {
+        if (control.dataset.depth) {
+            result.timingByDepth ??= {};
+            target = result.timingByDepth[control.dataset.depth] ??= {};
+        } else if (control.dataset.pivExposure !== undefined) {
+            target = result.pivExposure ??= {};
+        } else if (control.dataset.oscillator !== undefined) {
             result.oscillators ??= [{}, {}];
             target = result.oscillators[Number(control.dataset.oscillator)];
         }

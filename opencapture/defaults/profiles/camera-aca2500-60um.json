@@ -2,7 +2,10 @@
   "type": "camera",
   "id": "camera-aca2500-60um",
   "name": "acA2500-60um",
-  "bitDepths": ["Mono8", "Mono10"],
+  "bitDepths": [
+    "Mono8",
+    "Mono10"
+  ],
   "minGainDb": 0,
   "maxGainDb": 12,
   "sensorBinning": false,
@@ -10,12 +13,18 @@
   "triggerInput": 1,
   "triggerTtlWidthUs": 100,
   "triggerDelayUs": 17,
-  "triggerJitterUs": null,
-  "exposureJitterUs": null,
-  "blindTimeUs": null,
-  "minInterframeUs": 95,
   "minExposureUs": 100,
   "maxExposureUs": 1000000,
   "defaultExposureUs": 300,
-  "maxFrameRateHz": 60
+  "pivShutter": false,
+  "timingByDepth": {
+    "Mono8": {
+      "minInterframeUs": 95,
+      "maxFrameRateHz": 60
+    },
+    "Mono10": {
+      "minInterframeUs": 95,
+      "maxFrameRateHz": 30
+    }
+  }
 }

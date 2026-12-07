@@ -73,6 +73,9 @@ class PatternCamera(CameraAdapter):
     pixel_format = 'Mono8'
     events = []
 
+    def configure_shutter(self, mode):
+        type(self).last_shutter = mode
+
     def _check_bit_depth(self, pixel_format):
         self.pixel_format = pixel_format
         self.dtype = np.dtype('uint8' if pixel_format == 'Mono8' else 'uint16')
@@ -111,6 +114,8 @@ class PatternCamera(CameraAdapter):
         }], []
 
     def create_stream(self, assignment, roles, cancelled=None):
+        if assignment.get('shutter_mode') == 'piv_adjustable':
+            self.set_exposure(assignment['exposure_us'])
         type(self).stream_exposure = assignment['exposure_us']
         self.events.append(('stream', assignment['device_id'], tuple(roles)))
         return PatternStream(self, assignment, roles)
