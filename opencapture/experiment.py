@@ -247,11 +247,11 @@ def _canonical_numbers(value):
     return value
 
 
-def _text(value, label):
+def _text(value, label, *, max_length=120):
     if (
         not isinstance(value, str)
         or not value.strip()
-        or len(value) > 120
+        or len(value) > max_length
         or not value.isprintable()
     ):
         raise ProjectError(f'Invalid {label}.')
@@ -454,7 +454,9 @@ def _cameras(rows, files, mode):
         profile = _profile(row['profile'], 'camera', files)
         selector = None
         if 'device_id' in row:
-            selector = _text(row['device_id'], 'camera device ID')
+            selector = _text(
+                row['device_id'], 'camera device ID', max_length=MAX_RECORD_BYTES,
+            )
             if selector in devices:
                 raise ProjectError('Assign each physical camera only once.')
             identity = gentl_identity(selector)

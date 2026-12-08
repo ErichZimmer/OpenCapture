@@ -38,6 +38,8 @@ class GenTLCameraFixture(unittest.TestCase):
                 id_=f'id-{serial}',
                 serial_number=serial,
                 vendor='Fixture',
+                model='Test',
+                tl_type='U3V',
             )
             self.infos.append(info)
             nodes = SimpleNamespace(
@@ -53,6 +55,7 @@ class GenTLCameraFixture(unittest.TestCase):
             )
             nodes.PixelFormat.get_int_value = lambda: 0x01100007
             device = Mock(data_streams=[object()])
+            device._module_event_monitor_thread_dict = {}
             device.remote_device.node_map = nodes
             device.try_fetch.return_value = None
             self.devices[serial] = device

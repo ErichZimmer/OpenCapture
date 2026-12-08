@@ -16,7 +16,7 @@ Record frame rate with the tested ROI, pixel format and transport.
 
 The clean Python 3.12 installation used Harvester 1.4.3, genicam 1.6.0
 and OpenCapture wheel SHA-256
-`08bd45d8bcf0971dfe32f9e9b5a7f1d0ba8138ffb50c767730825eec0036e9e0`.
+`e2d1a9fd01b1de65b66d7bcf9cbb054439bc0576874a7b5bb02aa442978d127f`.
 The installed asset check verified 25 vendor files and five starter
 files. The environment contained no pypylon installation.
 
@@ -24,7 +24,7 @@ The managed Viky test CTI reported three virtual devices. Two streamed
 full-resolution 800 × 800 Mono8 images simultaneously, closed and
 reopened. In each run, the first array from each camera retained its
 original values through nine subsequent grabs. The two 20-frame runs
-delivered 5.77 and 19.38 frames/s in aggregate, with both virtual cameras
+delivered 6.21 and 20.96 frames/s in aggregate, with both virtual cameras
 free-running. Viky exposes no software or external trigger nodes.
 Adapter fixtures exercised those trigger paths and padded Mono16 buffers.
 Physical USB3 and GigE results require separate bench measurements.

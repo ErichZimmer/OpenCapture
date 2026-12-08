@@ -8,7 +8,7 @@ from tests.fixtures.gentl_camera import Feature, GenTLCameraFixture
 
 
 class BaslerStreamTests(GenTLCameraFixture):
-    def test_aca2500_frame_start_counter_without_live_input_count(self):
+    def frame_start_camera(self):
         # The acA2500-60um reports FrameStart as its only counter source.
         # It exposes FrameStartOvertrigger but no CounterValue or CounterStatus.
         adapter, assignment = self.camera('A')
@@ -36,7 +36,41 @@ class BaslerStreamTests(GenTLCameraFixture):
         assignment.update(pixel_format='Mono8', exposure_us=300)
         device.remote_device.register_node_callback.return_value = 1
 
+        return adapter, assignment, device
+
+    def test_frame_start_pair_requires_remote_event_delivery(self):
+        adapter, assignment, device = self.frame_start_camera()
+        remote = device.remote_device
+        remote.node_map.EventFrameStartOvertriggerData = Feature(0)
+        for monitors in ({}, {remote: Mock(is_running=lambda: False)}):
+            with self.subTest(monitors=monitors):
+                device._module_event_monitor_thread_dict = monitors
+                stream = adapter.create_stream(assignment, ('A', 'B'))
+                try:
+                    with self.assertRaisesRegex(ValueError, 'A/B trigger order'):
+                        stream.arm()
+                    self.assertFalse(
+                        stream.diagnostics['overtrigger_supported']
+                    )
+                    device.start.assert_not_called()
+                finally:
+                    stream.close()
+
         stream = adapter.create_stream(assignment, ('single_exposure',))
+        try:
+            stream.arm()
+            self.assertFalse(stream.diagnostics['overtrigger_supported'])
+            self.assertEqual(remote.node_map.EventNotification.value, 'Off')
+        finally:
+            stream.close()
+
+    def test_aca2500_frame_start_counter_without_live_input_count(self):
+        adapter, assignment, device = self.frame_start_camera()
+        nodes = device.remote_device.node_map
+        device._module_event_monitor_thread_dict[device.remote_device] = (
+            Mock(is_running=lambda: True)
+        )
+        stream = adapter.create_stream(assignment, ('A', 'B'))
         try:
             stream.arm()
             self.assertFalse(stream.identifies_trigger_edges)
@@ -49,7 +83,7 @@ class BaslerStreamTests(GenTLCameraFixture):
             buffer = ImageBuffer(pixels, 7)
             device.try_fetch.return_value = buffer
             frame = stream.read()
-            self.assertEqual((frame.sample, frame.role), (1, 'single_exposure'))
+            self.assertEqual((frame.sample, frame.role), (1, 'A'))
             self.assertEqual(frame.device_frame_id, 7)
             self.assertTrue(buffer.queued)
             np.testing.assert_array_equal(frame.pixels, pixels)

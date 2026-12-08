@@ -42,7 +42,8 @@ def _buffer_info(buffer, name, default=None):
 
 def _copy_image(buffer, output):
     pixel_format, width, height = output
-    if buffer.payload_type not in (
+    payload_type = buffer.payload_type
+    if payload_type not in (
         gentl.PAYLOADTYPE_INFO_IDS.PAYLOAD_TYPE_IMAGE,
         gentl.PAYLOADTYPE_INFO_IDS.PAYLOAD_TYPE_CHUNK_DATA,
     ):
@@ -68,9 +69,16 @@ def _copy_image(buffer, output):
             raise ValueError('Producer did not identify the sample byte order.')
 
     stride = width * itemsize + _buffer_info(buffer, 'padding_x', 0)
-    offset = _buffer_info(buffer, 'image_offset', 0)
-    end = offset + (height - 1) * stride + width * itemsize
-    if end > buffer.size_filled:
+    image_bytes = (height - 1) * stride + width * itemsize
+    filled = buffer.size_filled
+    offset = _buffer_info(buffer, 'image_offset')
+    if offset is None:
+        plain_image = payload_type == gentl.PAYLOADTYPE_INFO_IDS.PAYLOAD_TYPE_IMAGE
+        if not plain_image or image_bytes != filled:
+            raise ValueError('Producer did not identify the image offset.')
+        offset = 0
+
+    if offset + image_bytes > filled:
         raise ValueError('Incomplete image in the GenTL buffer.')
 
     view = np.ndarray(
@@ -428,10 +436,16 @@ class GenTLStream:
         if selector is None or 'FrameStartOvertrigger' not in selector.symbolics:
             return
 
+        # Harvester 1.4.3 exposes remote registration status only through
+        # its per-module monitor threads. Node callbacks alone are local.
+        remote = acquirer.remote_device
+        monitor = acquirer._module_event_monitor_thread_dict.get(remote)
+        if monitor is None or not monitor.is_running():
+            return
+
         self._set('EventSelector', 'FrameStartOvertrigger')
         if self.adapter.optional('EventNotification') is None:
             return
-        remote = acquirer.remote_device
         self.event_token = remote.register_node_callback(
             node_name='EventFrameStartOvertriggerData',
             callback=self._on_overtrigger,
@@ -477,9 +491,13 @@ class GenTLStream:
         adapter.start()
         self.started = True
         if self.identifies_trigger_edges:
-            if adapter.nodes.CounterStatus.value != 'CounterActive':
+            if adapter.nodes.CounterStatus.value == 'CounterActive':
+                self.baseline = int(adapter.nodes.CounterValue.value)
+            elif len(self.roles) > 1:
                 raise RuntimeError(f'{self.serial}: input counter is inactive.')
-            self.baseline = int(adapter.nodes.CounterValue.value)
+            else:
+                self.counter_source = None
+
         self.verify_ready()
 
     def verify_ready(self):
@@ -563,6 +581,10 @@ class GenTLStream:
         elif (
             frame_id is not None and self.last_id is not None
             and frame_id != self.last_id + 1
+            and not (
+                self.last_id == 65535 and frame_id == 1
+                and buffer.tl_type == 'GEV'
+            )
         ):
             self.intact = False
             self.events.append(StreamEvent.OVERFLOW)

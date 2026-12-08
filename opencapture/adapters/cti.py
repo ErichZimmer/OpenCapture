@@ -36,6 +36,8 @@ def _load_producer(path):
             raise RuntimeError(f'Cannot enumerate devices on {path.name}.')
         if not producer.device_info_list:
             # Harvester also returns an empty list when the CTI fails to load.
+            # An exclusive CTI must be released before the diagnostic open.
+            producer.reset()
             probe = GenTLProducer.create_producer()
             probe.open(str(path))
             probe.close()

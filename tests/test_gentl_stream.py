@@ -2,19 +2,22 @@ import tempfile
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, Mock, PropertyMock, patch
 
 import genicam
 import numpy as np
+from genicam import gentl
 
 from opencapture.adapters.cti import install_cti
 from opencapture.adapters.discovery import scan_genicam
 from opencapture.adapters.registry import AdapterRegistry, selected_camera
+from opencapture.experiment import camera_assignment, resolve_acquisition
 from opencapture.projects.assignments import reconcile_camera_ids
 from opencapture.user_state import UserState
 from opencapture.validation import ProjectError
 from tests.fixtures.gentl_buffer import ImageBuffer
 from tests.fixtures.gentl_camera import Feature, GenTLCameraFixture
+from tests.test_experiment import experiment_document
 
 
 class GenTLStreamTests(GenTLCameraFixture):
@@ -103,6 +106,36 @@ class GenTLStreamTests(GenTLCameraFixture):
                 self.assertTrue(self.producers[-1].closed)
                 self.assertEqual(buffer.queued, failure != 'timeout')
                 self.assertEqual(device.remote_device.node_map.TriggerMode.value, 'Off')
+
+    def test_optional_image_offset_requires_known_image_boundaries(self):
+        adapter, assignment = self.camera('A')
+        device = self.devices['A']
+        nodes = device.remote_device.node_map
+        pixels = np.array([[11, 22], [33, 44]], dtype=np.uint8)
+        nodes.PixelFormat.value = 'Mono8'
+        nodes.PixelFormat.get_int_value = Mock(return_value=0x01080001)
+        nodes.Width.value = 2
+
+        with adapter.open(assignment):
+            for prefix in (b'', b'XY'):
+                buffer = ImageBuffer(pixels, 1)
+                if prefix:
+                    kinds = gentl.PAYLOADTYPE_INFO_IDS
+                    buffer.payload_type = kinds.PAYLOAD_TYPE_CHUNK_DATA
+                    buffer.raw_buffer[:0] = prefix
+                    buffer.size_filled += len(prefix)
+
+                device.try_fetch.return_value = buffer
+                missing = PropertyMock(side_effect=gentl.NotAvailableException)
+                with patch.object(
+                    ImageBuffer, 'image_offset', missing, create=True,
+                ):
+                    if prefix:
+                        with self.assertRaisesRegex(ValueError, 'offset'):
+                            adapter.preview()
+                    else:
+                        np.testing.assert_array_equal(adapter.preview(), pixels)
+                self.assertTrue(buffer.queued)
 
     def test_packed_format_reported_by_camera_and_buffer_is_rejected(self):
         adapter, assignment = self.camera('A')
@@ -215,8 +248,7 @@ class GenTLStreamTests(GenTLCameraFixture):
         finally:
             stream.close()
 
-    def test_physical_edge_counter_detects_gap(self):
-        adapter, assignment = self.camera('A')
+    def line_counter(self):
         nodes = self.devices['A'].remote_device.node_map
         for name, value in (
             ('CounterSelector', 'Counter1'), ('CounterEventSource', 'Off'),
@@ -229,6 +261,11 @@ class GenTLStreamTests(GenTLCameraFixture):
         nodes.CounterSelector.symbolics = ['Counter1']
         nodes.CounterEventSource.symbolics = ['Line1']
         nodes.ChunkSelector.symbolics = ['CounterValue']
+        return nodes
+
+    def test_physical_edge_counter_detects_gap(self):
+        adapter, assignment = self.camera('A')
+        nodes = self.line_counter()
         stream = adapter.create_stream(assignment, ('A', 'B'))
         try:
             stream.arm()
@@ -244,6 +281,114 @@ class GenTLStreamTests(GenTLCameraFixture):
             stream.close()
         self.assertFalse(nodes.ChunkModeActive.value)
         self.assertEqual(nodes.CounterEventSource.value, 'Off')
+
+    def test_inactive_line_counter_allows_only_delivered_order(self):
+        nodes = self.line_counter()
+        nodes.CounterStatus.value = 'CounterTriggerWait'
+        adapter, assignment = self.camera('A')
+        with ExitStack() as stack:
+            stream = adapter.create_stream(assignment, ('single_exposure',))
+            stack.callback(stream.close)
+            stream.arm()
+            self.assertFalse(stream.identifies_trigger_edges)
+            self.assertIsNone(stream.counted_input_edges())
+
+            pixels = np.zeros((2, 3), dtype=np.uint16)
+            for index in (1, 2):
+                buffer = ImageBuffer(pixels, index)
+                self.devices['A'].try_fetch.return_value = buffer
+                frame = stream.read()
+                self.assertEqual(
+                    (frame.sample, frame.role), (index, 'single_exposure'),
+                )
+            self.assertIsNone(stream.read_event())
+
+        self.devices['A'].try_fetch.return_value = None
+        stream = adapter.create_stream(assignment, ('A', 'B'))
+        try:
+            with self.assertRaisesRegex(RuntimeError, 'inactive'):
+                stream.arm()
+        finally:
+            stream.close()
+        self.assertFalse(nodes.ChunkModeActive.value)
+
+    def test_frame_id_rollover_and_gap(self):
+        nodes = self.line_counter()
+        for transport, second_id, continuous in (
+            ('GEV', 1, True),
+            ('GEV', 2, False),
+            ('GEV', 65536, True),
+            ('U3V', 1, False),
+        ):
+            with self.subTest(transport=transport, second_id=second_id):
+                adapter, assignment = self.camera('A')
+                stream = adapter.create_stream(assignment, ('A', 'B'))
+                device = self.devices['A']
+                device.try_fetch.return_value = None
+                try:
+                    stream.arm()
+                    pixels = np.zeros((2, 3), dtype=np.uint16)
+                    for count, frame_id in enumerate((65535, second_id), 21):
+                        nodes.ChunkCounterValue.value = count
+                        buffer = ImageBuffer(pixels, frame_id)
+                        buffer.tl_type = transport
+                        device.try_fetch.return_value = buffer
+                        frame = stream.read()
+                        self.assertTrue(buffer.queued)
+
+                    expected = (1, 'B') if continuous else (None, None)
+                    self.assertEqual((frame.sample, frame.role), expected)
+                    if continuous:
+                        self.assertIsNone(stream.read_event())
+                    else:
+                        self.assertEqual(stream.read_event().value, 'overflow')
+                finally:
+                    stream.close()
+
+    def test_exclusive_empty_producer_alongside_working_producer(self):
+        from harvesters.core import Harvester
+
+        empty_path = self.path.with_name('empty.cti')
+        empty = MagicMock()
+        empty.__enter__.return_value = empty
+        empty.device_info_list = []
+        empty.has_revised_device_info_list = True
+
+        def open_probe(path):
+            self.assertEqual(Path(path), empty_path)
+            if not empty.reset.called and not empty.__exit__.called:
+                raise RuntimeError('GenTL producer is already in use.')
+
+        probe = Mock()
+        probe.open.side_effect = open_probe
+        with (
+            patch('harvesters.core.Harvester', side_effect=[empty, Harvester()]),
+            patch.object(gentl.GenTLProducer, 'create_producer', return_value=probe),
+        ):
+            records, issues = scan_genicam([empty_path, self.path])
+
+        self.assertEqual(issues, [])
+        self.assertEqual({row['serial'] for row in records}, {'A', 'B'})
+
+    def test_long_discovered_route_survives_assignment_plan_and_reopen(self):
+        info = self.infos[0]
+        info.parent.id_ = '{9481f65b-ee57-4327-8c71-41c99ab63175}'
+        info.id_ = 'USB Vision camera:1721/000000000100000001'
+        info.vendor = 'Fixture Imaging Devices'
+        records, issues = scan_genicam([self.path])
+        self.assertEqual(issues, [])
+        record = next(row for row in records if row['serial'] == 'A')
+        self.assertGreater(len(record['id']), 120)
+
+        document = experiment_document()
+        row = document['cameras'][0]
+        row.update(camera_assignment('cam7', record, row['profile'], {}))
+        assignment = resolve_acquisition(document)['cameras'][0]
+        self.assertEqual(assignment['device_id'], record['id'])
+
+        driver = selected_camera('genicam', self.registry)
+        with driver().open(assignment) as adapter:
+            self.assertIs(adapter.acquirer, self.devices['A'])
 
     def test_legacy_and_pinned_identity(self):
         adapter, assignment = self.camera('A')
