@@ -179,6 +179,42 @@ class GenTLStreamTests(GenTLCameraFixture):
         self.devices['A'].start.assert_not_called()
         self.assertTrue(self.producers[0].closed)
 
+    def test_frame_start_chunks_read_counter1_and_restore_selector(self):
+        adapter, assignment = self.camera('A')
+        device = self.devices['A']
+        nodes = device.remote_device.node_map
+        nodes.CounterSelector = Feature('Counter1')
+        nodes.CounterSelector.symbolics = ['Counter1']
+        nodes.CounterEventSource = Feature('FrameStart')
+        nodes.CounterEventSource.symbolics = ['FrameStart']
+        nodes.ChunkModeActive = Feature(False)
+        nodes.ChunkSelector = Feature('CounterValue')
+        nodes.ChunkSelector.symbolics = ['CounterValue']
+        nodes.ChunkEnable = Feature(False)
+        nodes.ChunkCounterSelector = Feature('Counter2')
+        counts = {'Counter1': 40, 'Counter2': 90}
+
+        class CounterChunk:
+            @property
+            def value(self):
+                return counts[nodes.ChunkCounterSelector.value]
+
+        nodes.ChunkCounterValue = CounterChunk()
+        stream = adapter.create_stream(assignment, ('single_exposure',))
+        try:
+            stream.arm()
+            pixels = np.zeros((2, 3), dtype=np.uint16)
+            for number in (1, 2):
+                counts['Counter1'] += 1
+                buffer = ImageBuffer(pixels, number)
+                device.try_fetch.return_value = buffer
+                frame = stream.read()
+                self.assertEqual(frame.sample, number)
+                self.assertEqual(nodes.ChunkCounterSelector.value, 'Counter2')
+                self.assertTrue(buffer.queued)
+        finally:
+            stream.close()
+
     def test_physical_edge_counter_detects_gap(self):
         adapter, assignment = self.camera('A')
         nodes = self.devices['A'].remote_device.node_map

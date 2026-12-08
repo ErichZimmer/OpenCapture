@@ -520,6 +520,26 @@ class GenTLStream:
             self.reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix=self.slot)
         return self.reader.submit(self.read)
 
+    def _chunk_count(self):
+        nodes = self.adapter.nodes
+        selector = self.adapter.optional('ChunkCounterSelector')
+        if selector is None:
+            if self.identifies_trigger_edges:
+                raise ValueError('Cannot select Counter1 for input-edge chunks.')
+            return int(nodes.ChunkCounterValue.value)
+
+        previous = selector.value
+        if previous == 'Counter1':
+            return int(nodes.ChunkCounterValue.value)
+
+        # Chunk nodes belong to the fetched buffer. Restore its selection
+        # while the same chunk is still attached to the remote node map.
+        try:
+            selector.value = 'Counter1'
+            return int(nodes.ChunkCounterValue.value)
+        finally:
+            selector.value = previous
+
     def _frame(self, buffer):
         pixels = _copy_image(buffer, self.output)
         frame_id = _buffer_info(buffer, 'frame_id')
@@ -527,12 +547,7 @@ class GenTLStream:
         edge = self.last_edge + 1
         if self.counter_source:
             try:
-                nodes = self.adapter.nodes
-                if self.identifies_trigger_edges:
-                    selector = nodes.ChunkCounterSelector
-                    if selector.value != 'Counter1':
-                        selector.value = 'Counter1'
-                count = int(nodes.ChunkCounterValue.value)
+                count = self._chunk_count()
                 if self.baseline is None:
                     self.baseline = count - 1
                 edge = count - self.baseline
