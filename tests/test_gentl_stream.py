@@ -117,8 +117,8 @@ class GenTLStreamTests(GenTLCameraFixture):
         nodes.Width.value = 2
 
         with adapter.open(assignment):
-            for prefix in (b'', b'XY'):
-                buffer = ImageBuffer(pixels, 1)
+            for padding, prefix in ((0, b''), (1, b''), (1, b'XY')):
+                buffer = ImageBuffer(pixels, 1, padding=padding)
                 if prefix:
                     kinds = gentl.PAYLOADTYPE_INFO_IDS
                     buffer.payload_type = kinds.PAYLOAD_TYPE_CHUNK_DATA

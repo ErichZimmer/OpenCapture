@@ -69,16 +69,16 @@ def _copy_image(buffer, output):
             raise ValueError('Producer did not identify the sample byte order.')
 
     stride = width * itemsize + _buffer_info(buffer, 'padding_x', 0)
-    image_bytes = (height - 1) * stride + width * itemsize
     filled = buffer.size_filled
     offset = _buffer_info(buffer, 'image_offset')
     if offset is None:
         plain_image = payload_type == gentl.PAYLOADTYPE_INFO_IDS.PAYLOAD_TYPE_IMAGE
-        if not plain_image or image_bytes != filled:
+        if not plain_image or height * stride != filled:
             raise ValueError('Producer did not identify the image offset.')
         offset = 0
 
-    if offset + image_bytes > filled:
+    pixel_end = offset + (height - 1) * stride + width * itemsize
+    if pixel_end > filled:
         raise ValueError('Incomplete image in the GenTL buffer.')
 
     view = np.ndarray(
