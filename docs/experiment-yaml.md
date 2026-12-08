@@ -68,8 +68,25 @@ synchronizer:
     - unassigned
     - unassigned
   trigger: [disabled]
-  gate: [disabled]
+  gate: [active-high]
+  gated: [true, false, false, false, false, false, false, false]
+  output_levels: [LVTTL, TTL, LVTTL, LVTTL, LVTTL, LVTTL, LVTTL, LVTTL]
+  trigger_voltages: [5.0]
+  gate_voltages: [3.3]
 ```
+
+Here the gate inhibits the diode output. Camera triggers keep their
+programmed timing. **Assign Synchronizer** numbers the outputs from 1
+in the same order as these lists. Each output can use LVTTL (3.3 V,
+the default) or TTL (5 V). Each **Gated** checkbox overrides the
+function default. Q-switch and diode functions default to checked.
+Omit `gated` or use `null` at a position to follow its function.
+
+Disabling the gate input preserves those choices. An enabled gate with
+all outputs unchecked also leaves every output running normally.
+Trigger and gate input voltages are independent settings from 1.6 to
+20 V inclusive. OpenCapture saves them in the timing configuration.
+The current OpenSync command set has no numeric input-voltage setting.
 
 ## Capture and timing
 

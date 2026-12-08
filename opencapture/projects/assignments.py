@@ -2,6 +2,7 @@ from dataclasses import dataclass
 
 from ..profiles.definitions import PROFILE_TYPES, current_trigger_profile
 from ..validation import (
+    SIGNAL_FIELDS,
     camera_identity,
     is_out_of_range_camera_output,
     validate_cameras,
@@ -48,8 +49,20 @@ class SynchronizerAssignment:
     trigger: InputChannels = ()
     gate: InputChannels = ()
     registrations: tuple[SynchronizerRegistration, ...] = ()
+    output_levels: tuple[str, ...] | None = None
+    gated: tuple[bool | None, ...] | None = None
+    trigger_voltages: tuple[float, ...] | None = None
+    gate_voltages: tuple[float, ...] | None = None
+
+    def signal_settings(self):
+        return {
+            name: list(values)
+            for name in SIGNAL_FIELDS.values()
+            if (values := getattr(self, name)) is not None
+        }
 
     def as_record(self):
+        signals = self.signal_settings()
         return {
             'deviceId': self.device_id,
             'profileId': self.profile_id,
@@ -58,6 +71,10 @@ class SynchronizerAssignment:
             'trigger': _input_record(self.trigger),
             'gate': _input_record(self.gate),
             'registrations': [item.as_record() for item in self.registrations],
+            **{
+                key: signals[name]
+                for key, name in SIGNAL_FIELDS.items() if name in signals
+            },
         }
 
 
@@ -90,6 +107,10 @@ def read_synchronizer_assignment(
         trigger=trigger if isinstance(trigger, str) else tuple(trigger),
         gate=gate if isinstance(gate, str) else tuple(gate),
         registrations=registrations,
+        **{
+            field: tuple(row[key])
+            for key, field in SIGNAL_FIELDS.items() if key in row
+        },
     )
 
 

@@ -803,6 +803,10 @@ class ExperimentTests(unittest.TestCase):
             laserProfileId='test-diode',
             outputs=self.document['opensync']['outputs'],
             trigger='falling',
+            triggerVoltages=[1.6, 20],
+            gateVoltages=[],
+            outputLevels=['TTL'] + ['LVTTL'] * 7,
+            gated=[False, True] + [None] * 6,
         )
         manifest = self.root / 'project.json'
         manifest.write_text(json.dumps(project), encoding='utf-8')
@@ -815,7 +819,15 @@ class ExperimentTests(unittest.TestCase):
             trigger_skips=1,
         )
         opensync = self.document['opensync']
-        opensync.update(device='opensync:sync01', trigger=['falling', 'disabled'], gate=[])
+        opensync.update(
+            device='opensync:sync01',
+            trigger=['falling', 'disabled'],
+            gate=[],
+            trigger_voltages=[1.6, 20],
+            gate_voltages=[],
+            output_levels=['TTL'] + ['LVTTL'] * 7,
+            gated=[False, True] + [None] * 6,
+        )
         opensync['profile'].update(triggerChannels=2, gateChannels=0)
         profile = self.root / 'camera.json'
         camera = self.document['cameras'][0]

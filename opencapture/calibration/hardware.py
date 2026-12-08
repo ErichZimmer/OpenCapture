@@ -93,7 +93,6 @@ def project_calibration_wiring(assignments, synchronizer):
 
     return {
         'pulseWidthUs': 1,
-        'outputLevel': 'LVTTL',
         'cameras': cameras,
     }
 

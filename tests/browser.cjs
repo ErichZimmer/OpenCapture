@@ -515,6 +515,19 @@ async function verifyWorkspace(t) {
     );
     await save.waitFor();
     await screenshot(page, 'assign-synchronizer');
+    const lamp = assignment.getByLabel('Channel 1 gated', {exact: true});
+    const qSwitch = assignment.getByLabel('Channel 2 gated', {exact: true});
+    const level = assignment.getByLabel('Channel 6 output mode');
+    const triggerVoltage = assignment.getByLabel('Trigger input voltage 1 (V)');
+    const gateVoltage = assignment.getByLabel('Gate input voltage 1 (V)');
+    assert.equal(await lamp.isChecked(), false);
+    assert.ok(await qSwitch.isChecked());
+    await lamp.check();
+    await qSwitch.uncheck();
+    await level.selectOption('TTL');
+    await triggerVoltage.fill('5.0');
+    await gateVoltage.fill('3.3');
+
     await assignment.getByRole('radio', {name: /OpenSync spare/}).check();
     await laser.selectOption('test-diode');
     await assignment.getByLabel('Gate channel 1').selectOption('active-high');
@@ -532,6 +545,24 @@ async function verifyWorkspace(t) {
     host = await startHost(projectRoot);
     await page.goto(host.url + '/?project=jet-experiment');
     await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
+    assert.ok(await lamp.isChecked());
+    assert.equal(await qSwitch.isChecked(), false);
+    assert.equal(await level.inputValue(), 'TTL');
+    assert.equal(Number(await triggerVoltage.inputValue()), 5);
+    assert.equal(Number(await gateVoltage.inputValue()), 3.3);
+
+    const gateInput = assignment.getByLabel('Gate channel 1');
+    await gateInput.selectOption('disabled');
+    await gateInput.selectOption('active-low');
+    assert.ok(await lamp.isChecked());
+    assert.equal(await qSwitch.isChecked(), false);
+    await level.selectOption('LVTTL');
+    await gateVoltage.fill('20');
+    await assignment.getByRole('button', {name: 'Cancel', exact: true}).click();
+    await assignment.waitFor({state: 'detached'});
+    await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
+    assert.equal(await level.inputValue(), 'TTL');
+    assert.equal(Number(await gateVoltage.inputValue()), 3.3);
     assert.equal(await laser.inputValue(), 'test-diode');
     assert.ok(await assignment.getByRole('radio', {name: /OpenSync spare/}).isChecked());
     assert.equal(await assignment.getByLabel('Gate channel 1').inputValue(), 'active-high');

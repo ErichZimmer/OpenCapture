@@ -634,6 +634,18 @@ def synchronizer_config(plan):
     trigger = next((v for v in sync['trigger'] if v != 'disabled'), None)
     gate = next((v for v in sync['gate'] if v != 'disabled'), None)
 
+    functions = sync['outputs']
+    overrides = sync.get('gated', [None] * len(functions))
+    gated = [
+        role.startswith(('q-switch-', 'diode-')) if override is None
+        else override
+        for role, override in zip(functions, overrides, strict=True)
+    ]
+    channel_gate = bool(gate and any(gated))
+    levels = sync.get('output_levels')
+    if levels is None:
+        levels = [sync.get('output_level', 'LVT')] * len(functions)
+
     clock = {
         'state': False,
         'divider': max(1, math.ceil(period_us / 10_000_000)),
@@ -643,10 +655,14 @@ def synchronizer_config(plan):
         'ocounter': 0,
         'trigger_mode': 'TRIG' if trigger else 'DIS',
         'trigger_edge': 'FALL' if trigger == 'falling' else 'RIS',
-        'gate_mode': 'PULS' if gate else 'DIS',
+        'gate_mode': 'CHAN' if channel_gate else 'DIS',
         'gate_level': 'LOW' if gate == 'active-low' else 'HIGH',
     }
     for kind in ('trigger', 'gate'):
+        voltage_key = f'{kind}_voltages'
+        if voltage_key in sync:
+            clock[voltage_key] = list(sync[voltage_key])
+
         inputs = sync[kind]
         active = [i for i, value in enumerate(inputs, 1) if value != 'disabled']
         if active and active != [1]:
@@ -655,7 +671,7 @@ def synchronizer_config(plan):
     pulses = {}
     for channel in range(1, len(sync['outputs']) + 1):
         edges = waveform.edges.get(channel, [])
-        pulses[f'channel_{channel}'] = {
+        pulse = {
             'state': bool(edges),
             'divider': 1,
             'data': edges,
@@ -664,7 +680,12 @@ def synchronizer_config(plan):
             'pcounter': 1,
             'ocounter': skips,
             'sync': 'T0',
-            'output_level': sync.get('output_level', 'LVT'),
+            'output_level': levels[channel - 1],
         }
+        if channel_gate:
+            pulse['gate_mode'] = 'OUTP' if gated[channel - 1] else 'DIS'
+            pulse['gate_level'] = clock['gate_level']
+
+        pulses[f'channel_{channel}'] = pulse
 
     return clock, pulses

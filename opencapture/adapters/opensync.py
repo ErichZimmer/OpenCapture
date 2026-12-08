@@ -87,7 +87,21 @@ def send_pulse_commands(port, commands, transcript=None, stop_requested=None):
         if stop_requested is not None and stop_requested.is_set():
             return
 
-        exchange_scpi(port, command, transcript)
+        try:
+            exchange_scpi(port, command, transcript)
+        except CommandRejected as error:
+            level_command = re.fullmatch(
+                r':PULS([1-8]):OUTP:LEV (?:LVT|LVTTL|TTL)', command,
+            )
+            if error.code != -113 or not level_command:
+                raise
+
+            if transcript is not None:
+                channel = level_command[1]
+                transcript[-1]['warning'] = (
+                    f'Channel {channel} output level was not applied. '
+                    'The device does not support the command.'
+                )
 
 
 def opensync_identity(reply):
@@ -181,6 +195,10 @@ def pulse_settings(clock, pulses):
     if clock['state']:
         raise ProjectError('Load the OpenSync clock in its idle state.')
 
+    gate_mode = clock['gate_mode']
+    if gate_mode not in ('CHAN', 'DIS'):
+        raise ProjectError('Select channel gating or disable the gate.')
+
     period = clock['period'] * 1_000_000
     settings = [
         (':PULS0:DIV', clock['divider']),
@@ -190,8 +208,7 @@ def pulse_settings(clock, pulses):
         (':PULS0:OCO', clock['ocounter']),
         (':PULS0:TRIG:MOD', clock['trigger_mode']),
         (':PULS0:TRIG:EDG', clock['trigger_edge']),
-        (':PULS0:GAT:MOD', clock['gate_mode']),
-        (':PULS0:GAT:LOG', clock['gate_level']),
+        (':PULS0:GAT:MOD', gate_mode),
     ]
 
     for number in range(1, 9):
@@ -201,6 +218,16 @@ def pulse_settings(clock, pulses):
             settings.append((prefix + 'STAT', 0))
             continue
 
+        if gate_mode == 'CHAN':
+            mode = pulse['gate_mode']
+            if mode not in ('OUTP', 'DIS'):
+                raise ProjectError('Select output inhibit or disable the channel gate.')
+
+            settings.append((prefix + 'CGAT:MOD', mode))
+            if mode == 'OUTP':
+                settings.append((prefix + 'CGAT:LOG', pulse['gate_level']))
+
+        settings.append((prefix + 'OUTP:LEV', pulse['output_level']))
         if pulse['state']:
             settings.extend(
                 [
@@ -210,8 +237,6 @@ def pulse_settings(clock, pulses):
                     (prefix + 'BCO', pulse['bcounter']),
                     (prefix + 'PCO', pulse['pcounter']),
                     (prefix + 'OCO', pulse['ocounter']),
-                    (prefix + 'CGAT:MOD', 'DIS'),
-                    (prefix + 'OUTP:LEV', pulse['output_level']),
                     (prefix + 'BUF', pulse_buffer(number, pulse['data'])),
                 ]
             )

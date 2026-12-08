@@ -132,6 +132,70 @@ class FiniteHardwareTests(unittest.TestCase):
                 self.assertNotIn(':DEV:STOP', port.history)
                 self.assertFalse(port.is_open)
 
+    def test_gate_controls_only_selected_outputs(self):
+        sync = self.document['opensync']
+        sync.update(
+            trigger_voltages=[5.0],
+            gate_voltages=[3.3],
+            output_levels=['LVTTL', 'TTL'] + ['LVTTL'] * 6,
+        )
+        for polarity, checked, expected in (
+            ('active-high', None, 'HIGH'),
+            ('active-high', True, 'HIGH'),
+            ('active-low', True, 'LOW'),
+            ('active-low', False, None),
+            ('disabled', True, None),
+        ):
+            with self.subTest(polarity=polarity, checked=checked):
+                sync.update(gate=[polarity], gated=[checked] + [False] * 7)
+                sequence = self.plan()['sequence']
+                clock = sequence['clock_params']
+                self.assertEqual(clock['trigger_voltages'], [5.0])
+                self.assertEqual(clock['gate_voltages'], [3.3])
+
+                port = FirmwarePort()
+                self.apply(port, [])
+                values = port.values
+                mode = 'CHAN' if expected else 'DIS'
+                self.assertEqual(values[':PULS0:GAT:MOD'], mode)
+                channel_commands = [
+                    name for name in values if ':CGAT:' in name
+                ]
+                if expected:
+                    self.assertEqual(values[':PULS1:CGAT:MOD'], 'OUTP')
+                    self.assertEqual(values[':PULS1:CGAT:LOG'], expected)
+                    self.assertEqual(values[':PULS2:CGAT:MOD'], 'DIS')
+                    self.assertLess(
+                        port.history.index(':PULS0:GAT:MOD CHAN'),
+                        port.history.index(':PULS1:CGAT:MOD OUTP'),
+                    )
+                else:
+                    self.assertEqual(channel_commands, [])
+
+                self.assertEqual(values[':PULS1:OUTP:LEV'], 'LVTTL')
+                self.assertEqual(values[':PULS2:OUTP:LEV'], 'TTL')
+                self.assertIn('ON', values[':PULS2:BUF'])
+                self.assertFalse(any(
+                    ':TRIG:LEV' in name or ':GAT:LEV' in name
+                    for name in values
+                ))
+
+    def test_only_undefined_output_level_is_optional(self):
+        command = ':PULS1:OUTP:LEV LVT'
+        log = []
+        port = FirmwarePort({command: b'-113,"Undefined header"\r\n'})
+        self.apply(port, log)
+        rejected = next(row for row in log if row['command'] == command)
+        self.assertIn('Channel 1 output level was not applied', rejected['warning'])
+        self.assertEqual(rejected['raw'], ['-113,"Undefined header"'])
+        self.assertIn(':PULS1:BUF', port.values)
+
+        for reply in (b'-222,"Invalid value"\r\n', b'-221,"Busy"\r\n', b''):
+            port = FirmwarePort({command: reply})
+            with self.assertRaisesRegex(RuntimeError, 'OUTP:LEV'):
+                self.apply(port, [])
+            self.assertNotIn(':DEV:START', port.history)
+
     def test_stop_aborts_armed_or_running_sequence_once(self):
         class AbortingPort(FirmwarePort):
             def write(self, data):

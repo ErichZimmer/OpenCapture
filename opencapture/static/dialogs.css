@@ -127,10 +127,25 @@
 .oc-device-columns .oc-field select { flex: 1; }
 .oc-laser-row { padding: 8px 12px; border: 1px solid var(--oc-line); border-radius: 7px; display: flex; justify-content: space-between; gap: 12px; align-items: center; }
 .oc-laser-row .oc-field { width: min(65%, 450px); }
-.oc-laser-row small { text-align: right; }
 .oc-outputs, .oc-oscillators { border: 1px solid #c7d3e0; border-radius: 5px; overflow: hidden; }
 .oc-outputs tbody th, .oc-outputs td { padding: 2px 9px; border-top: 1px solid #dbe3ec; }
-.oc-outputs th:first-child { width: 44%; }
+.oc-outputs th:first-child { width: 14%; }
+.oc-outputs tbody th { text-align: center; }
+.oc-outputs th:last-child, .oc-outputs td:last-child { width: 15%; text-align: center; }
+.oc-outputs input[type='checkbox'] { width: 17px; height: 17px; min-height: 0; margin: auto; }
+.oc-input-column {
+    display: grid;
+    align-content: start;
+    gap: 6px;
+    padding: 8px 10px;
+    border: 1px solid var(--oc-line);
+    border-radius: 5px;
+}
+.oc-input-column .oc-field {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    align-items: center;
+}
+.oc-sync .oc-region > h3 { background: #eaf1f8; padding: 5px 9px; }
 .oc-outputs td select { width: min(100%, 320px); min-height: 25px; padding: 2px 7px; font-size: 13px; }
 .oc-outputs tbody tr:nth-child(even), .oc-cameras-table tr:nth-child(even) { background: #fafcfe; }
 .oc-cameras, .oc-profiles { --modal-width: min(clamp(860px, 75vw, 1160px), calc(100vw - 32px)); }
@@ -207,7 +222,7 @@ p.oc-message { margin: 4px 0 6px; color: #344457; }
     .oc-dialog { --modal-width: calc(100vw - 16px); --modal-max-height: 95dvh; }
     .oc-dialog-title { font-size: 20px; }
     .oc-dialog-body, .oc-dialog-actions { padding: 12px; }
-    .oc-device-columns { grid-template-columns: 1fr; }
+    .oc-device-columns, .oc-input-column .oc-field { grid-template-columns: 1fr; }
     .oc-profile-split { grid-template-columns: minmax(102px, 29%) minmax(0, 1fr); }
     .oc-profiles-side, .oc-profile-form { padding: 10px; }
     .oc-profile-form .oc-two-columns, .oc-three-columns { grid-template-columns: 1fr; }

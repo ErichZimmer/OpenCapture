@@ -45,6 +45,12 @@ class ProjectAPITests(unittest.TestCase):
         assignment.update(deviceId="sync-spare", profileId="sync-standard", laserProfileId="test-diode")
         assignment["outputs"][7] = "diode-1"
         assignment["trigger"] = "rising"
+        assignment.update(
+            outputLevels=['LVTTL'] * 5 + ['TTL', 'LVTTL', 'LVTTL'],
+            gated=[True, False] + [None] * 6,
+            triggerVoltages=[5.0],
+            gateVoltages=[3.3],
+        )
 
         result = self.client.put(self.url + "/synchronizer", json={
             "revision": project["revision"], "synchronizer": assignment,

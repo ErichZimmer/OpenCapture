@@ -99,6 +99,9 @@ class SynchronizerContractTests(unittest.TestCase):
             'laserProfileId': 'bench-diode',
             'outputs': ['diode-1'] + ['unassigned'] * 8 + ['camera-0'],
             'trigger': 'disabled', 'gate': [],
+            'outputLevels': ['LVTTL'] * 9 + ['TTL'],
+            'triggerVoltages': [5.0],
+            'gateVoltages': [],
             'registrations': [registration],
         }
         acquisition = {
@@ -144,6 +147,9 @@ class SynchronizerContractTests(unittest.TestCase):
         self.assertFalse(timing['clock_params']['state'])
         self.assertEqual(timing['clock_params']['bcounter'], 2)
         self.assertEqual(len(timing['pulse_params']['channel_10']['data']), 2)
+        self.assertEqual(timing['pulse_params']['channel_10']['output_level'], 'TTL')
+        self.assertEqual(timing['clock_params']['trigger_voltages'], [5.0])
+        self.assertEqual(timing['clock_params']['gate_voltages'], [])
         self.assertEqual(self.vendor.events, [
             ('connect', 'bench-unit-A'),
             ('load', timing['clock_params'], timing['pulse_params']),

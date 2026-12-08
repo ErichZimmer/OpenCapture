@@ -327,6 +327,39 @@ def is_out_of_range_camera_output(identifier):
     return camera_route is not None and identifier not in CAMERA_OUTPUT_FUNCTIONS
 
 
+SIGNAL_FIELDS = {
+    'outputLevels': 'output_levels',
+    'gated': 'gated',
+    'triggerVoltages': 'trigger_voltages',
+    'gateVoltages': 'gate_voltages',
+}
+
+
+def validate_signal_settings(settings, outputs, triggers, gates):
+    counts = {
+        'output_levels': outputs,
+        'gated': outputs,
+        'trigger_voltages': triggers,
+        'gate_voltages': gates,
+    }
+    for field, values in settings.items():
+        label = field.replace('_', ' ')
+        if not isinstance(values, list) or len(values) != counts[field]:
+            raise ProjectError(f'Set {label} for every profile channel.')
+
+        if field == 'output_levels':
+            if any(level not in ('LVTTL', 'TTL') for level in values):
+                raise ProjectError('Choose LVTTL or TTL for each output.')
+        elif field == 'gated':
+            # A null override follows the assigned function's default.
+            if any(v is not None and type(v) is not bool for v in values):
+                raise ProjectError('Choose a valid gate setting per output.')
+        elif not all(
+            type(v) in (int, float) and 1.6 <= v <= 20 for v in values
+        ):
+            raise ProjectError(f'Set {label} between 1.6 and 20 V.')
+
+
 def validate_synchronizer(value, ids, *, allow_legacy_inputs=False):
     fields = (
         'deviceId',
@@ -337,7 +370,7 @@ def validate_synchronizer(value, ids, *, allow_legacy_inputs=False):
         'gate',
         'registrations',
     )
-    object_fields(value, fields, fields)
+    object_fields(value, (*fields, *SIGNAL_FIELDS), fields)
 
     device_id = value['deviceId']
     profile_id = value['profileId']
@@ -375,13 +408,24 @@ def validate_synchronizer(value, ids, *, allow_legacy_inputs=False):
     if device_id is not None and profiles_by_device.get(device_id) != profile_id:
         raise ProjectError('Register the selected synchronizer with its selected profile.')
 
+    profile = ids['profiles'].get(profile_id, {})
+    signals = {
+        field: value[key]
+        for key, field in SIGNAL_FIELDS.items() if key in value
+    }
+    validate_signal_settings(
+        signals,
+        profile.get('outputChannels', 0),
+        profile.get('triggerChannels', 0),
+        profile.get('gateChannels', 0),
+    )
+
     outputs = value['outputs']
     if profile_id is None:
         if any(value[key] != [] for key in ('outputs', 'trigger', 'gate')):
             raise ProjectError('Choose a synchronizer profile before assigning channels.')
         return
 
-    profile = ids['profiles'][profile_id]
     channel_count = profile['outputChannels']
     if not isinstance(outputs, list) or len(outputs) != channel_count:
         message = f'Set a function for each of the {channel_count} output channels.'

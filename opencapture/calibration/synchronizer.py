@@ -95,9 +95,18 @@ class CalibrationSynchronizer:
             mode,
             rate,
             self.max_width,
-            self.wiring['outputLevel'],
+            self.wiring.get('outputLevel', 'LVTTL'),
             self.profiles[self.assignment['profileId']],
         )
+        signals = plan['opensync']
+        if 'outputLevel' not in self.wiring and 'outputLevels' in self.assignment:
+            signals['output_levels'] = self.assignment['outputLevels']
+
+        for kind in ('trigger', 'gate'):
+            key = f'{kind}Voltages'
+            if key in self.assignment:
+                signals[f'{kind}_voltages'] = self.assignment[key]
+
         clock, pulses = synchronizer_config(plan)
         self.capture.load(clock, pulses)
 
