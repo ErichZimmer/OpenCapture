@@ -142,6 +142,58 @@ async function verifyAssignedIllumination(page) {
     await focus.waitFor({state: 'detached'});
 }
 
+async function verifyInputCapabilities(page) {
+    const profile = page.locator('html-import.oc-profiles');
+    const assignment = page.locator('html-import.oc-sync');
+    const edge = assignment.getByLabel('Trigger channel 1');
+    const polarity = assignment.getByLabel('Gate channel 1');
+    const triggerVoltage = assignment.getByLabel('Trigger input voltage 1 (V)');
+    const gateVoltage = assignment.getByLabel('Gate input voltage 1 (V)');
+    const gated = assignment.getByLabel('Channel 1 gated', {exact: true});
+    const save = assignment.getByRole('button', {name: 'Save Assignment'});
+
+    await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
+    await edge.selectOption('falling');
+    await polarity.selectOption('active-low');
+    await triggerVoltage.fill('5');
+    await gateVoltage.fill('20');
+    await gated.check();
+    await save.click();
+    await assignment.waitFor({state: 'detached'});
+
+    for (const [trigger, gate] of [[false, true], [false, false], [true, false], [true, true]]) {
+        await openMenuCommand(page, 'Profiles', 'Synchronizer Profiles…');
+        await profile.getByLabel('External trigger', {exact: true}).setChecked(trigger);
+        await profile.getByLabel('External gate', {exact: true}).setChecked(gate);
+        await profile.getByRole('button', {name: 'Save Changes'}).click();
+        await profile.waitFor({state: 'detached'});
+
+        await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
+        for (const [control, enabled] of [
+            [edge, trigger],
+            [triggerVoltage, trigger],
+            [polarity, gate],
+            [gateVoltage, gate],
+            [gated, gate],
+            [assignment.getByLabel('Channel 1 function'), true],
+            [assignment.getByLabel('Channel 1 output mode'), true]
+        ]) {
+            assert.ok(await control.isVisible());
+            assert.equal(await control.isEnabled(), enabled);
+        }
+
+        assert.equal(await edge.inputValue(), 'falling');
+        assert.equal(await polarity.inputValue(), 'active-low');
+        assert.equal(Number(await triggerVoltage.inputValue()), 5);
+        assert.equal(Number(await gateVoltage.inputValue()), 20);
+        assert.ok(await gated.isChecked());
+
+        await save.click();
+        await assignment.waitFor({state: 'detached'});
+        await page.reload();
+    }
+}
+
 async function verifyTriggerLimits(page, projectFile) {
     await openMenuCommand(page, 'Profiles', 'Synchronizer Profiles…');
     const dialog = page.locator('html-import.oc-profiles');
@@ -782,6 +834,7 @@ async function verifyWorkspace(t) {
         }
     );
     await verifyAssignedIllumination(page);
+    await verifyInputCapabilities(page);
     await verifyTriggerLimits(page, file);
     assert.deepEqual(errors, []);
     assert.deepEqual(remoteRequests, []);

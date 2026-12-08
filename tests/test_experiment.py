@@ -75,8 +75,8 @@ def experiment_document():
                 'name': 'OpenSync',
                 'adapter': 'OpenSync',
                 'outputChannels': 8,
-                'triggerChannels': 1,
-                'gateChannels': 1,
+                'externalTrigger': True,
+                'externalGate': True,
             },
             'laser_profile': {
                 'id': 'test-diode',
@@ -104,6 +104,45 @@ class ExperimentTests(unittest.TestCase):
     def resolve(self):
         self.path.write_text(yaml.safe_dump(self.document), encoding='utf-8')
         return load_experiment(self.path, self.roots)
+
+    def test_input_capabilities_select_effective_clock_and_output_gating(self):
+        sync = self.document['opensync']
+        sync.update(
+            trigger=['falling'],
+            trigger_voltages=[5],
+            gate=['active-low'],
+            gate_voltages=[3.3],
+            gated=[False, True] + [None] * 6,
+        )
+        for trigger in (False, True):
+            for gate in (False, True):
+                with self.subTest(trigger=trigger, gate=gate):
+                    sync['profile'].update(
+                        externalTrigger=trigger,
+                        externalGate=gate,
+                    )
+                    self.document['capture']['timing'] = 'hardware'
+                    if not trigger:
+                        with self.assertRaisesRegex(ProjectError, 'external trigger'):
+                            self.resolve()
+                        self.document['capture']['timing'] = 'free_run'
+
+                    plan = self.resolve().as_dict()
+                    clock = plan['sequence']['clock_params']
+                    pulses = plan['sequence']['pulse_params']
+                    self.assertEqual(clock['trigger_mode'], 'TRIG' if trigger else 'DIS')
+                    self.assertEqual(clock.get('trigger_voltages'), [5] if trigger else None)
+                    self.assertEqual(clock.get('gate_voltages'), [3.3] if gate else None)
+                    self.assertEqual(clock['gate_mode'], 'CHAN' if gate else 'DIS')
+                    self.assertEqual(plan['opensync']['gate'], ['active-low'] if gate else [])
+                    if trigger:
+                        self.assertEqual(clock['trigger_edge'], 'FALL')
+                    if gate:
+                        self.assertEqual(clock['gate_level'], 'LOW')
+                        self.assertEqual(pulses['channel_1']['gate_mode'], 'DIS')
+                        self.assertEqual(pulses['channel_2']['gate_mode'], 'OUTP')
+                    else:
+                        self.assertNotIn('gate_mode', pulses['channel_2'])
 
     def test_yaml_exposure_limits_follow_each_camera_profile(self):
         capture = self.document['capture']
@@ -781,7 +820,7 @@ class ExperimentTests(unittest.TestCase):
             triggerDelayUs=17.000001,
             maxExposureUs=2**53 + 1,
         )
-        saved['profiles'][0].update(triggerChannels=2, gateChannels=0)
+        saved['profiles'][0].update(externalTrigger=True, externalGate=False)
         self.document['name'] = ' Jet\u00a0A '
         self.document['image_layout'] = project['imageLayout']
         project.update(
@@ -803,7 +842,7 @@ class ExperimentTests(unittest.TestCase):
             laserProfileId='test-diode',
             outputs=self.document['opensync']['outputs'],
             trigger='falling',
-            triggerVoltages=[1.6, 20],
+            triggerVoltages=[1.6],
             gateVoltages=[],
             outputLevels=['TTL'] + ['LVTTL'] * 7,
             gated=[False, True] + [None] * 6,
@@ -821,14 +860,14 @@ class ExperimentTests(unittest.TestCase):
         opensync = self.document['opensync']
         opensync.update(
             device='opensync:sync01',
-            trigger=['falling', 'disabled'],
+            trigger=['falling'],
             gate=[],
-            trigger_voltages=[1.6, 20],
+            trigger_voltages=[1.6],
             gate_voltages=[],
             output_levels=['TTL'] + ['LVTTL'] * 7,
             gated=[False, True] + [None] * 6,
         )
-        opensync['profile'].update(triggerChannels=2, gateChannels=0)
+        opensync['profile'].update(externalTrigger=True, externalGate=False)
         profile = self.root / 'camera.json'
         camera = self.document['cameras'][0]
         camera['trigger_input'] = 'Line0'
@@ -861,7 +900,7 @@ class ExperimentTests(unittest.TestCase):
             trigger_skips=None,
             repetition_frequency_hz=5.0,
         )
-        opensync['trigger'] = ['disabled', 'disabled']
+        opensync['trigger'] = ['disabled']
         free_run = load_project_plan(
             self.root,
             self.roots,
@@ -961,29 +1000,81 @@ class ExperimentTests(unittest.TestCase):
                 with self.assertRaises(ProjectError):
                     load_project_plan(folder, self.roots, destination)
 
-    def test_zero_channel_profile_requires_disabled_legacy_inputs(self):
+    def test_saved_catalog_gate_function_only_matters_with_external_gate(self):
         catalog = read_record(SAMPLES / 'opensync.json')
-        profile = catalog['profiles'][0]
-        profile.update(triggerChannels=0, gateChannels=0)
+        catalog['gateFunctions'].append({'id': 'custom', 'name': 'Custom'})
         local = self.root / 'opensync.json'
         local.write_text(json.dumps(catalog), encoding='utf-8')
         self.write_v2_project({})
 
+        manifest = self.root / 'project.json'
+        project = read_record(manifest)
+        project['synchronizer']['gate'] = 'custom'
+        manifest.write_text(json.dumps(project), encoding='utf-8')
+
+        profile = catalog['profiles'][0]
         destination = self.document['destination']
-        plan = load_project_plan(self.root, self.roots, destination).as_dict()
-        self.assertEqual(plan['opensync']['trigger'], [])
+        with self.assertRaisesRegex(ProjectError, 'input function'):
+            load_project_plan(self.root, self.roots, destination)
+
+        profile['externalGate'] = False
+        plan = load_project_plan(
+            self.root,
+            self.roots,
+            destination,
+            synchronizer_profiles=[profile],
+        ).as_dict()
         self.assertEqual(plan['opensync']['gate'], [])
+        self.assertEqual(plan['sequence']['clock_params']['gate_mode'], 'DIS')
+        self.assertEqual(read_record(manifest)['synchronizer']['gate'], 'custom')
+
+    def test_shared_input_capabilities_apply_to_saved_project_routing(self):
+        catalog = read_record(SAMPLES / 'opensync.json')
+        local = self.root / 'opensync.json'
+        local.write_text(json.dumps(catalog), encoding='utf-8')
+        self.write_v2_project({})
 
         manifest = self.root / 'project.json'
         project = read_record(manifest)
-        for kind, active in (('trigger', 'rising'), ('gate', 'active-high')):
-            with self.subTest(kind=kind):
-                with patch.dict(project['synchronizer'], {kind: active}):
-                    contents = json.dumps(project)
-                manifest.write_text(contents, encoding='utf-8')
+        project['synchronizer'].update(
+            trigger='rising',
+            gate='active-low',
+            triggerVoltages=[5],
+            gateVoltages=[20],
+            gated=[True] * 8,
+        )
+        manifest.write_text(json.dumps(project), encoding='utf-8')
+        profile = catalog['profiles'][0].copy()
+        destination = self.document['destination']
 
-                with self.assertRaises(ProjectError):
-                    load_project_plan(self.root, self.roots, destination)
+        def freeze():
+            return load_project_plan(
+                self.root,
+                self.roots,
+                destination,
+                synchronizer_profiles=[profile],
+            ).as_dict()['opensync']
+
+        profile.update(externalTrigger=False, externalGate=False)
+        inactive = freeze()
+        self.assertEqual(inactive['trigger'], [])
+        self.assertEqual(inactive['gate'], [])
+        self.assertNotIn('trigger_voltages', inactive)
+        self.assertNotIn('gate_voltages', inactive)
+        self.assertNotIn('gated', inactive)
+
+        project['acquisition']['triggerMode'] = 'triggered'
+        manifest.write_text(json.dumps(project), encoding='utf-8')
+        with self.assertRaisesRegex(ProjectError, 'external trigger'):
+            freeze()
+
+        profile.update(externalTrigger=True, externalGate=True)
+        active = freeze()
+        self.assertEqual(active['trigger'], ['rising'])
+        self.assertEqual(active['gate'], ['active-low'])
+        self.assertEqual(active['trigger_voltages'], [5])
+        self.assertEqual(active['gate_voltages'], [20])
+        self.assertEqual(active['gated'], [True] * 8)
 
     def test_saved_discovery_ids_must_match_the_selected_equipment(self):
         catalog = read_record(SAMPLES / 'opensync.json')

@@ -16,7 +16,7 @@ from .acquisition.sequence import (
 )
 from .profiles.definitions import (
     PROFILE_CATEGORIES,
-    current_trigger_profile,
+    current_synchronizer_profile,
     parse_profile,
 )
 from .profiles.records import DiodeLaserProfile
@@ -369,13 +369,17 @@ def _capture(value):
     return capture, start
 
 
-def _channels(value, count, choices):
-    if not isinstance(value, list) or len(value) != count:
+def _channels(value, supported, choices):
+    lengths = (1,) if supported else (0, 1)
+    if not isinstance(value, list) or len(value) not in lengths:
         raise ProjectError('Assign each synchronizer input in the profile.')
-    if any(item not in choices for item in value):
-        raise ProjectError('Unsupported synchronizer input function.')
+    for function in value:
+        if not isinstance(function, str):
+            raise ProjectError('Synchronizer input function IDs must be text.')
+        if supported and function not in choices:
+            raise ProjectError('Unsupported synchronizer input function.')
 
-    return value
+    return value if supported else []
 
 
 def _opensync(value, capture, files):
@@ -392,14 +396,17 @@ def _opensync(value, capture, files):
     profile = _profile(value['profile'], 'synchronizer', files)
     check_internal_rate(profile.as_record(), capture.repetition_frequency_hz)
 
+    if capture.trigger_mode == 'triggered' and not profile.external_trigger:
+        raise ProjectError('Hardware timing requires an external trigger input.')
+
     trigger = _channels(
         value['trigger'],
-        profile.trigger_channels,
+        profile.external_trigger,
         ('disabled', 'rising', 'falling'),
     )
     gate = _channels(
         value['gate'],
-        profile.gate_channels,
+        profile.external_gate,
         ('disabled', 'active-high', 'active-low'),
     )
     active = sum(edge != 'disabled' for edge in trigger)
@@ -413,12 +420,20 @@ def _opensync(value, capture, files):
     signals = {
         key: value[key] for key in SIGNAL_FIELDS.values() if key in value
     }
-    validate_signal_settings(
-        signals,
-        profile.output_channels,
-        profile.trigger_channels,
-        profile.gate_channels,
-    )
+    for key, supported in (
+        ('trigger_voltages', profile.external_trigger),
+        ('gate_voltages', profile.external_gate),
+    ):
+        if not supported and signals.get(key) == []:
+            del signals[key]
+
+    validate_signal_settings(signals, profile.output_channels, 1)
+    if not profile.external_trigger:
+        signals.pop('trigger_voltages', None)
+    if not profile.external_gate:
+        signals.pop('gate_voltages', None)
+        signals.pop('gated', None)
+
     laser = _profile(value['laser_profile'], 'laser', files)
 
     return {
@@ -800,19 +815,6 @@ def _project_document(
 
     sync_device = ids['devices'][sync.device_id]
     profile = ids['profiles'][sync.profile_id]
-    inputs = {}
-    for kind, selection in (('trigger', sync.trigger), ('gate', sync.gate)):
-        if isinstance(selection, str):
-            count = profile[f'{kind}Channels']
-            channels = ['disabled'] * count
-            if channels:
-                channels[0] = selection
-            elif selection != 'disabled':
-                message = f'The synchronizer profile has no {kind} input.'
-                raise ProjectError(message)
-            selection = channels
-        inputs[kind] = list(selection)
-
     return {
         'schema_version': 1,
         'name': project['name'],
@@ -825,7 +827,8 @@ def _project_document(
             'profile': profile,
             'laser_profile': laser,
             'outputs': list(sync.outputs),
-            **inputs,
+            'trigger': [sync.trigger],
+            'gate': [sync.gate],
             **sync.signal_settings(),
         },
     }
@@ -888,7 +891,7 @@ def load_project_plan(
     selection (root ID and relative folder). The frame fault policy comes
     from the project unless explicitly overridden. Returns a frozen CapturePlan.
     Invalid settings raise ProjectError. File access may raise OSError.
-    Host callers supply current camera profiles and synchronizer limits.
+    Host callers supply current camera profiles, input capabilities and rates.
     Standalone plans use saved records without opening a profile library.
     """
     document = project_experiment(
@@ -975,7 +978,7 @@ def project_experiment(
         raise ProjectError(f'Invalid saved project setup: {error}') from error
 
     sync = document['opensync']
-    sync['profile'] = current_trigger_profile(
+    sync['profile'] = current_synchronizer_profile(
         sync['profile'],
         synchronizer_profiles,
     )

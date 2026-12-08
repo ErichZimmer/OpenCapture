@@ -86,6 +86,21 @@ class DomainRecordTests(unittest.TestCase):
         self.assertNotIn('oscillators', record)
         self.assertEqual(parse_profile_record('laserProfiles', record), diode)
 
+    def test_legacy_opensync_counts_open_as_capabilities(self):
+        catalog = read_record(SAMPLES / 'opensync.json')
+        record = catalog['profiles'][0]
+        for key in ('externalTrigger', 'externalGate'):
+            self.assertIs(record.pop(key), True)
+        record.update(triggerChannels=1, gateChannels=1)
+
+        profile = parse_profile_record('profiles', record)
+        indexed = catalog_index(catalog)['profiles'][profile.id]
+        for normalized in (profile.as_record(), indexed):
+            self.assertIs(normalized['externalTrigger'], True)
+            self.assertIs(normalized['externalGate'], True)
+            self.assertNotIn('triggerChannels', normalized)
+            self.assertNotIn('gateChannels', normalized)
+
     def test_optional_trigger_limits_are_independent(self):
         source = {
             'id': 'timer',
@@ -135,7 +150,7 @@ class DomainRecordTests(unittest.TestCase):
                 with self.assertRaises(ProjectError):
                     read_synchronizer_assignment({**sync, field: values}, ids)
 
-    def test_single_and_multi_input_routing_round_trip(self):
+    def test_saved_input_routing_is_independent_of_capabilities(self):
         project = read_record(SAMPLES / 'project.json')
         catalog = read_record(SAMPLES / 'opensync.json')
         sync = project['synchronizer']
@@ -144,11 +159,9 @@ class DomainRecordTests(unittest.TestCase):
         self.assertEqual(single.as_record(), sync)
         self.assertIsInstance(single.trigger, str)
 
-        ids['profiles'][single.profile_id]['triggerChannels'] = 2
-        sync['trigger'] = ['rising', 'disabled']
-        multi = read_synchronizer_assignment(sync, ids)
-        self.assertEqual(multi.as_record(), sync)
-        multi.as_record()['trigger'].clear()
+        ids['profiles'][single.profile_id]['externalTrigger'] = False
+        sync['trigger'] = 'rising'
+        saved = read_synchronizer_assignment(sync, ids)
+        self.assertEqual(saved.as_record(), sync)
         sync['registrations'].clear()
-        self.assertEqual(multi.trigger, ('rising', 'disabled'))
-        self.assertEqual(single.registrations, multi.registrations)
+        self.assertEqual(single.registrations, saved.registrations)

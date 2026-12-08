@@ -309,6 +309,12 @@ test('camera and synchronizer profiles use the adapter registry', async function
             ['GenICam', 'Lab timing']
         );
         assert.equal(await adapters.inputValue(), initialId);
+        const synchronizer = menu === 'Synchronizer Profiles…';
+        if (synchronizer) {
+            assert.ok(await dialog.getByLabel('External trigger', {exact: true}).isChecked());
+            assert.ok(await dialog.getByLabel('External gate', {exact: true}).isChecked());
+            await dialog.getByLabel('External trigger', {exact: true}).uncheck();
+        }
         await adapters.selectOption(selectedId);
 
         const reloaded = page.waitForResponse(projectUrl);
@@ -322,6 +328,11 @@ test('camera and synchronizer profiles use the adapter registry', async function
 
         await openMenuCommand(page, 'Profiles', menu);
         assert.equal(await adapters.inputValue(), selectedId);
+        if (synchronizer) {
+            assert.equal(await dialog.getByLabel('External trigger', {exact: true}).isChecked(), false);
+            assert.ok(await dialog.getByLabel('External gate', {exact: true}).isChecked());
+        }
+
         await dialog.getByRole('button', {name: 'Cancel', exact: true}).click();
         await dialog.waitFor({state: 'detached'});
     }

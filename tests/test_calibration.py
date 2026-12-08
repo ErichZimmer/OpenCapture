@@ -310,6 +310,25 @@ class CalibrationTests(unittest.TestCase):
         self.good('start', {'mode': 'triggered', 'rate': 99})
         self.good('stop')
 
+    def test_triggered_calibration_requires_external_trigger(self):
+        self.good('')
+        library = self.client.get('/api/profiles').json
+        profile = library['profiles'][0]
+        identifier = profile.pop('id')
+        profile.update(externalTrigger=False, externalGate=False)
+        response = self.client.put(
+            f'/api/profiles/profiles/{identifier}',
+            json={'revision': library['revision'], 'profile': profile},
+        )
+        self.assertEqual(response.status_code, 200)
+
+        rejected = self.post('start', {'mode': 'triggered', 'rate': 1})
+        self.assertEqual(rejected.status_code, 422)
+        self.assertIn('external trigger', rejected.json['error'])
+        self.assertIsNone(self.rig.mode)
+        self.good('start', {'mode': 'timed', 'rate': 1})
+        self.good('stop')
+
     def test_calibration_excludes_cli_run_until_close(self):
         destination = self.root / 'runs'
         destination.mkdir()

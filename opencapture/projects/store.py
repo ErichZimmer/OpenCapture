@@ -25,6 +25,7 @@ from ..validation import (
     check_camera_output,
     camera_roi,
     catalog_index,
+    normalize_sync_profile,
     object_fields,
     saved_acquisition_settings,
     saved_camera_exposure,
@@ -925,6 +926,7 @@ class ProjectStore:
             frozen = with_saved_records(stored, project)
             for profile in frozen['profiles']:
                 if profile['id'] == changes['profileId']:
+                    normalize_sync_profile(profile, legacy=True, status=409)
                     ids['profiles'][profile['id']] = profile
 
         assignment = read_synchronizer_assignment(

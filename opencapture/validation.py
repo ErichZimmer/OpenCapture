@@ -37,7 +37,7 @@ CATALOGS = (
     'gateFunctions',
 )
 
-# Bound the number of input controls a catalog can ask the prototype to render.
+# Bound the number of outputs a profile can expose in the editor.
 MAX_PROFILE_CHANNELS = 256
 ADAPTER_ID = re.compile(r'[a-z0-9][a-z0-9_-]{0,44}')
 
@@ -213,6 +213,51 @@ def read_acquisition_settings(record):
     return AcquisitionSettings.from_record(record)
 
 
+SYNC_INPUT_FIELDS = (
+    ('externalTrigger', 'triggerChannels'),
+    ('externalGate', 'gateChannels'),
+)
+
+
+def normalize_sync_profile(profile, *, legacy=False, status=422):
+    outputs = profile.get('outputChannels')
+    if type(outputs) is not int or not 1 <= outputs <= MAX_PROFILE_CHANNELS:
+        message = f'outputChannels must be an integer from 1 to {MAX_PROFILE_CHANNELS}.'
+        raise ProjectError(message, status)
+
+    counts = {}
+    for key, old in SYNC_INPUT_FIELDS:
+        if legacy and old in profile and key not in profile:
+            count = profile[old]
+            if type(count) is not int or not 0 <= count <= MAX_PROFILE_CHANNELS:
+                message = (
+                    f'{old} must be an integer from 0 to {MAX_PROFILE_CHANNELS}.'
+                )
+                raise ProjectError(message, status)
+            counts[old] = count
+        elif type(profile.get(key)) is not bool or old in profile:
+            raise ProjectError(f'{key} must be checked or unchecked.', status)
+
+    # Keep the original routing when checkboxes cannot represent the profile.
+    if any(count > 1 for count in counts.values()):
+        return
+    for key, old in SYNC_INPUT_FIELDS:
+        if old in counts:
+            profile[key] = bool(profile.pop(old))
+
+
+def check_input_routing(profile):
+    for _, old in SYNC_INPUT_FIELDS:
+        if profile.get(old, 0) > 1:
+            kind = old.removesuffix('Channels')
+            message = (
+                f"{profile['name']} defines {profile[old]} {kind} inputs. "
+                f'Only one {kind} input can be assigned. '
+                'Edit the synchronizer profile to select its inputs.'
+            )
+            raise ProjectError(message)
+
+
 def catalog_index(definitions):
     schema = definitions.get('schemaVersion') if isinstance(definitions, dict) else None
     if type(schema) is not int or schema != 1:
@@ -241,18 +286,7 @@ def catalog_index(definitions):
 
     for profile in definitions['profiles']:
         check_trigger_limits(profile)
-        channels = ('outputChannels', 'triggerChannels', 'gateChannels')
-        counts = [profile.get(key) for key in channels]
-
-        if any(type(count) is not int or count < 0 for count in counts) or counts[0] == 0:
-            message = 'Invalid synchronizer profile channel counts in the device catalog.'
-            raise ProjectError(message, 409)
-
-        if any(count > MAX_PROFILE_CHANNELS for count in counts):
-            message = (
-                f'The prototype editor supports up to {MAX_PROFILE_CHANNELS} channels per kind.'
-            )
-            raise ProjectError(message, 409)
+        normalize_sync_profile(profile, legacy=True, status=409)
 
     for profile in definitions['laserProfiles']:
         if profile.get('kind') not in ('flashlamp', 'diode'):
@@ -292,21 +326,6 @@ def existing_id(value, choices, label):
         raise ProjectError(message)
 
 
-def validate_input_channels(value, count, functions, label, allow_legacy):
-    # V1 files stored one scalar per input kind, regardless of profile size.
-    input_label = f'{label} input'
-    if count == 1 or (allow_legacy and isinstance(value, str)):
-        existing_id(value, functions, input_label)
-        return
-
-    if not isinstance(value, list) or len(value) != count:
-        message = f'Set {count} {label} input assignments for the selected profile.'
-        raise ProjectError(message)
-
-    for function in value:
-        existing_id(function, functions, input_label)
-
-
 def is_out_of_range_camera_output(identifier):
     """
     Identify a numeric camera route outside the v2 slot range.
@@ -335,12 +354,12 @@ SIGNAL_FIELDS = {
 }
 
 
-def validate_signal_settings(settings, outputs, triggers, gates):
+def validate_signal_settings(settings, outputs, inputs):
     counts = {
         'output_levels': outputs,
         'gated': outputs,
-        'trigger_voltages': triggers,
-        'gate_voltages': gates,
+        'trigger_voltages': inputs,
+        'gate_voltages': inputs,
     }
     for field, values in settings.items():
         label = field.replace('_', ' ')
@@ -360,7 +379,7 @@ def validate_signal_settings(settings, outputs, triggers, gates):
             raise ProjectError(f'Set {label} between 1.6 and 20 V.')
 
 
-def validate_synchronizer(value, ids, *, allow_legacy_inputs=False):
+def validate_synchronizer(value, ids):
     fields = (
         'deviceId',
         'profileId',
@@ -409,6 +428,7 @@ def validate_synchronizer(value, ids, *, allow_legacy_inputs=False):
         raise ProjectError('Register the selected synchronizer with its selected profile.')
 
     profile = ids['profiles'].get(profile_id, {})
+    check_input_routing(profile)
     signals = {
         field: value[key]
         for key, field in SIGNAL_FIELDS.items() if key in value
@@ -416,8 +436,7 @@ def validate_synchronizer(value, ids, *, allow_legacy_inputs=False):
     validate_signal_settings(
         signals,
         profile.get('outputChannels', 0),
-        profile.get('triggerChannels', 0),
-        profile.get('gateChannels', 0),
+        int(profile_id is not None),
     )
 
     outputs = value['outputs']
@@ -437,14 +456,13 @@ def validate_synchronizer(value, ids, *, allow_legacy_inputs=False):
             message = 'Choose a camera output from cam0 through cam7.'
             raise ProjectError(message)
 
-    for kind in ('trigger', 'gate'):
-        validate_input_channels(
-            value[kind],
-            profile[f'{kind}Channels'],
-            ids[f'{kind}Functions'],
-            kind,
-            allow_legacy_inputs,
-        )
+    for kind, capability in (
+        ('trigger', 'externalTrigger'),
+        ('gate', 'externalGate'),
+    ):
+        if not profile[capability] and value[kind] == 'disabled':
+            continue
+        existing_id(value[kind], ids[f'{kind}Functions'], f'{kind} input')
 
 
 def gentl_identity(identifier):

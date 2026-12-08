@@ -102,9 +102,13 @@ class CalibrationSynchronizer:
         if 'outputLevel' not in self.wiring and 'outputLevels' in self.assignment:
             signals['output_levels'] = self.assignment['outputLevels']
 
-        for kind in ('trigger', 'gate'):
+        profile = signals['profile']
+        for kind, capability in (
+            ('trigger', 'externalTrigger'),
+            ('gate', 'externalGate'),
+        ):
             key = f'{kind}Voltages'
-            if key in self.assignment:
+            if key in self.assignment and profile[capability]:
                 signals[f'{kind}_voltages'] = self.assignment[key]
 
         clock, pulses = synchronizer_config(plan)

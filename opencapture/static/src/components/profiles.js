@@ -429,17 +429,23 @@ function triggerRateLimits(profile) {
 }
 
 function syncDetails(profile, adapters) {
+    const inputs = element('div', 'oc-two-columns');
+    const trigger = profile.externalTrigger ?? Boolean(profile.triggerChannels);
+    const gate = profile.externalGate ?? Boolean(profile.gateChannels);
+    inputs.append(
+        capability('External trigger', 'externalTrigger', trigger),
+        capability('External gate', 'externalGate', gate)
+    );
+
+    if (profile.triggerChannels || profile.gateChannels) {
+        const message = 'Saving this profile replaces its legacy counts with one channel per checked input.';
+        inputs.append(element('p', 'oc-context-note', message));
+    }
+
     return [
         adapterField(adapters, profile.adapter),
         field('Output channels', numericControl(profile.outputChannels, 'outputChannels')),
-        numericFields(
-            [
-                ['triggerChannels', 'Trigger channels'],
-                ['gateChannels', 'Gate channels']
-            ],
-            profile,
-            'oc-two-columns'
-        ),
+        inputs,
         triggerRateLimits(profile)
     ];
 }
@@ -489,7 +495,10 @@ export async function showProfiles(kind, library, project, commit, trigger) {
     const configs = {
         'camera-profiles': ['Camera Profiles', 'cameraProfiles', cameraDetails, {adapter: 'genicam'}],
         'sync-profiles': ['Synchronizer Profiles', 'profiles', syncDetails, {
-            adapter: 'opensync', outputChannels: 8, triggerChannels: 1, gateChannels: 1
+            adapter: 'opensync',
+            outputChannels: 8,
+            externalTrigger: true,
+            externalGate: true
         }],
         'laser-profiles': ['Laser Profiles', 'laserProfiles', laserDetails, {}]
     };
@@ -531,7 +540,9 @@ export async function showProfiles(kind, library, project, commit, trigger) {
         const invalidTiming = form.querySelector(
             '.oc-trigger-rates input:invalid, [data-key="triggerTtlWidthUs"]:invalid'
         );
-        save.disabled = !invalidTiming && JSON.stringify(draft()) === baseline;
+        const legacyInputs = selected?.triggerChannels || selected?.gateChannels;
+        const unchanged = JSON.stringify(draft()) === baseline;
+        save.disabled = unchanged && !legacyInputs && !invalidTiming;
     }
 
     function display(record) {

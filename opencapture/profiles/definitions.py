@@ -1,17 +1,20 @@
 from ..validation import (
     ADAPTER_ID,
     DEFAULT_EXPOSURE_US,
-    MAX_PROFILE_CHANNELS,
+    SYNC_INPUT_FIELDS,
     ProjectError,
     camera_capabilities,
     camera_exposure,
+    check_input_routing,
     check_trigger_limits,
+    normalize_sync_profile,
     object_fields,
 )
 from .records import (
     CameraProfile,
     DiodeLaserProfile,
     FlashlampLaserProfile,
+    LegacySynchronizerProfile,
     OscillatorTiming,
     SynchronizerProfile,
 )
@@ -29,7 +32,7 @@ LEGACY_CAMERA_TIMING = (
     'minInterframeUs',
     'maxFrameRateHz',
 )
-CHANNEL_COUNTS = ('outputChannels', 'triggerChannels', 'gateChannels')
+INPUT_CAPABILITIES = ('externalTrigger', 'externalGate')
 TRIGGER_RATES = (
     'minInternalRateHz',
     'maxInternalRateHz',
@@ -87,7 +90,9 @@ def _check_limits(source, low, high):
         raise ProjectError(f'{low} cannot exceed {high}.')
 
 
-def parse_profile(category, payload, identifier, *, reading=False):
+def parse_profile(
+    category, payload, identifier, *, reading=False, catalog=False,
+):
     if category not in PROFILE_TYPES:
         raise ProjectError('Unknown profile type.', 404)
     if not isinstance(payload, dict):
@@ -107,44 +112,52 @@ def parse_profile(category, payload, identifier, *, reading=False):
         raise ProjectError('Choose an installed adapter.')
 
     if category == 'profiles':
+        payload = dict(payload)
+        normalize_sync_profile(payload, legacy=reading)
+        if not catalog:
+            check_input_routing(payload)
+
         return _synchronizer_profile(payload, identifier, name, adapter_id)
 
     return _camera_profile(payload, identifier, name, adapter_id, reading)
 
 
-def current_trigger_profile(saved, profiles):
-    # Refresh rate policy without replacing project-owned hardware routing.
+def current_synchronizer_profile(saved, profiles):
+    # Refresh input capabilities and rate limits while retaining saved outputs.
     for profile in profiles:
         if profile['id'] == saved['id']:
-            rates = {key: profile.get(key) for key in TRIGGER_RATES}
-            return {**saved, 'name': profile['name'], **rates}
+            current = {**saved, 'name': profile['name']}
+
+            for capability, old in SYNC_INPUT_FIELDS:
+                current.pop(capability, None)
+                current.pop(old, None)
+                key = old if old in profile else capability
+                current[key] = profile[key]
+
+            current.update({key: profile.get(key) for key in TRIGGER_RATES})
+            return current
 
     return saved
 
 
 def _synchronizer_profile(payload, identifier, name, adapter):
-    required = ('adapter', *CHANNEL_COUNTS)
+    inputs = [old if old in payload else key for key, old in SYNC_INPUT_FIELDS]
+    required = ('adapter', 'outputChannels', *inputs)
     object_fields(payload, ('name', *required, *TRIGGER_RATES), required)
 
-    for key in CHANNEL_COUNTS:
-        low = 1 if key == 'outputChannels' else 0
-        count = payload[key]
-        if type(count) is not int or not low <= count <= MAX_PROFILE_CHANNELS:
-            message = (
-                f'{key} must be an integer from {low} to '
-                f'{MAX_PROFILE_CHANNELS}.'
-            )
-            raise ProjectError(message)
-
     check_trigger_limits(payload)
+    if any(old in payload for _, old in SYNC_INPUT_FIELDS):
+        return LegacySynchronizerProfile(
+            identifier, name, {**payload, 'adapter': adapter},
+        )
 
     return SynchronizerProfile(
         id=identifier,
         name=name,
         adapter=adapter,
         output_channels=payload['outputChannels'],
-        trigger_channels=payload['triggerChannels'],
-        gate_channels=payload['gateChannels'],
+        external_trigger=payload['externalTrigger'],
+        external_gate=payload['externalGate'],
         min_internal_rate_hz=payload.get('minInternalRateHz'),
         max_internal_rate_hz=payload.get('maxInternalRateHz'),
         min_external_rate_hz=payload.get('minExternalRateHz'),

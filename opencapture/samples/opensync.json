@@ -28,8 +28,8 @@
       "name": "OpenSync",
       "adapter": "opensync",
       "outputChannels": 8,
-      "triggerChannels": 1,
-      "gateChannels": 1
+      "externalTrigger": true,
+      "externalGate": true
     }
   ],
   "laserProfiles": [

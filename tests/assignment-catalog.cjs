@@ -20,8 +20,8 @@ async function configureSmallCatalog(folder) {
         id: 'test-four-outputs',
         name: 'Four outputs',
         outputChannels: 4,
-        triggerChannels: 0,
-        gateChannels: 2
+        externalTrigger: false,
+        externalGate: true
     };
     catalog.profiles.push(smallProfile);
     catalog.laserProfiles.push({id: 'test-diode', name: 'Test diode', kind: 'diode'});
@@ -240,21 +240,20 @@ async function verifyAssignmentCatalog(t) {
     const rows = assignment.locator('.oc-outputs tbody tr');
     const trigger = assignment.getByLabel('Trigger channel 1');
     const gate1 = assignment.getByLabel('Gate channel 1');
-    const gate2 = assignment.getByLabel('Gate channel 2');
 
     await deviceProfile.waitFor();
     assert.equal(await assignment.getByText('Assigned profile', {exact: true}).count(), 0);
     assert.equal(await deviceProfile.locator('option[value="sync-archived"]').count(), 0);
     assert.equal(await rows.count(), 4);
-    assert.equal(await trigger.count(), 0);
+    assert.ok(await trigger.isVisible());
+    assert.ok(await trigger.isDisabled());
     assert.equal(await gate1.inputValue(), 'active-high');
-    assert.equal(await gate2.inputValue(), 'disabled');
     await saveAndClose(assignment, 'Save Assignment');
 
     const normalized = (await readRecord(projectFile)).synchronizer;
     assert.deepEqual(normalized.outputs, original.synchronizer.outputs);
-    assert.deepEqual(normalized.trigger, []);
-    assert.deepEqual(normalized.gate, ['active-high', 'disabled']);
+    assert.equal(normalized.trigger, 'falling');
+    assert.equal(normalized.gate, 'active-high');
 
     await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
     await assignment.getByRole('button', {name: 'Unregister OpenSync (COM7)', exact: true}).click();
@@ -263,8 +262,7 @@ async function verifyAssignmentCatalog(t) {
     await register.click();
     assert.ok(await mainDevice.isChecked());
     assert.equal(await rows.count(), 8);
-    assert.equal(await trigger.inputValue(), 'disabled');
-    assert.equal(await gate2.count(), 0);
+    assert.equal(await trigger.inputValue(), 'falling');
     for (let channel = 5; channel <= 8; channel++) {
         assert.equal(await assignment.getByLabel(`Channel ${channel} function`).inputValue(), 'unassigned');
     }
@@ -286,9 +284,10 @@ async function verifyAssignmentCatalog(t) {
     assert.equal(await registered.count(), 2);
     assert.ok(await spare.isChecked());
     assert.equal(await rows.count(), 4);
-    assert.equal(await trigger.count(), 0);
+    assert.ok(await trigger.isVisible());
+    assert.ok(await trigger.isDisabled());
     assert.equal(await second.inputValue(), 'diode-1');
-    await gate2.selectOption('active-low');
+    await gate1.selectOption('active-low');
 
     await mainDevice.check();
     assert.equal(await rows.count(), 8);
@@ -296,7 +295,7 @@ async function verifyAssignmentCatalog(t) {
     assert.equal(await trigger.inputValue(), 'rising');
     await spare.check();
     assert.equal(await rows.count(), 4);
-    assert.equal(await gate2.inputValue(), 'active-low');
+    assert.equal(await gate1.inputValue(), 'active-low');
     await saveAndClose(assignment, 'Save Assignment');
 
     const compact = (await readRecord(projectFile)).synchronizer;
@@ -305,18 +304,17 @@ async function verifyAssignmentCatalog(t) {
     assert.equal(compact.outputs.length, 4);
     assert.equal(compact.outputs[1], 'diode-1');
     assert.equal(compact.outputs[2], 'camera-illuminator');
-    assert.deepEqual(compact.trigger, []);
-    assert.deepEqual(compact.gate, ['active-high', 'active-low']);
+    assert.equal(compact.trigger, 'rising');
+    assert.equal(compact.gate, 'active-low');
 
     await page.reload();
     await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
-    assert.equal(await gate2.inputValue(), 'active-low');
+    assert.equal(await gate1.inputValue(), 'active-low');
     assert.equal(await third.inputValue(), 'camera-illuminator');
     await mainDevice.check();
     assert.equal(await eighth.inputValue(), 'unassigned');
-    assert.equal(await trigger.inputValue(), 'disabled');
-    assert.equal(await gate1.inputValue(), 'active-high');
-    assert.equal(await gate2.count(), 0);
+    assert.equal(await trigger.inputValue(), 'rising');
+    assert.equal(await gate1.inputValue(), 'active-low');
     await eighth.selectOption('camera-7');
     await saveAndClose(assignment, 'Save Assignment');
 
@@ -325,8 +323,8 @@ async function verifyAssignmentCatalog(t) {
     assert.equal(expanded.profileId, 'sync-standard');
     assert.equal(expanded.outputs.length, 8);
     assert.equal(expanded.outputs[7], 'camera-7');
-    assert.equal(expanded.trigger, 'disabled');
-    assert.equal(expanded.gate, 'active-high');
+    assert.equal(expanded.trigger, 'rising');
+    assert.equal(expanded.gate, 'active-low');
     await verifyUnregistration(page, projectFile, expanded);
 
     await openMenuCommand(page, 'Devices', 'Assign Cameras…');

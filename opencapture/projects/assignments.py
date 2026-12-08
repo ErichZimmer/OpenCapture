@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from ..profiles.definitions import PROFILE_TYPES, current_trigger_profile
+from ..profiles.definitions import PROFILE_TYPES, current_synchronizer_profile
 from ..validation import (
     SIGNAL_FIELDS,
     camera_identity,
@@ -92,7 +92,16 @@ def read_camera_assignments(
 def read_synchronizer_assignment(
     row, ids, *, allow_legacy_inputs=False,
 ) -> SynchronizerAssignment:
-    validate_synchronizer(row, ids, allow_legacy_inputs=allow_legacy_inputs)
+    if allow_legacy_inputs and isinstance(row, dict) and row.get('profileId'):
+        # Older profiles with zero inputs saved empty lists.
+        row = dict(row)
+        for kind in ('trigger', 'gate'):
+            if row.get(kind) == []:
+                row[kind] = 'disabled'
+            if row.get(f'{kind}Voltages') == []:
+                del row[f'{kind}Voltages']
+
+    validate_synchronizer(row, ids)
     trigger = row['trigger']
     gate = row['gate']
     registrations = tuple(
@@ -246,7 +255,7 @@ def workspace_catalog(saved, project, library, inventory, demo):
         if demo and project['sampleFrames'] and library['revision'] == 1:
             if key == 'profiles':
                 result[key] = [
-                    current_trigger_profile(row, library[key])
+                    current_synchronizer_profile(row, library[key])
                     for row in saved[key]
                 ]
             continue

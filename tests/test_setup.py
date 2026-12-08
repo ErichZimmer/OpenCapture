@@ -93,8 +93,8 @@ class SetupTests(unittest.TestCase):
             'name': 'Second timer',
             'adapter': 'opensync',
             'outputChannels': 8,
-            'triggerChannels': 1,
-            'gateChannels': 1,
+            'externalTrigger': True,
+            'externalGate': True,
             'minInternalRateHz': 7,
             'maxExternalRateHz': 4,
         }
@@ -200,8 +200,8 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(sync['name'], 'OpenSync')
         self.assertEqual(sync['adapter'], 'opensync')
         self.assertEqual(
-            [sync[key] for key in ('outputChannels', 'triggerChannels', 'gateChannels')],
-            [8, 1, 1],
+            [sync[key] for key in ('outputChannels', 'externalTrigger', 'externalGate')],
+            [8, True, True],
         )
         self.assertEqual(library['laserProfiles'], [])
 
@@ -281,14 +281,14 @@ class SetupTests(unittest.TestCase):
         self.detected.update(cameraDevices=[camera], devices=[sync])
         self.profile("cameraProfiles", "camera-test", {"name": "ace-test", "adapter": "GenICam", "minExposureUs": 30})
         library = self.profile("profiles", "sync-test", {"name": "Bench", "adapter": "OpenSync", "outputChannels": 2,
-                                                         "triggerChannels": 0, "gateChannels": 1})
+                                                         "externalTrigger": False, "externalGate": True})
         workspace = self.create()
         url = "/api/projects/" + workspace["project"]["id"]
         self.assertEqual(workspace["opensync"]["cameraDevices"][0]["defaultProfileId"], "camera-test")
         cameras = [{"deviceId": camera["id"], "profileId": "camera-test", "slot": "cam0"}]
         self.ok(self.client.put(url + "/cameras", json={"revision": 1, "cameras": cameras, "profileRevision": library["revision"]}))
         assignment = {"deviceId": sync["id"], "profileId": "sync-test", "laserProfileId": None,
-                      "outputs": ["camera-0", "unassigned"], "trigger": [], "gate": "disabled",
+                      "outputs": ["camera-0", "unassigned"], "trigger": "disabled", "gate": "disabled",
                       "registrations": [{"deviceId": sync["id"], "profileId": "sync-test"}]}
         self.ok(self.client.put(url + "/synchronizer", json={"revision": 2, "synchronizer": assignment}))
         self.detected["devices"][0]["port"] = "COM18"
