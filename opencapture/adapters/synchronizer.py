@@ -33,9 +33,9 @@ class SynchronizerAdapter(ABC):
 
     Open one session per operation with open(device_id). load() accepts
     the clock and per-channel pulse dictionaries and leaves the device
-    idle. An operation that the device rejects must raise an exception.
-    Append actual exchanges to transcript as they occur so a failure
-    preserves the commands and replies that preceded it.
+    idle. Report an unsupported optional setting as unapplied in the
+    transcript. Raise on other device rejections. Append actual exchanges
+    as they occur so a failure preserves the preceding commands and replies.
     """
 
     def __init__(self, transcript=None):

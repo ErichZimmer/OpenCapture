@@ -205,10 +205,21 @@ function addDeviceSelection(parent, draft, catalog, showProfile) {
     };
 }
 
+const outputModes = [
+    {
+        id: 'LVTTL',
+        name: 'LVTTL (3.3 V)'
+    },
+    {
+        id: 'TTL',
+        name: 'TTL (5 V)'
+    }
+];
+
 function outputRows(section) {
     const table = element('table', 'oc-outputs');
     const head = table.createTHead().insertRow();
-    for (const title of ['Channel', 'Function']) {
+    for (const title of ['Channel', 'Function', 'Output mode', 'Gated']) {
         const th = element('th', '', title);
         th.scope = 'col';
         head.append(th);
@@ -235,26 +246,67 @@ function channelControl(functions, values, index, label) {
     return control;
 }
 
-function showOutputs(rows, values, count, functions) {
+function showOutputs(rows, channels, count, functions) {
     rows.replaceChildren();
 
     for (let index = 0; index < count; index++) {
         const row = rows.insertRow();
         const label = `Channel ${index + 1}`;
-        const th = element('th', '', label);
+        const th = element('th', '', String(index + 1));
         th.scope = 'row';
         row.append(th);
 
-        const control = channelControl(functions, values, index, `${label} function`);
+        const control = channelControl(functions, channels.outputs, index, `${label} function`);
+        const mode = channelControl(outputModes, channels.outputLevels, index, `${label} output mode`);
+        const gated = document.createElement('input');
+        gated.type = 'checkbox';
+        gated.setAttribute('aria-label', `${label} gated`);
+
+        function showGated() {
+            const role = control.value;
+            const defaultGated = role.startsWith('q-switch-') || role.startsWith('diode-');
+            gated.checked = channels.gated[index] ?? defaultGated;
+        }
+
+        showGated();
+        control.addEventListener('change', showGated);
+        gated.addEventListener('change', function chooseGating() {
+            channels.gated[index] = gated.checked;
+        });
+
         row.insertCell().append(control);
+        row.insertCell().append(mode);
+        row.insertCell().append(gated);
     }
 }
 
-function addInputs(grid, type, values, count, functions) {
+function addInputs(grid, type, values, voltages, count, functions) {
+    if (!count) {
+        return;
+    }
+
+    const column = element('div', 'oc-input-column');
+    grid.append(column);
+
     for (let index = 0; index < count; index++) {
         const label = `${type} channel ${index + 1}`;
         const control = channelControl(functions, values, index, label);
-        grid.append(field(label, control));
+        const voltage = document.createElement('input');
+        voltage.type = 'number';
+        voltage.required = true;
+        voltage.min = '1.6';
+        voltage.max = '20';
+        voltage.step = 'any';
+        voltage.setAttribute('list', 'oc-sync-input-voltages');
+
+        const savedVoltage = voltages[index];
+        voltage.value = Number.isInteger(savedVoltage) ? savedVoltage.toFixed(1) : savedVoltage;
+        voltage.setAttribute('aria-label', `${type} input voltage ${index + 1} (V)`);
+        voltage.addEventListener('input', function setVoltage() {
+            voltages[index] = voltage.valueAsNumber;
+        });
+
+        column.append(field(label, control), field('Input voltage (V)', voltage));
     }
 }
 
@@ -277,7 +329,12 @@ export async function showSynchronizer(snapshot, save, trigger, refresh) {
     const rows = outputRows(outputs);
     const inputs = region('Input assignments');
     const inputGrid = element('div', 'oc-two-columns');
-    inputs.append(inputGrid);
+    const voltages = element('datalist');
+    voltages.id = 'oc-sync-input-voltages';
+    for (const value of ['1.6', '3.3', '5.0', '20.0']) {
+        voltages.append(new Option(value, value));
+    }
+    inputs.append(inputGrid, voltages);
 
     function showProfile(profileId) {
         // An unassigned project uses its saved channel plan even after inspecting another device.
@@ -285,13 +342,27 @@ export async function showSynchronizer(snapshot, save, trigger, refresh) {
         profile = profiles.get(draft.profileId) ?? emptyProfile;
         includeProfileChannels(channels, profile, catalog);
 
-        showOutputs(rows, channels.outputs, profile.outputChannels, catalog.outputFunctions);
+        showOutputs(rows, channels, profile.outputChannels, catalog.outputFunctions);
 
         inputGrid.replaceChildren();
-        addInputs(inputGrid, 'Trigger', channels.trigger, profile.triggerChannels, catalog.triggerFunctions);
-        addInputs(inputGrid, 'Gate', channels.gate, profile.gateChannels, catalog.gateFunctions);
-
-        if (profile.triggerChannels === 0 && profile.gateChannels === 0) {
+        if (profile.triggerChannels || profile.gateChannels) {
+            addInputs(
+                inputGrid,
+                'Trigger',
+                channels.trigger,
+                channels.triggerVoltages,
+                profile.triggerChannels,
+                catalog.triggerFunctions
+            );
+            addInputs(
+                inputGrid,
+                'Gate',
+                channels.gate,
+                channels.gateVoltages,
+                profile.gateChannels,
+                catalog.gateFunctions
+            );
+        } else {
             inputGrid.append(element('p', 'oc-empty', 'This profile has no input channels.'));
         }
     }
@@ -310,7 +381,7 @@ export async function showSynchronizer(snapshot, save, trigger, refresh) {
     const laser = select(catalog.laserProfiles, draft.laserProfileId, 'Laser profile');
     laser.prepend(new Option('Unassigned', ''));
     laser.value = draft.laserProfileId ?? '';
-    laserPanel.append(field('Laser profile', laser), element('small', '', 'TTL widths applied from profile'));
+    laserPanel.append(field('Laser profile', laser));
     dialog.body.append(laserPanel, outputs, inputs);
 
     addSaveActions(

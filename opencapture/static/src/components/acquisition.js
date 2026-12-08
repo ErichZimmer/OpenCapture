@@ -415,7 +415,7 @@ export async function showApply(project, start, trigger) {
     const dialog = await createDialog(title, 'message', trigger);
     const ready = result.source === 'simulated'
         ? 'Simulated sequence ready'
-        : 'Synchronizer accepted the settings';
+        : 'Timing sent to synchronizer';
     dialog.body.append(element('p', 'oc-message', result.ready ? ready : result.error));
 
     if (result.illumination) {
@@ -424,6 +424,10 @@ export async function showApply(project, start, trigger) {
 
     const lines = [];
     for (const row of result.commands) {
+        if (row.warning) {
+            dialog.body.append(element('p', 'oc-message', row.warning));
+        }
+
         lines.push(row.request ?? row.command);
 
         for (const raw of row.raw) {

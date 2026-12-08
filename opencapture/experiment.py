@@ -46,6 +46,7 @@ from .validation import (
     ACQUISITION_DEFAULTS,
     CAMERA_SLOTS,
     SETTINGS,
+    SIGNAL_FIELDS,
     ProjectError,
     camera_identity,
     gentl_identity,
@@ -60,6 +61,7 @@ from .validation import (
     saved_camera_exposure,
     saved_camera_output,
     settings_changes,
+    validate_signal_settings,
 )
 
 _SURROGATE = re.compile(r'[\ud800-\udfff]')
@@ -378,7 +380,8 @@ def _channels(value, count, choices):
 
 def _opensync(value, capture, files):
     fields = ('device', 'profile', 'laser_profile', 'outputs', 'trigger', 'gate')
-    object_fields(value, (*fields, 'sequence_profile'), fields)
+    optional = ('sequence_profile', *SIGNAL_FIELDS.values())
+    object_fields(value, (*fields, *optional), fields)
     if value.get('sequence_profile', SEQUENCE_PROFILE) != SEQUENCE_PROFILE:
         raise ProjectError('Unsupported synchronizer sequence profile.')
 
@@ -407,6 +410,15 @@ def _opensync(value, capture, files):
         )
         raise ProjectError(message)
 
+    signals = {
+        key: value[key] for key in SIGNAL_FIELDS.values() if key in value
+    }
+    validate_signal_settings(
+        signals,
+        profile.output_channels,
+        profile.trigger_channels,
+        profile.gate_channels,
+    )
     laser = _profile(value['laser_profile'], 'laser', files)
 
     return {
@@ -416,6 +428,7 @@ def _opensync(value, capture, files):
         'outputs': value['outputs'],
         'trigger': trigger,
         'gate': gate,
+        **signals,
         'sequence_profile': SEQUENCE_PROFILE,
     }
 
@@ -813,6 +826,7 @@ def _project_document(
             'laser_profile': laser,
             'outputs': list(sync.outputs),
             **inputs,
+            **sync.signal_settings(),
         },
     }
 

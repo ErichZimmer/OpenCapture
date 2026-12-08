@@ -125,6 +125,9 @@ class AdapterTests(unittest.TestCase):
         session.assignment = {
             'profileId': 'sync',
             'outputs': ['camera-1', 'camera-0'],
+            'outputLevels': ['TTL', 'LVTTL'],
+            'gate': 'active-high',
+            'gated': [True, True],
         }
         session.capture = Mock()
         session.features = Mock(
@@ -143,6 +146,14 @@ class AdapterTests(unittest.TestCase):
             self.assertGreater(clock['period'], 125.5e-6)
             self.assertEqual(pulses['channel_1']['data'], [0, 8e-6])
             self.assertEqual(pulses['channel_2']['data'], [0, 125.5e-6])
+            self.assertEqual(clock['gate_mode'], 'DIS')
+            self.assertEqual(pulses['channel_1']['output_level'], 'LVTTL')
+
+        del wiring['outputLevel']
+        session.prepare_camera_triggers(cameras, 'timed', 2)
+        _, pulses = session.capture.load.call_args.args
+        self.assertEqual(pulses['channel_1']['output_level'], 'TTL')
+        self.assertEqual(pulses['channel_2']['output_level'], 'LVTTL')
 
         session.capture.load.reset_mock()
         with self.assertRaisesRegex(ValueError, 'fit'):

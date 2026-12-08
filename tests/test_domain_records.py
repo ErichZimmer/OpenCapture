@@ -119,6 +119,22 @@ class DomainRecordTests(unittest.TestCase):
         reopened = parse_profile_record('profiles', profile.as_record())
         self.assertEqual(reopened, profile)
 
+    def test_invalid_signal_settings_are_rejected_at_assignment(self):
+        sync = read_record(SAMPLES / 'project.json')['synchronizer']
+        ids = catalog_index(read_record(SAMPLES / 'opensync.json'))
+        for field, values in (
+            ('outputLevels', ['TTL']),
+            ('outputLevels', ['5 V'] * 8),
+            ('gated', [0] * 8),
+            ('triggerVoltages', [1.59]),
+            ('gateVoltages', [20.1]),
+            ('gateVoltages', [True]),
+            ('gateVoltages', [float('nan')]),
+        ):
+            with self.subTest(field=field, values=values):
+                with self.assertRaises(ProjectError):
+                    read_synchronizer_assignment({**sync, field: values}, ids)
+
     def test_single_and_multi_input_routing_round_trip(self):
         project = read_record(SAMPLES / 'project.json')
         catalog = read_record(SAMPLES / 'opensync.json')
