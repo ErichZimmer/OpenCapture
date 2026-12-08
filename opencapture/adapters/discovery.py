@@ -1,12 +1,10 @@
 import json
 import os
-import struct
 import sys
 import threading
 from concurrent.futures import wait
-from contextlib import ExitStack, redirect_stdout
+from contextlib import redirect_stdout
 from functools import partial
-from importlib import import_module
 from pathlib import Path
 
 from filelock import FileLock, Timeout
@@ -14,7 +12,7 @@ from filelock import FileLock, Timeout
 from ..host import start_device_operation
 from ..projects.folders import app_data_root
 from ..validation import ProjectError
-from .cti import managed_producers
+from .cti import camera_route, open_producer, producer_paths
 from .opensync import scan_opensync as scan_opensync
 from .registry import AdapterRegistry, camera_class, synchronizer_class
 
@@ -25,133 +23,47 @@ HOST_BUSY = (
 )
 
 
-def basler_producers(state=None):
-    if state is None:
-        registry = AdapterRegistry.installed(app_data_root())
-        if registry is not None:
-            state = registry.state
-
-    managed = managed_producers(state)
-    explicit = os.environ.get('OPENCAPTURE_GENTL_CTI')
-    if explicit:
-        paths = [Path(item).expanduser() for item in explicit.split(os.pathsep) if item]
-        return list(dict.fromkeys(paths))
-    if managed:
-        return managed
-
-    bits = struct.calcsize('P') * 8
-    producer_path = os.environ.get(f'GENICAM_GENTL{bits}_PATH', '')
-    locations = [Path(item) for item in producer_path.split(os.pathsep) if item]
-    if os.name == 'nt':
-        program_files = Path(os.environ.get('ProgramFiles', 'C:/Program Files'))
-        runtime = program_files / 'Basler' / 'pylon' / 'Runtime'
-        architecture = 'x64' if bits == 64 else 'Win32'
-        locations.append(runtime / architecture)
-    else:
-        locations.extend([Path('/opt/pylon/lib/gentlproducer/gtl'), Path('/opt/pylon/lib')])
-
-    files = []
-    for directory in locations:
-        for name in ('ProducerU3V.cti', 'ProducerGEV.cti'):
-            path = directory / name
-            if path.is_file() and path not in files:
-                files.append(path)
-
-    return files
-
-
-def enumerate_interface(info, devices, issues, label):
-    interface = info.create_interface()
-    interface.open()
-
-    try:
-        interface.update_device_info_list(500)
-        for index, device in enumerate(interface.device_info_list, 1):
-            try:
-                serial = device.serial_number.strip()
-                if not serial:
-                    raise ValueError('No stable serial number was reported.')
-
-                vendor = device.vendor.strip()
-                model = device.model.strip()
-                transport = device.tl_type
-                connection = {'U3V': 'USB3', 'GEV': 'GigE'}.get(transport, transport)
-                key = f'gentl:{vendor}:{serial}'
-                devices.setdefault(key, {
-                    'id': key,
-                    'name': f'{vendor} {model}'.strip(),
-                    'model': model,
-                    'vendor': vendor,
-                    'serial': serial,
-                    'port': info.display_name,
-                    'connected': True,
-                    'connection': connection,
-                })
-            except Exception as error:
-                issues.append(f'{label}, camera {index}: {error}')
-    finally:
-        interface.close()
-
-
-def _check_basler_runtime(cameras, issues):
-    vendors = (camera['vendor'].casefold() for camera in cameras)
-    if not any(vendor.split(' ', 1)[0] == 'basler' for vendor in vendors):
-        return
-
-    try:
-        import_module('pypylon.pylon')
-    except (ImportError, OSError, RuntimeError) as error:
-        if isinstance(error, ModuleNotFoundError) and error.name == 'pypylon':
-            message = (
-                'Basler camera detected. Install pypylon in the '
-                'OpenCapture Python environment to capture images.'
-            )
-        else:
-            message = f'Basler camera detected. Cannot load pypylon. {error}'
-
-        issues.append(message)
+basler_producers = producer_paths
 
 
 def scan_genicam(producers=None):
-    from genicam.gentl import GenTLProducer
-
     devices = {}
     issues = []
     if producers is None:
-        producers = basler_producers()
+        producers = producer_paths()
     if not producers:
         issues.append(
             'GenTL producers were not found. '
-            'Use install-cti, install the pylon runtime, or set OPENCAPTURE_GENTL_CTI.'
+            'Use opencapture install-cti to register a vendor bundle.'
         )
 
-    for entry in producers:
+    for entry in dict.fromkeys(producers):
         path = Path(entry)
         try:
-            with ExitStack() as stack:
-                if os.name == 'nt':
-                    stack.enter_context(os.add_dll_directory(str(path.resolve().parent)))
-
-                producer = GenTLProducer.create_producer()
-                producer.open(str(path.resolve(strict=True)))
-                stack.callback(producer.close)
-
-                system = producer.create_system()
-                system.open()
-                stack.callback(system.close)
-                system.update_interface_info_list(500)
-
-                for index, info in enumerate(system.interface_info_list, 1):
-                    label = f'{path.name}, interface {index}'
+            with open_producer(path.resolve()) as producer:
+                for index, info in enumerate(producer.device_info_list, 1):
                     try:
-                        enumerate_interface(info, devices, issues, label)
+                        key = camera_route(path, info)
+                        vendor = info.vendor.strip()
+                        model = info.model.strip()
+                        transport = info.tl_type
+                        connection = {'U3V': 'USB3', 'GEV': 'GigE'}.get(transport, transport)
+                        devices[key] = {
+                            'id': key,
+                            'name': f'{vendor} {model}'.strip(),
+                            'model': model,
+                            'vendor': vendor,
+                            'serial': info.serial_number.strip(),
+                            'port': f'{path.name} · {info.parent.id_}',
+                            'connected': True,
+                            'connection': connection,
+                        }
                     except Exception as error:
-                        issues.append(f'{label}: {error}')
+                        issues.append(f'{path.name}, camera {index}: {error}')
         except Exception as error:
             issues.append(f'{path.name}: {error}')
 
     cameras = list(devices.values())
-    _check_basler_runtime(cameras, issues)
     return cameras, issues
 
 

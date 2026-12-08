@@ -48,6 +48,7 @@ from .validation import (
     SETTINGS,
     ProjectError,
     camera_identity,
+    gentl_identity,
     camera_exposure,
     exposure_profile,
     check_camera_output,
@@ -246,11 +247,11 @@ def _canonical_numbers(value):
     return value
 
 
-def _text(value, label):
+def _text(value, label, *, max_length=120):
     if (
         not isinstance(value, str)
         or not value.strip()
-        or len(value) > 120
+        or len(value) > max_length
         or not value.isprintable()
     ):
         raise ProjectError(f'Invalid {label}.')
@@ -453,13 +454,14 @@ def _cameras(rows, files, mode):
         profile = _profile(row['profile'], 'camera', files)
         selector = None
         if 'device_id' in row:
-            selector = _text(row['device_id'], 'camera device ID')
+            selector = _text(
+                row['device_id'], 'camera device ID', max_length=MAX_RECORD_BYTES,
+            )
             if selector in devices:
                 raise ProjectError('Assign each physical camera only once.')
-            if selector.startswith('gentl:'):
-                vendor, _, native_serial = selector.removeprefix('gentl:').partition(':')
-                if not vendor or native_serial != serial:
-                    raise ProjectError('The GenTL ID conflicts with the saved camera identity.')
+            identity = gentl_identity(selector)
+            if identity and identity[1] != serial:
+                raise ProjectError('The GenTL ID conflicts with the saved camera identity.')
 
             devices.add(selector)
 
@@ -669,9 +671,9 @@ def saved_camera_serial(device):
         raise ProjectError('Assign a camera with a serial number.')
 
     identifier = device.get('nativeId', device['id'])
-    if identifier.startswith('gentl:'):
-        identity = identifier.removeprefix('gentl:')
-        vendor, _, discovered_serial = identity.partition(':')
+    identity = gentl_identity(identifier)
+    if identity:
+        vendor, discovered_serial = identity
         if (vendor.casefold(), discovered_serial) != (manufacturer, serial):
             message = 'The GenTL ID conflicts with the saved camera identity.'
             raise ProjectError(message)
@@ -700,7 +702,7 @@ def camera_assignment(slot, device, profile, records, mode='single_exposure'):
         camera['roi'] = roi
 
     identifier = device.get('nativeId', device['id'])
-    if device.get('adapter') or identifier.startswith('gentl:'):
+    if device.get('adapter') or gentl_identity(identifier):
         camera['device_id'] = identifier
 
     return camera

@@ -1,5 +1,6 @@
 import re
 from sys import float_info
+from urllib.parse import unquote
 
 from .projects.settings import AcquisitionSettings
 
@@ -402,13 +403,29 @@ def validate_synchronizer(value, ids, *, allow_legacy_inputs=False):
         )
 
 
+def gentl_identity(identifier):
+    if identifier.startswith('gentl-cti:'):
+        parts = identifier.split(':')
+        if len(parts) != 7 or not all(parts[1:]):
+            raise ProjectError('Invalid managed GenTL camera ID.')
+        return unquote(parts[-2]), unquote(parts[-1])
+
+    if identifier.startswith('gentl:'):
+        vendor, _, serial = identifier[6:].partition(':')
+        if not vendor or not serial:
+            raise ProjectError('Invalid GenTL camera ID.')
+        return vendor, serial
+
+    return None
+
+
 def camera_identity(device):
     # V1 sample records carry the manufacturer in the display name. Native GenTL IDs qualify the serial.
     vendor = device.get('vendor') or ''
     identifier = device['id']
-    parts = identifier.split(':', 2)
-    if not vendor and len(parts) == 3 and parts[0] == 'gentl':
-        vendor = parts[1]
+    identity = gentl_identity(identifier)
+    if not vendor and identity:
+        vendor = identity[0]
     if not vendor and device.get('name', '').casefold().startswith('basler '):
         vendor = 'Basler'
     manufacturer = vendor.strip().casefold()

@@ -38,3 +38,19 @@ pip install opencapture
 
 OpenCapture is not yet published on PyPI, so this command does not
 currently install it.
+
+Install the wheel on the capture host, then register each vendor's GenTL
+producer and its companion files together. A Basler bundle can contain
+both USB3 and GigE producers.
+
+```sh
+opencapture install-cti basler path/to/ProducerU3V.cti path/to/ProducerGEV.cti
+opencapture devices
+```
+
+The GenICam adapter uses Harvester 1.4.3 for acquisition. OpenCapture
+verifies the bundles under `~/.opencapture/adapters/cti/<vendor>/`.
+Install any transport driver required by the vendor. In **Devices →
+Assign Cameras**, refresh the inventory, choose a camera and save its
+profile and slot. Use **Calibration Images → Software Trigger** to check
+the camera and its assigned settings with a single exposure.

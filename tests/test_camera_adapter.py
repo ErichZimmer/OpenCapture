@@ -1,6 +1,5 @@
 import json
 import os
-import sys
 import tempfile
 import time
 import unittest
@@ -51,10 +50,9 @@ class CameraAdapterTests(unittest.TestCase):
             'from fixtures.camera_bench import BenchClock as synchronizer_adapter\n'
         ))
 
-        self.enterContext(patch.dict(sys.modules, pypylon=None))
-        for adapter in (OpenSyncAdapter, GenICamAdapter):
+        for adapter in (OpenSyncAdapter, self.registry.camera('genicam')):
             self.enterContext(patch.object(adapter, 'scan', return_value=([], [])))
-        self.enterContext(patch.object(GenICamAdapter, 'producer_paths', return_value=[]))
+        self.enterContext(patch.object(self.registry.camera('genicam'), 'producer_paths', return_value=[]))
 
         self.lock = self.root / 'host.lock'
         inventory = DeviceInventory(self.lock, self.registry)
@@ -985,7 +983,7 @@ class CameraAdapterTests(unittest.TestCase):
     def test_abstract_class_registration_and_cleanup_after_partial_open(self):
         with self.assertRaises(TypeError):
             CameraAdapter()
-        self.assertIs(self.registry.camera('genicam'), GenICamAdapter)
+        self.assertTrue(issubclass(self.registry.camera('genicam'), CameraAdapter))
         with self.assertRaisesRegex(ProjectError, 'does not implement CameraAdapter'):
             self.registry.camera('opensync')
         with self.assertRaisesRegex(ProjectError, 'subclass'):

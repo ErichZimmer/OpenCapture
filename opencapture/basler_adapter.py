@@ -1,3 +1,3 @@
-from .adapters.genicam import BaslerAdapter, BaslerStream, GenICamAdapter, PylonCamera
+from .adapters.genicam import BaslerAdapter, GenICamAdapter
 
-__all__ = ['BaslerAdapter', 'BaslerStream', 'GenICamAdapter', 'PylonCamera']
+__all__ = ['BaslerAdapter', 'GenICamAdapter']

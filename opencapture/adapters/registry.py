@@ -3,6 +3,7 @@ import inspect
 import os
 import re
 import sys
+from functools import partial
 from pathlib import Path
 from threading import RLock
 from types import ModuleType
@@ -87,7 +88,9 @@ def selected_camera(identifier, registry=None):
     if registry is None:
         registry = AdapterRegistry.available(app_data_root())
 
-    return registry.camera(identifier)
+    driver = registry.camera(identifier)
+    factory = getattr(driver, 'from_state', None)
+    return partial(factory, registry.state) if factory else driver
 
 
 def selected_synchronizer(identifier, registry=None):

@@ -432,7 +432,11 @@ class UserStateTests(unittest.TestCase):
             relative = f'adapters/cti/basler/{path.name}'
             self.assertEqual(self.file_for(manifest, relative).read_bytes(), path.read_bytes())
 
-        with patch.dict(os.environ, {'OPENCAPTURE_GENTL_CTI': ''}):
+        ambient = {
+            'OPENCAPTURE_GENTL_CTI': str(producer),
+            'GENICAM_GENTL64_PATH': str(producer.parent),
+        }
+        with patch.dict(os.environ, ambient):
             expected = [basler / producer.name, second / producer.name]
             self.assertEqual(basler_producers(state), expected)
             (basler / dependency.name).write_bytes(b'changed')
@@ -460,7 +464,7 @@ class UserStateTests(unittest.TestCase):
         with (
             patch("opencapture.adapters.opensync.scan_opensync", return_value=([], [])),
             patch("opencapture.adapters.discovery.scan_genicam", side_effect=RuntimeError("GenTL unavailable")),
-            patch("opencapture.adapters.discovery.basler_producers", return_value=[producer]),
+            patch.object(inventory.adapters.camera("genicam"), "producer_paths", return_value=[producer]),
         ):
             result = inventory.snapshot()
         self.assertEqual(result["producers"], [str(producer)])

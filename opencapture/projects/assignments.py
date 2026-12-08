@@ -154,7 +154,13 @@ def reconcile_camera_ids(devices, saved, assigned):
     claims = {}
     for row in saved:
         alias = row['id']
-        if alias not in assigned or alias in devices or alias.startswith('gentl:'):
+        if alias not in assigned or alias in devices or alias.startswith('gentl-cti:'):
+            continue
+
+        native = row.get('nativeId', '')
+        if native.startswith('gentl-cti:'):
+            if native in devices and native not in assigned:
+                claims.setdefault(native, []).append(alias)
             continue
 
         vendor, serial = camera_identity(row)

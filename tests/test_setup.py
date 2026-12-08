@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 import unittest
+from contextlib import nullcontext
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -498,98 +499,33 @@ class SetupTests(unittest.TestCase):
             handle.write.assert_called_once_with(b"*IDN?;:SYST:ERR?\r\n")
             handle.__exit__.assert_called_once()
 
-    def test_gentl_enumerates_metadata_and_closes_handles(self):
+    def test_gentl_enumerates_readable_device_metadata(self):
         cti = self.base / "ProducerU3V.cti"
         cti.touch()
-        producer = Mock()
-        system = producer.create_system.return_value
-        info = Mock(display_name="USB port 3")
-        broken = Mock()
-        broken.create_interface.side_effect = RuntimeError("Interface unplugged")
-        system.interface_info_list = [broken, info]
-        interface = info.create_interface.return_value
+        info = SimpleNamespace(id_='bus')
+
         class Unplugged:
             @property
-            def serial_number(self):
+            def parent(self):
                 raise RuntimeError("Camera unplugged")
-        interface.device_info_list = [Unplugged(), SimpleNamespace(serial_number="A1", vendor="Basler", model="ace", tl_type="U3V")]
+
+        camera = SimpleNamespace(
+            parent=info, id_='usb1', serial_number='A1',
+            vendor='Basler', model='ace', tl_type='U3V',
+        )
+        devices = [Unplugged(), camera]
         with (
-            patch('opencapture.adapters.discovery.basler_producers', return_value=[cti]),
+            patch('opencapture.adapters.discovery.producer_paths', return_value=[cti]),
             patch(
-                'genicam.gentl.GenTLProducer.create_producer',
-                return_value=producer,
+                'opencapture.adapters.discovery.open_producer',
+                return_value=nullcontext(SimpleNamespace(device_info_list=devices)),
             ),
-            patch.dict('sys.modules', {'pypylon.pylon': Mock()}),
         ):
             found, issues = scan_genicam()
-        self.assertEqual(len(issues), 2)
-        self.assertIn("Interface unplugged", issues[0])
-        self.assertIn("Camera unplugged", issues[1])
-        self.assertEqual((found[0]["id"], found[0]["connection"]), ("gentl:Basler:A1", "USB3"))
-        interface.close.assert_called_once()
-        system.close.assert_called_once()
-        producer.close.assert_called_once()
-
-    def test_basler_discovery_reports_capture_runtime_errors(self):
-        def camera(vendor, serial):
-            return SimpleNamespace(
-                vendor=vendor,
-                serial_number=serial,
-                model='test camera',
-                tl_type='U3V',
-            )
-
-        cti = self.base / 'ProducerU3V.cti'
-        cti.touch()
-        info = Mock(display_name='USB')
-        interface = info.create_interface.return_value
-        producer = Mock()
-        producer.create_system.return_value.interface_info_list = [info]
-
-        basler = camera('Basler', 'A1')
-        second = camera('BASLER AG', 'A2')
-        other = camera('XIMEA', 'X1')
-        missing = ModuleNotFoundError(name='pypylon')
-        extension = ModuleNotFoundError(
-            "No module named 'pypylon._pylon'",
-            name='pypylon._pylon',
+        self.assertEqual(len(issues), 1)
+        self.assertIn("camera 1", issues[0])
+        self.assertEqual(found[0]["connection"], "USB3")
+        self.assertEqual(
+            found[0]["id"],
+            f"gentl-cti:{self.base.name}:ProducerU3V.cti:bus:usb1:Basler:A1",
         )
-        dll = ImportError('DLL load failed while importing _pylon')
-        loader = OSError('The specified module could not be found')
-        runtime = RuntimeError('pylon runtime initialization failed')
-
-        cases = (
-            ([basler, second, other], missing, 'Install pypylon', 1),
-            ([second], dll, str(dll), 1),
-            ([basler], loader, str(loader), 1),
-            ([basler], runtime, str(runtime), 1),
-            ([basler], extension, str(extension), 1),
-            ([basler], None, None, 1),
-            ([other], missing, None, 0),
-            ([], missing, None, 0),
-        )
-        for cameras, error, warning, imports in cases:
-            interface.device_info_list = cameras
-            with (
-                self.subTest(cameras=cameras, error=error),
-                patch(
-                    'genicam.gentl.GenTLProducer.create_producer',
-                    return_value=producer,
-                ),
-                patch(
-                    'opencapture.adapters.discovery.import_module',
-                    side_effect=error,
-                ) as load_runtime,
-            ):
-                found, issues = scan_genicam([cti])
-                self.assertEqual(
-                    [row['serial'] for row in found],
-                    [camera.serial_number for camera in cameras],
-                )
-                self.assertEqual(load_runtime.call_count, imports)
-
-                if warning:
-                    self.assertEqual(len(issues), 1)
-                    self.assertIn(warning, issues[0])
-                else:
-                    self.assertEqual(issues, [])

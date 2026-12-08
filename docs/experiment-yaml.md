@@ -430,7 +430,12 @@ Legacy scalar trigger and gate assignments select the first available
 input. Additional inputs default to disabled. When the profile has zero
 inputs of that kind, only a disabled scalar or an empty list is valid.
 
-For a selected device with a discovery ID (`gentl:<vendor>:<serial>` or
+Managed GenTL discovery IDs pin the vendor folder, producer, interface,
+device, manufacturer and serial. Use the ID from Devices in `device_id`.
+Earlier `gentl:<vendor>:<serial>` assignments and serial-only YAML
+require a unique match among the managed producers.
+
+For a selected device with a discovery ID (GenTL or
 `opensync:<serial>`), the saved identity must agree with the ID. Serial
 numbers are case-sensitive. An `opensync:` selector requires a nonempty
 serial after the prefix. Older projects with opaque IDs use the saved

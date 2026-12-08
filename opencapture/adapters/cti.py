@@ -1,11 +1,90 @@
+import os
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
+from threading import RLock
+from urllib.parse import quote
 
 from ..user_state import file_digest, regular_file, safe_file_name, state_path
 from ..validation import ADAPTER_ID, ProjectError
 
 CTI_FOLDER = 'adapters/cti'
+_PRODUCER_LOCK = RLock()
+_ACTIVE_PRODUCERS = {}
+
+
+@dataclass
+class _ActiveProducer:
+    harvester: object
+    resources: ExitStack
+    users: int = 0
+
+
+def _load_producer(path):
+    from genicam.gentl import GenTLProducer
+    from harvesters.core import Harvester
+
+    with ExitStack() as stack:
+        if os.name == 'nt':
+            stack.enter_context(os.add_dll_directory(str(path.parent)))
+        producer = stack.enter_context(Harvester())
+        producer.add_file(str(path), check_existence=True)
+        producer.update()
+        if not producer.has_revised_device_info_list:
+            raise RuntimeError(f'Cannot enumerate devices on {path.name}.')
+        if not producer.device_info_list:
+            # Harvester also returns an empty list when the CTI fails to load.
+            # An exclusive CTI must be released before the diagnostic open.
+            producer.reset()
+            probe = GenTLProducer.create_producer()
+            probe.open(str(path))
+            probe.close()
+
+        return _ActiveProducer(producer, stack.pop_all())
+
+
+@contextmanager
+def open_producer(path):
+    # Updating a Harvester destroys its live ImageAcquirers. Enumerate
+    # once and keep its system and DLL search path until the last close.
+    with _PRODUCER_LOCK:
+        active = _ACTIVE_PRODUCERS.get(path)
+        if active is None:
+            active = _load_producer(path)
+            _ACTIVE_PRODUCERS[path] = active
+        active.users += 1
+
+    try:
+        yield active.harvester
+    finally:
+        with _PRODUCER_LOCK:
+            active.users -= 1
+            if active.users == 0:
+                del _ACTIVE_PRODUCERS[path]
+                active.resources.close()
+
+
+def camera_route(path, info):
+    parts = (
+        path.parent.name, path.name, info.parent.id_, info.id_,
+        info.vendor.strip(), info.serial_number.strip(),
+    )
+    if not all(parts):
+        raise ValueError('The camera did not report a stable GenTL identity.')
+    return 'gentl-cti:' + ':'.join(quote(part, safe='') for part in parts)
+
+
+def producer_paths(state=None):
+    if state is None:
+        from ..projects.folders import app_data_root
+        from .registry import AdapterRegistry
+
+        registry = AdapterRegistry.installed(app_data_root())
+        state = registry.state if registry else None
+
+    return managed_producers(state)
 
 
 def managed_producers(state):
