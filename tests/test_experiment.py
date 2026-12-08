@@ -1000,6 +1000,34 @@ class ExperimentTests(unittest.TestCase):
                 with self.assertRaises(ProjectError):
                     load_project_plan(folder, self.roots, destination)
 
+    def test_saved_catalog_gate_function_only_matters_with_external_gate(self):
+        catalog = read_record(SAMPLES / 'opensync.json')
+        catalog['gateFunctions'].append({'id': 'custom', 'name': 'Custom'})
+        local = self.root / 'opensync.json'
+        local.write_text(json.dumps(catalog), encoding='utf-8')
+        self.write_v2_project({})
+
+        manifest = self.root / 'project.json'
+        project = read_record(manifest)
+        project['synchronizer']['gate'] = 'custom'
+        manifest.write_text(json.dumps(project), encoding='utf-8')
+
+        profile = catalog['profiles'][0]
+        destination = self.document['destination']
+        with self.assertRaisesRegex(ProjectError, 'input function'):
+            load_project_plan(self.root, self.roots, destination)
+
+        profile['externalGate'] = False
+        plan = load_project_plan(
+            self.root,
+            self.roots,
+            destination,
+            synchronizer_profiles=[profile],
+        ).as_dict()
+        self.assertEqual(plan['opensync']['gate'], [])
+        self.assertEqual(plan['sequence']['clock_params']['gate_mode'], 'DIS')
+        self.assertEqual(read_record(manifest)['synchronizer']['gate'], 'custom')
+
     def test_shared_input_capabilities_apply_to_saved_project_routing(self):
         catalog = read_record(SAMPLES / 'opensync.json')
         local = self.root / 'opensync.json'

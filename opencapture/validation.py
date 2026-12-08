@@ -213,24 +213,49 @@ def read_acquisition_settings(record):
     return AcquisitionSettings.from_record(record)
 
 
+SYNC_INPUT_FIELDS = (
+    ('externalTrigger', 'triggerChannels'),
+    ('externalGate', 'gateChannels'),
+)
+
+
 def normalize_sync_profile(profile, *, legacy=False, status=422):
     outputs = profile.get('outputChannels')
     if type(outputs) is not int or not 1 <= outputs <= MAX_PROFILE_CHANNELS:
         message = f'outputChannels must be an integer from 1 to {MAX_PROFILE_CHANNELS}.'
         raise ProjectError(message, status)
 
-    for key, old in (
-        ('externalTrigger', 'triggerChannels'),
-        ('externalGate', 'gateChannels'),
-    ):
+    counts = {}
+    for key, old in SYNC_INPUT_FIELDS:
         if legacy and old in profile and key not in profile:
-            count = profile.pop(old)
-            if type(count) is not int or count not in (0, 1):
-                raise ProjectError(f'Expected zero or one {old}.', status)
-            profile[key] = bool(count)
-
-        if type(profile.get(key)) is not bool or old in profile:
+            count = profile[old]
+            if type(count) is not int or not 0 <= count <= MAX_PROFILE_CHANNELS:
+                message = (
+                    f'{old} must be an integer from 0 to {MAX_PROFILE_CHANNELS}.'
+                )
+                raise ProjectError(message, status)
+            counts[old] = count
+        elif type(profile.get(key)) is not bool or old in profile:
             raise ProjectError(f'{key} must be checked or unchecked.', status)
+
+    # Keep the original routing when checkboxes cannot represent the profile.
+    if any(count > 1 for count in counts.values()):
+        return
+    for key, old in SYNC_INPUT_FIELDS:
+        if old in counts:
+            profile[key] = bool(profile.pop(old))
+
+
+def check_input_routing(profile):
+    for _, old in SYNC_INPUT_FIELDS:
+        if profile.get(old, 0) > 1:
+            kind = old.removesuffix('Channels')
+            message = (
+                f"{profile['name']} defines {profile[old]} {kind} inputs. "
+                f'Only one {kind} input can be assigned. '
+                'Edit the synchronizer profile to select its inputs.'
+            )
+            raise ProjectError(message)
 
 
 def catalog_index(definitions):
@@ -403,6 +428,7 @@ def validate_synchronizer(value, ids):
         raise ProjectError('Register the selected synchronizer with its selected profile.')
 
     profile = ids['profiles'].get(profile_id, {})
+    check_input_routing(profile)
     signals = {
         field: value[key]
         for key, field in SIGNAL_FIELDS.items() if key in value
@@ -430,7 +456,12 @@ def validate_synchronizer(value, ids):
             message = 'Choose a camera output from cam0 through cam7.'
             raise ProjectError(message)
 
-    for kind in ('trigger', 'gate'):
+    for kind, capability in (
+        ('trigger', 'externalTrigger'),
+        ('gate', 'externalGate'),
+    ):
+        if not profile[capability] and value[kind] == 'disabled':
+            continue
         existing_id(value[kind], ids[f'{kind}Functions'], f'{kind} input')
 
 

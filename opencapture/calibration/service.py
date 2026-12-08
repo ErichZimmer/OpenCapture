@@ -15,7 +15,12 @@ from ..profiles.definitions import (
     current_synchronizer_profile,
     parse_profile_record,
 )
-from ..validation import ProjectError, check_internal_rate, object_fields
+from ..validation import (
+    ProjectError,
+    check_input_routing,
+    check_internal_rate,
+    object_fields,
+)
 from .dataset import CalibrationDataset
 from .rig import FixtureRig, SynchronizationLost
 
@@ -438,7 +443,8 @@ class CalibrationService:
             }
 
         same_inputs = profile is None or all(
-            profile[key] == self.profile[key] for key in INPUT_CAPABILITIES
+            profile.get(key) == self.profile.get(key)
+            for key in INPUT_CAPABILITIES
         )
         if (
             same_inputs
@@ -495,6 +501,7 @@ class CalibrationService:
         profile = current_synchronizer_profile(
             self.profile, current['opensync']['profiles'],
         )
+        check_input_routing(profile)
         if mode == 'triggered' and not profile['externalTrigger']:
             raise ProjectError('On trigger requires an external trigger input.')
 

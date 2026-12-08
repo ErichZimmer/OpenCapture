@@ -91,6 +91,12 @@ in the profile disables the edge and trigger voltage. Clearing
 **Gated** box. The assignment keeps these choices for the next time
 you enable the input.
 
+For older profiles, a count of zero leaves the box unchecked and one
+checks it. A profile with multiple triggers or gates stays in the
+library. To assign it, open **Synchronizer Profiles**, choose the inputs
+to use, and click **Save Changes**. The profile then supports one
+channel for each checked input.
+
 A frozen experiment records an empty input list for each unsupported
 input and omits its voltage. Hardware timing requires **External
 trigger** and an enabled edge. Internal timing works with both

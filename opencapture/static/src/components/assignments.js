@@ -284,7 +284,14 @@ function showOutputs(rows, channels, profile, functions) {
 function addInput(grid, type, values, voltages, supported, functions) {
     const column = element('div', 'oc-input-column');
     const label = `${type} channel 1`;
+    if (supported === false && values[0] === '') {
+        values[0] = 'disabled';
+    }
+
     const control = channelControl(functions, values, 0, label);
+    if (supported === false && values[0] === 'disabled' && control.selectedIndex === -1) {
+        control.append(new Option('Disabled', 'disabled', true, true));
+    }
     control.disabled = !supported;
 
     const voltage = document.createElement('input');

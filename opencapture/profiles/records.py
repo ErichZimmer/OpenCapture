@@ -122,6 +122,16 @@ class SynchronizerProfile:
 
 
 @dataclass(frozen=True, slots=True)
+class LegacySynchronizerProfile:
+    id: str
+    name: str
+    settings: dict
+
+    def as_record(self):
+        return {**self.settings, 'id': self.id, 'name': self.name}
+
+
+@dataclass(frozen=True, slots=True)
 class OscillatorTiming:
     flashlamp_width_us: TimingValue = None
     q_switch_width_us: TimingValue = None

@@ -430,10 +430,17 @@ function triggerRateLimits(profile) {
 
 function syncDetails(profile, adapters) {
     const inputs = element('div', 'oc-two-columns');
+    const trigger = profile.externalTrigger ?? Boolean(profile.triggerChannels);
+    const gate = profile.externalGate ?? Boolean(profile.gateChannels);
     inputs.append(
-        capability('External trigger', 'externalTrigger', profile.externalTrigger),
-        capability('External gate', 'externalGate', profile.externalGate)
+        capability('External trigger', 'externalTrigger', trigger),
+        capability('External gate', 'externalGate', gate)
     );
+
+    if (profile.triggerChannels || profile.gateChannels) {
+        const message = 'Saving this profile replaces its legacy counts with one channel per checked input.';
+        inputs.append(element('p', 'oc-context-note', message));
+    }
 
     return [
         adapterField(adapters, profile.adapter),
@@ -533,7 +540,9 @@ export async function showProfiles(kind, library, project, commit, trigger) {
         const invalidTiming = form.querySelector(
             '.oc-trigger-rates input:invalid, [data-key="triggerTtlWidthUs"]:invalid'
         );
-        save.disabled = !invalidTiming && JSON.stringify(draft()) === baseline;
+        const legacyInputs = selected?.triggerChannels || selected?.gateChannels;
+        const unchanged = JSON.stringify(draft()) === baseline;
+        save.disabled = unchanged && !legacyInputs && !invalidTiming;
     }
 
     function display(record) {

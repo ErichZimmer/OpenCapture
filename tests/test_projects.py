@@ -12,6 +12,9 @@ from unittest import mock
 
 from opencapture.adapters.discovery import DeviceInventory
 from opencapture.app import create_app as application_factory
+from opencapture.experiment import load_project_plan
+from opencapture.projects.store import read_record, write_record
+from opencapture.user_state import UserState
 
 create_app = partial(application_factory, demo=True)
 
@@ -28,6 +31,128 @@ class ProjectAPITests(unittest.TestCase):
         self.client = self.app.test_client()
         self.url = "/api/projects/jet-experiment"
         self.folder = self.root / "jet-experiment"
+
+    def test_open_single_input_profile_from_mixed_legacy_library(self):
+        state = UserState(self.root.parent / 'host')
+        catalog_file = self.folder / 'opensync.json'
+        catalog = read_record(catalog_file)
+        standard = catalog['profiles'][0]
+        del standard['externalTrigger'], standard['externalGate']
+        standard.update(triggerChannels=1, gateChannels=1)
+        dual = {
+            **standard, 'id': 'dual', 'name': 'Dual gate', 'gateChannels': 2,
+        }
+        catalog['profiles'].append(dual)
+        write_record(catalog_file, catalog)
+
+        with state.lock:
+            for record in (standard, dual):
+                manifest = state.manifest_for_update()
+                entries = manifest['profiles']['synchronizer']
+                file, contents = state.profile_file('synchronizer', record)
+                state.replace(manifest, entries, record['id'], file, contents)
+
+        client = create_app(
+            self.root, profile_root=state.root / 'profiles', user_state=state,
+        ).test_client()
+        library = client.get('/api/profiles').get_json()
+        profiles = {row['id']: row for row in library['profiles']}
+        self.assertEqual(profiles['dual'], dual)
+
+        response = client.get(self.url)
+        self.assertEqual(response.status_code, 200, response.get_json())
+        workspace = response.get_json()
+        profiles = {
+            row['id']: row for row in workspace['opensync']['profiles']
+        }
+        self.assertIs(profiles['sync-standard']['externalTrigger'], True)
+        self.assertIs(profiles['sync-standard']['externalGate'], True)
+        self.assertEqual(profiles['dual']['gateChannels'], 2)
+
+        project = workspace['project']
+        assignment = project['synchronizer']
+        assignment['profileId'] = 'dual'
+        assignment['registrations'][0]['profileId'] = 'dual'
+        rejected = client.put(
+            self.url + '/synchronizer',
+            json={'revision': project['revision'], 'synchronizer': assignment},
+        )
+        self.assertEqual(rejected.status_code, 422)
+        self.assertIn('gate', rejected.get_json()['error'].lower())
+        self.assertEqual(read_record(catalog_file)['profiles'][-1], dual)
+
+        profile_url = '/api/profiles/profiles/dual'
+        corrected = client.put(
+            profile_url,
+            json={
+                'revision': library['revision'],
+                'profile': {
+                    'name': 'Dual gate',
+                    'adapter': dual['adapter'],
+                    'outputChannels': dual['outputChannels'],
+                    'externalTrigger': True,
+                    'externalGate': True,
+                },
+            },
+        )
+        self.assertEqual(corrected.status_code, 200, corrected.get_json())
+        saved = client.put(
+            self.url + '/synchronizer',
+            json={'revision': project['revision'], 'synchronizer': assignment},
+        )
+        self.assertEqual(saved.status_code, 200, saved.get_json())
+
+        removed = client.delete(
+            profile_url,
+            json={'revision': corrected.get_json()['revision']},
+        )
+        self.assertEqual(removed.status_code, 200, removed.get_json())
+        remaining = [row['id'] for row in removed.get_json()['profiles']]
+        self.assertNotIn('dual', remaining)
+        self.assertEqual(client.get(self.url).status_code, 200)
+
+    def test_internal_only_legacy_project_opens_saves_and_runs(self):
+        catalog_file = self.folder / 'opensync.json'
+        catalog = read_record(catalog_file)
+        profile = catalog['profiles'][0]
+        profile['id'] = 'internal-only'
+        del profile['externalTrigger'], profile['externalGate']
+        profile.update(triggerChannels=0, gateChannels=0)
+        catalog.update(triggerFunctions=[], gateFunctions=[])
+        write_record(catalog_file, catalog)
+
+        project_file = self.folder / 'project.json'
+        project = read_record(project_file)
+        sync = project['synchronizer']
+        sync.update(profileId='internal-only', trigger=[], gate=[])
+        for entry in sync['registrations']:
+            entry['profileId'] = 'internal-only'
+        project['acquisition']['interframeUs'] = 100
+        write_record(project_file, project)
+
+        opened = self.client.get(self.url)
+        self.assertEqual(opened.status_code, 200, opened.get_json())
+        assignment = opened.get_json()['project']['synchronizer']
+        self.assertEqual(assignment['trigger'], 'disabled')
+        self.assertEqual(assignment['gate'], 'disabled')
+        saved = self.client.put(
+            self.url + '/synchronizer',
+            json={'revision': project['revision'], 'synchronizer': assignment},
+        )
+        self.assertEqual(saved.status_code, 200, saved.get_json())
+        reopened = create_app(self.root).test_client().get(self.url)
+        self.assertEqual(
+            reopened.get_json()['project']['synchronizer'], assignment,
+        )
+
+        plan = load_project_plan(
+            self.folder,
+            {'projects': self.root},
+            {'root': 'projects', 'folder': 'jet-experiment'},
+        ).as_dict()
+        self.assertEqual(plan['capture']['timing'], 'free_run')
+        self.assertEqual(plan['opensync']['trigger'], [])
+        self.assertEqual(plan['opensync']['gate'], [])
 
     def test_assignment_survives_restart_and_catalog_is_unchanged(self):
         original_catalog = (self.folder / "opensync.json").read_bytes()

@@ -373,8 +373,11 @@ def _channels(value, supported, choices):
     lengths = (1,) if supported else (0, 1)
     if not isinstance(value, list) or len(value) not in lengths:
         raise ProjectError('Assign each synchronizer input in the profile.')
-    if any(item not in choices for item in value):
-        raise ProjectError('Unsupported synchronizer input function.')
+    for function in value:
+        if not isinstance(function, str):
+            raise ProjectError('Synchronizer input function IDs must be text.')
+        if supported and function not in choices:
+            raise ProjectError('Unsupported synchronizer input function.')
 
     return value if supported else []
 

@@ -9,7 +9,6 @@ from ..validation import ProjectError, object_fields
 from .definitions import (
     PROFILE_CATEGORIES,
     parse_profile,
-    parse_profile_record,
 )
 from .records import CameraProfile, SynchronizerProfile
 
@@ -48,7 +47,11 @@ class ProfileLibrary:
                     raise ProjectError(message, 409)
 
                 record.pop('type')
-                records.append(parse_profile_record(category, record))
+                record.pop('id')
+                profile = parse_profile(
+                    category, record, identifier, reading=True, catalog=True,
+                )
+                records.append(profile)
 
             library[category] = records
 
