@@ -119,7 +119,12 @@ class AdapterTests(unittest.TestCase):
         }
         session = CalibrationSynchronizer(
             wiring,
-            {'devices': [], 'profiles': [{'id': 'sync', 'adapter': 'opensync'}]},
+            {'devices': [], 'profiles': [{
+                'id': 'sync',
+                'adapter': 'opensync',
+                'externalTrigger': True,
+                'externalGate': False,
+            }]},
             assignments=assignments,
         )
         session.assignment = {
@@ -128,6 +133,8 @@ class AdapterTests(unittest.TestCase):
             'outputLevels': ['TTL', 'LVTTL'],
             'gate': 'active-high',
             'gated': [True, True],
+            'gateVoltages': [20],
+            'triggerVoltages': [5],
         }
         session.capture = Mock()
         session.features = Mock(
@@ -147,6 +154,8 @@ class AdapterTests(unittest.TestCase):
             self.assertEqual(pulses['channel_1']['data'], [0, 8e-6])
             self.assertEqual(pulses['channel_2']['data'], [0, 125.5e-6])
             self.assertEqual(clock['gate_mode'], 'DIS')
+            self.assertNotIn('gate_voltages', clock)
+            self.assertEqual(clock['trigger_voltages'], [5])
             self.assertEqual(pulses['channel_1']['output_level'], 'LVTTL')
 
         del wiring['outputLevel']

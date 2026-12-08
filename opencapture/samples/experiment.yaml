@@ -44,8 +44,8 @@ opensync:
     name: OpenSync
     adapter: opensync
     outputChannels: 8
-    triggerChannels: 1
-    gateChannels: 1
+    externalTrigger: true
+    externalGate: true
   laser_profile: {id: demo-diode, name: Simulated diode, kind: diode}
   outputs:
     - diode-1

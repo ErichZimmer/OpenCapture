@@ -107,7 +107,9 @@ Camera Parameters. ROI coordinates refer to the binned output. See the
 The selected
 synchronizer adapter programs the camera outputs and
 stays armed until Stop. Timed mode uses the selected rate, and
-On trigger responds to the external input's rising edge.
+On trigger requires **External trigger** in the synchronizer profile and
+responds to the external input's rising edge. Timed calibration works
+with either or both external input capabilities unchecked.
 Use `opencapture serve --demo` for fixture cameras.
 
 Supply `opencapture serve --calibration-hardware wiring.json` to override

@@ -55,8 +55,8 @@ synchronizer:
     name: OpenSync
     adapter: opensync
     outputChannels: 8
-    triggerChannels: 1
-    gateChannels: 1
+    externalTrigger: true
+    externalGate: true
   laser_profile: {id: demo-diode, name: Simulated diode, kind: diode}
   outputs:
     - diode-1
@@ -82,8 +82,23 @@ the default) or TTL (5 V). Each **Gated** checkbox overrides the
 function default. Q-switch and diode functions default to checked.
 Omit `gated` or use `null` at a position to follow its function.
 
-Disabling the gate input preserves those choices. An enabled gate with
-all outputs unchecked also leaves every output running normally.
+In **Synchronizer Profiles**, **Output channels** sets the number of
+outputs. Check **External trigger** and **External gate** independently
+to match the device. Both are checked for OpenSync. **Assign
+Synchronizer** always shows both inputs. Clearing **External trigger**
+in the profile disables the edge and trigger voltage. Clearing
+**External gate** disables the polarity, gate voltage and each output's
+**Gated** box. The assignment keeps these choices for the next time
+you enable the input.
+
+A frozen experiment records an empty input list for each unsupported
+input and omits its voltage. Hardware timing requires **External
+trigger** and an enabled edge. Internal timing works with both
+capabilities unchecked.
+
+With a supported gate, select **Disabled** to suspend gating and keep
+its per-output choices. An enabled gate with all outputs unchecked also
+leaves every output running normally.
 Trigger and gate input voltages are independent settings from 1.6 to
 20 V inclusive. OpenCapture saves them in the timing configuration.
 The current OpenSync command set has no numeric input-voltage setting.
@@ -252,8 +267,8 @@ when counting the cameras a single Pico can trigger. The planner checks
 the finite buffers, burst count, pulse lead and total waveform duration
 for CLI validation, simulation and browser Apply.
 
-Supply all output, trigger and gate positions declared by the synchronizer
-profile. List spare outputs as `unassigned`. Diodes use `diode-1` for each
+Supply one function for each output and one selection for each supported
+input. List spare outputs as `unassigned`. Diodes use `diode-1` for each
 pulse. Flashlamp profiles use `flashlamp-1` and `q-switch-1` for the first
 oscillator. Two-pulse modes also require `flashlamp-2` and `q-switch-2`.
 The illumination event names the output that emits the light pulse (the
@@ -443,9 +458,9 @@ in that application before using OpenCapture.
 The PIV simulator uses a 2 × 2 test pattern with a minimum binned size
 of 1 × 1. Calibration uses a 640 × 384 fixture before binning.
 
-Legacy scalar trigger and gate assignments select the first available
-input. Additional inputs default to disabled. When the profile has zero
-inputs of that kind, only a disabled scalar or an empty list is valid.
+Existing OpenSync profiles with one trigger channel and one gate channel
+open with both capabilities checked. Project assignments keep one trigger
+edge and one gate polarity, including when their controls are disabled.
 
 Managed GenTL discovery IDs pin the vendor folder, producer, interface,
 device, manufacturer and serial. Use the ID from Devices in `device_id`.

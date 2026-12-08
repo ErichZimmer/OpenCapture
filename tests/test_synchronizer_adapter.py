@@ -68,7 +68,7 @@ class SynchronizerContractTests(unittest.TestCase):
         profiles = self.response(self.client.get('/api/profiles'))
         sync = {
             'name': 'Bench timer', 'adapter': 'bench',
-            'outputChannels': 10, 'triggerChannels': 1, 'gateChannels': 0,
+            'outputChannels': 10, 'externalTrigger': True, 'externalGate': False,
         }
         light = {'name': 'Bench diode', 'kind': 'diode', 'minDurationUs': 1}
         camera_profile = {
@@ -98,10 +98,10 @@ class SynchronizerContractTests(unittest.TestCase):
             **registration,
             'laserProfileId': 'bench-diode',
             'outputs': ['diode-1'] + ['unassigned'] * 8 + ['camera-0'],
-            'trigger': 'disabled', 'gate': [],
+            'trigger': 'disabled', 'gate': 'disabled',
             'outputLevels': ['LVTTL'] * 9 + ['TTL'],
             'triggerVoltages': [5.0],
-            'gateVoltages': [],
+            'gateVoltages': [20],
             'registrations': [registration],
         }
         acquisition = {
@@ -149,7 +149,7 @@ class SynchronizerContractTests(unittest.TestCase):
         self.assertEqual(len(timing['pulse_params']['channel_10']['data']), 2)
         self.assertEqual(timing['pulse_params']['channel_10']['output_level'], 'TTL')
         self.assertEqual(timing['clock_params']['trigger_voltages'], [5.0])
-        self.assertEqual(timing['clock_params']['gate_voltages'], [])
+        self.assertNotIn('gate_voltages', timing['clock_params'])
         self.assertEqual(self.vendor.events, [
             ('connect', 'bench-unit-A'),
             ('load', timing['clock_params'], timing['pulse_params']),

@@ -429,17 +429,16 @@ function triggerRateLimits(profile) {
 }
 
 function syncDetails(profile, adapters) {
+    const inputs = element('div', 'oc-two-columns');
+    inputs.append(
+        capability('External trigger', 'externalTrigger', profile.externalTrigger),
+        capability('External gate', 'externalGate', profile.externalGate)
+    );
+
     return [
         adapterField(adapters, profile.adapter),
         field('Output channels', numericControl(profile.outputChannels, 'outputChannels')),
-        numericFields(
-            [
-                ['triggerChannels', 'Trigger channels'],
-                ['gateChannels', 'Gate channels']
-            ],
-            profile,
-            'oc-two-columns'
-        ),
+        inputs,
         triggerRateLimits(profile)
     ];
 }
@@ -489,7 +488,10 @@ export async function showProfiles(kind, library, project, commit, trigger) {
     const configs = {
         'camera-profiles': ['Camera Profiles', 'cameraProfiles', cameraDetails, {adapter: 'genicam'}],
         'sync-profiles': ['Synchronizer Profiles', 'profiles', syncDetails, {
-            adapter: 'opensync', outputChannels: 8, triggerChannels: 1, gateChannels: 1
+            adapter: 'opensync',
+            outputChannels: 8,
+            externalTrigger: true,
+            externalGate: true
         }],
         'laser-profiles': ['Laser Profiles', 'laserProfiles', laserDetails, {}]
     };

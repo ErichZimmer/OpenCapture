@@ -307,7 +307,7 @@ class ProjectAPITests(unittest.TestCase):
     def test_unregister_preserves_routing_and_can_remove_the_last_device(self):
         catalog_path = self.folder / "opensync.json"
         catalog = json.loads(catalog_path.read_bytes())
-        catalog["profiles"][0]["triggerChannels"] = 2
+        catalog["profiles"][0]["externalTrigger"] = False
         catalog_path.write_text(json.dumps(catalog), encoding="utf-8")
         original_catalog = catalog_path.read_bytes()
         project = self.client.get(self.url).get_json()["project"]
@@ -405,10 +405,10 @@ class ProjectAPITests(unittest.TestCase):
         self.assertEqual(path.stat().st_size, limit)
         self.assertEqual(self.client.get(self.url).get_json()["project"], saved.get_json()["project"])
 
-    def test_profile_channel_counts_validate_assignments_and_preserve_legacy_inputs(self):
+    def test_disabled_capability_preserves_valid_input_assignments(self):
         path = self.folder / "opensync.json"
         catalog = json.loads(path.read_text("utf-8"))
-        catalog["profiles"][0].update(triggerChannels=0, gateChannels=2)
+        catalog["profiles"][0].update(externalTrigger=False, externalGate=True)
         path.write_text(json.dumps(catalog), encoding="utf-8")
 
         loaded = self.client.get(self.url)
@@ -428,7 +428,7 @@ class ProjectAPITests(unittest.TestCase):
                 bad = self.client.put(self.url + "/synchronizer", json={"revision": revision, "synchronizer": assignment})
                 self.assertEqual(bad.status_code, 422)
 
-        assignment = {**legacy, "trigger": [], "gate": ["active-low", "disabled"]}
+        assignment = {**legacy, "trigger": "rising", "gate": "active-low"}
         saved = self.client.put(self.url + "/synchronizer", json={"revision": revision, "synchronizer": assignment})
         self.assertEqual(saved.status_code, 200)
         reopened = create_app(self.root).test_client().get(self.url)
@@ -530,19 +530,15 @@ class ProjectAPITests(unittest.TestCase):
         catalog = json.loads(path.read_text("utf-8"))
         spare = {**catalog['profiles'][0], 'id': 'test-spare'}
         catalog['profiles'].append(spare)
-        for key in ("outputChannels", "triggerChannels", "gateChannels"):
-            with self.subTest(key=key):
-                original = spare[key]
-                spare[key] = 256
-                path.write_text(json.dumps(catalog), encoding="utf-8")
-                self.assertEqual(self.client.get(self.url).status_code, 200)
+        spare['outputChannels'] = 256
+        path.write_text(json.dumps(catalog), encoding='utf-8')
+        self.assertEqual(self.client.get(self.url).status_code, 200)
 
-                spare[key] = 257
-                path.write_text(json.dumps(catalog), encoding="utf-8")
-                response = self.client.get(self.url)
-                self.assertEqual(response.status_code, 409)
-                self.assertIn("256", response.get_json()["error"])
-                spare[key] = original
+        spare['outputChannels'] = 257
+        path.write_text(json.dumps(catalog), encoding='utf-8')
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 409)
+        self.assertIn('256', response.get_json()['error'])
 
     def test_large_valid_assignment_round_trips_and_oversized_http_body_is_rejected(self):
         project_path = self.folder / "project.json"
@@ -550,11 +546,10 @@ class ProjectAPITests(unittest.TestCase):
         project = json.loads(project_path.read_text("utf-8"))
         catalog = json.loads(catalog_path.read_text("utf-8"))
         profile = next(item for item in catalog["profiles"] if item["id"] == project["synchronizer"]["profileId"])
-        profile.update(outputChannels=256, triggerChannels=256, gateChannels=256)
-        for kind, field in (("output", "outputs"), ("trigger", "trigger"), ("gate", "gate")):
-            identifier = "lab.example/" + "namespaced-channel/" * 10 + kind
-            catalog[kind + "Functions"].append({"id": identifier, "name": "Lab " + kind})
-            project["synchronizer"][field] = [identifier] * 256
+        profile['outputChannels'] = 256
+        identifier = 'lab.example/' + 'namespaced-channel/' * 30
+        catalog['outputFunctions'].append({'id': identifier, 'name': 'Lab output'})
+        project['synchronizer']['outputs'] = [identifier] * 256
         catalog_path.write_text(json.dumps(catalog, indent=2), encoding="utf-8")
         project_path.write_text(json.dumps(project, indent=2), encoding="utf-8")
 

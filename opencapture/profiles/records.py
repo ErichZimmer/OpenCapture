@@ -99,8 +99,8 @@ class SynchronizerProfile:
     name: str
     adapter: str
     output_channels: int
-    trigger_channels: int
-    gate_channels: int
+    external_trigger: bool
+    external_gate: bool
     min_internal_rate_hz: TimingValue = None
     max_internal_rate_hz: TimingValue = None
     min_external_rate_hz: TimingValue = None
@@ -112,8 +112,8 @@ class SynchronizerProfile:
             'name': self.name,
             'adapter': self.adapter,
             'outputChannels': self.output_channels,
-            'triggerChannels': self.trigger_channels,
-            'gateChannels': self.gate_channels,
+            'externalTrigger': self.external_trigger,
+            'externalGate': self.external_gate,
             'minInternalRateHz': self.min_internal_rate_hz,
             'maxInternalRateHz': self.max_internal_rate_hz,
             'minExternalRateHz': self.min_external_rate_hz,

@@ -78,7 +78,7 @@ class CameraAdapterTests(unittest.TestCase):
         profiles = [
             ('profiles', 'timer', {
                 'name': 'Timer', 'adapter': 'timer', 'outputChannels': 3,
-                'triggerChannels': 1, 'gateChannels': 0,
+                'externalTrigger': True, 'externalGate': False,
             }),
             ('laserProfiles', 'light', {'name': 'Light', 'kind': 'diode', 'minDurationUs': 1}),
         ]
@@ -125,7 +125,7 @@ class CameraAdapterTests(unittest.TestCase):
         registration = {'deviceId': 'bench-unit-A', 'profileId': 'timer'}
         sync = {
             **registration, 'laserProfileId': 'light', 'registrations': [registration],
-            'outputs': ['diode-1', 'camera-0', 'camera-1'], 'trigger': 'disabled', 'gate': [],
+            'outputs': ['diode-1', 'camera-0', 'camera-1'], 'trigger': 'disabled', 'gate': 'disabled',
         }
         acquisition = {
             **workspace['project']['acquisition'],
@@ -836,7 +836,7 @@ class CameraAdapterTests(unittest.TestCase):
         registration = {'deviceId': 'bench-unit-A', 'profileId': 'timer'}
         assignment = {
             **registration, 'laserProfileId': 'light', 'registrations': [registration],
-            'outputs': ['diode-1', 'camera-0', 'camera-1'], 'trigger': 'disabled', 'gate': [],
+            'outputs': ['diode-1', 'camera-0', 'camera-1'], 'trigger': 'disabled', 'gate': 'disabled',
         }
         self.json(self.client.put(url + '/synchronizer', json={
             'revision': workspace['project']['revision'], 'synchronizer': assignment,
