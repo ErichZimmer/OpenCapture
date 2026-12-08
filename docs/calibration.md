@@ -96,7 +96,7 @@ tree. Older datasets remain browsable there without migration.
 
 ## Physical capture host
 
-Run the installed app with the hardware extra and use the project's
+Register each vendor CTI with `opencapture install-cti` and use the project's
 camera profiles, GPIO trigger inputs, synchronizer registration, and
 output assignments. Each slot uses the adapter in its camera profile for
 preview and Single exposure capture. Both use the slot's saved
@@ -140,10 +140,11 @@ several cameras on a physically shared output. Set
 pair to enable synchronized **Trigger** (`*TRG`) for that build.
 **Software Trigger** needs no firmware qualification. [OpenSync commands](https://github.com/ErichZimmer/OpenSync/blob/main/documents/docs/src/scpi_commands/scpi_commands_pulse.rst)
 
-With the bundled GenICam adapter, one Basler camera can use the same
-**FrameStart** counter and overtrigger event support as Single exposure.
-For multi-camera calibration this adapter uses **Counter1** on each
-trigger input. Other adapters provide the corresponding trigger identity.
+The GenICam adapter issues a camera-only software trigger for Preview.
+For a single-camera group it can use delivered frame order. Multi-camera
+calibration requires each stream to identify the common input edge. The
+GenICam adapter uses Counter1 on the wired input and a counter-value
+chunk for that purpose. Other adapters supply their own trigger identity.
 The saved group contains one frame from each camera. A skipped frame,
 incomplete group, or overtrigger discards the affected group and
 re-arms the cameras. [Basler counters](https://docs.baslerweb.com/counter) · [Basler data chunks](https://docs.baslerweb.com/data-chunks)

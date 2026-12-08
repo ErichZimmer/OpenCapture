@@ -16,11 +16,12 @@ dependencies = [
     "Pillow>=10",
     "pyserial>=3.5,<4",
     "PyYAML>=6.0.2,<7",
+    "harvesters==1.4.3",
     "genicam>=1.4,<2",
 ]
 
 [project.optional-dependencies]
-hardware = ["pypylon>=4"]
+hardware = []
 
 [project.scripts]
 opencapture = "opencapture.__main__:main"

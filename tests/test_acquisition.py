@@ -14,7 +14,7 @@ from dataclasses import FrozenInstanceError, replace
 from functools import partial
 from multiprocessing.util import Finalize
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, PropertyMock, patch
 from uuid import uuid4
 
 import numpy as np
@@ -29,12 +29,13 @@ from opencapture.acquisition.controller import (
     _serve_writer,
 )
 from opencapture.acquisition.simulated import SimulatedDevices
-from opencapture.adapters.genicam import BaslerStream
+from opencapture.adapters.genicam import GenTLStream
 from opencapture.calibration.service import CalibrationService
 from opencapture.dataset import RunDataset, open_dataset_input, read_frame
 from opencapture.experiment import load_experiment
 from opencapture.projects.store import SAMPLES, read_record
 from opencapture.validation import ProjectError
+from tests.fixtures.gentl_buffer import ImageBuffer
 from tests.test_experiment import experiment_document
 
 
@@ -479,18 +480,23 @@ class AcquisitionTests(unittest.TestCase):
             self.assertEqual((row['sample'], row['exposure_role']), ('', ''))
             self.assertIn('unpaired_', row['path'])
 
-    def basler_run(self, *, samples, setup_stream, deliver_on_drain=False):
+    def triggered_stream(self, assignment, roles):
+        adapter = Mock()
+        stream = GenTLStream(adapter, assignment, roles)
+        stream.started = True
+        stream.output = (0x01080001, 2, 2)
+        stream.check_ready = False
+        stream.counter_source = 'FrameStart'
+        return stream
+
+    def gentl_run(self, *, samples, setup_stream, deliver_on_drain=False):
         self.document['capture'].update(mode='single_exposure', samples=samples)
 
         def open_stream(assignment):
             camera = self.open_camera(assignment)
-            stream = BaslerStream(assignment, ('single_exposure',), Mock())
-            stream.frame_start_counter = True
-            stream.camera = Mock()
-            stream.camera.IsCameraDeviceRemoved.return_value = False
-            result = Mock()
-            result.GetNumberOfSkippedImages.return_value = 0
-            stream.camera.RetrieveResult.return_value = nullcontext(result)
+            stream = self.triggered_stream(assignment, ('single_exposure',))
+            counter = stream.adapter.nodes.ChunkCounterValue
+            type(counter).value = PropertyMock(side_effect=lambda: camera.order)
             read = camera.read
 
             def deliver_buffered():
@@ -500,10 +506,8 @@ class AcquisitionTests(unittest.TestCase):
                 if not isinstance(frame, Frame):
                     return frame
 
-                result.GetTimeStamp.return_value = 0
-                result.ChunkCounterValue.Value = camera.order
-                result.GetBlockID.return_value = camera.order
-                result.Array = frame.pixels
+                buffer = ImageBuffer(frame.pixels, camera.order)
+                stream.adapter.acquirer.try_fetch.return_value = buffer
                 return stream.read()
 
             camera.read = deliver_buffered
@@ -520,13 +524,13 @@ class AcquisitionTests(unittest.TestCase):
         self.document['opensync']['outputs'][2] = 'unassigned'
 
         def remove_after_exposure(camera, stream):
-            driver = stream.camera
-            driver.IsCameraDeviceRemoved.side_effect = lambda: self.sync.edges > 0
-            driver.IsGrabbing.side_effect = lambda: self.sync.edges == 0
-            queued = driver.GetGrabResultWaitObject.return_value.Wait
-            queued.side_effect = lambda _: not driver.RetrieveResult.called
+            def disconnect_after_transfer(**options):
+                stream.events.append(StreamEvent.DISCONNECTED)
+                return stream.adapter.acquirer.try_fetch.return_value
 
-        report, rows = self.basler_run(
+            stream.adapter.acquirer.try_fetch.side_effect = disconnect_after_transfer
+
+        report, rows = self.gentl_run(
             samples=1,
             setup_stream=remove_after_exposure,
         )
@@ -623,16 +627,10 @@ class AcquisitionTests(unittest.TestCase):
             if camera.slot != 'cam7':
                 return camera
 
-            stream = BaslerStream(assignment, ('A', 'B'), Mock())
+            stream = self.triggered_stream(assignment, ('A', 'B'))
+            stream.counter_source = assignment['trigger_input']
             stream.baseline = 20
-            stream.camera = Mock()
-            stream.camera.IsCameraDeviceRemoved.return_value = False
-
-            result = Mock()
-            result.GetNumberOfSkippedImages.return_value = 0
-            result.ChunkCounterSelector.Value = 'Counter1'
-            stream.camera.RetrieveResult.return_value = nullcontext(result)
-
+            stream.adapter.nodes.ChunkCounterSelector.value = 'Counter1'
             read = camera.read
             delivered = 0
 
@@ -648,11 +646,10 @@ class AcquisitionTests(unittest.TestCase):
 
                 delivered += 1
                 edge = camera.order if counted else delivered
-                result.ChunkCounterValue.Value = stream.baseline + edge
-                result.GetBlockID.return_value = delivered
-                result.GetTimeStamp.return_value = camera.order
-                result.Array = packet.pixels
-                result.Array[1, 0] = delivered
+                stream.adapter.nodes.ChunkCounterValue.value = stream.baseline + edge
+                packet.pixels[1, 0] = delivered
+                buffer = ImageBuffer(packet.pixels, delivered)
+                stream.adapter.acquirer.try_fetch.return_value = buffer
                 return stream.read()
 
             camera.read = accept_edge
@@ -1356,11 +1353,7 @@ class AcquisitionTests(unittest.TestCase):
 
         def open_camera(assignment):
             camera = self.open_camera(assignment)
-            driver = Mock()
-            driver.IsCameraDeviceRemoved.return_value = False
-            driver.GetGrabResultWaitObject.return_value.Wait.return_value = True
-            stream = BaslerStream(assignment, ('single_exposure',), Mock(), camera=driver)
-            stream.frame_start_counter = True
+            stream = self.triggered_stream(assignment, ('single_exposure',))
             camera.verify_ready = stream.verify_ready
             return camera
 
@@ -2246,22 +2239,22 @@ class AcquisitionTests(unittest.TestCase):
         self.document['opensync']['outputs'][2] = 'unassigned'
         cutoff = Mock()
 
-        def buffered_basler(camera, stream):
+        def buffered_camera(camera, stream):
             def finish_by(deadline):
                 camera.finish()
                 stream.finish_by(deadline)
 
             camera.finish_by = finish_by
             camera.stop_accepting_triggers = stream.stop_accepting_triggers
-            stream.camera.AcquisitionStop.Execute = cutoff
-            result = stream.camera.RetrieveResult.return_value.enter_result
+            stream.adapter.nodes.AcquisitionStop.execute = cutoff
 
             def missed():
                 if camera.order == 2:
                     raise OSError('Camera counter unavailable.')
-                return 0
+                return camera.order
 
-            result.GetNumberOfSkippedImages.side_effect = missed
+            counter = stream.adapter.nodes.ChunkCounterValue
+            type(counter).value = PropertyMock(side_effect=missed)
 
         def stop_after_burst():
             if self.sync.state == 'DISARMING':
@@ -2284,10 +2277,10 @@ class AcquisitionTests(unittest.TestCase):
             patch.object(acquisition, 'MAX_QUEUED_WRITES', 1),
             patch.object(RunDataset, 'save_frame', slow_save),
         ):
-            report, rows = self.basler_run(
+            report, rows = self.gentl_run(
                 samples=4,
                 deliver_on_drain=True,
-                setup_stream=buffered_basler,
+                setup_stream=buffered_camera,
             )
 
         cutoff.assert_called_once()
@@ -2828,11 +2821,8 @@ class AcquisitionTests(unittest.TestCase):
         def open_stream(assignment):
             camera = self.open_camera(assignment)
             read = camera.read
-            stream = BaslerStream(assignment, ('single_exposure',), Mock())
-            stream.frame_start_counter = True
-            stream.camera = Mock()
-            stream.camera.IsCameraDeviceRemoved.return_value = False
-            stream.camera.GetGrabResultWaitObject.return_value.Wait.return_value = False
+            stream = self.triggered_stream(assignment, ('single_exposure',))
+            stream.adapter.acquirer.try_fetch.return_value = None
 
             def finish_by(deadline):
                 camera.finish()

@@ -2,7 +2,34 @@
 
 Simulation covers the three image modes. Physical qualification requires the operator's camera, flashed Pico 2, illumination source and wiring. Record the wheel SHA-256, operating system and test date with the following results.
 
-## Tested wheel
+## Managed GenTL qualification
+
+Record the installed wheel digest, Harvester version, CTI bundle and
+transport driver. With the synchronizer and illumination idle, refresh
+Devices, save the camera assignment and use Calibration Images →
+Software Trigger. Check the selected serial, image dimensions, sample
+values and dtype. Repeat after Stop and reopen. With two cameras,
+verify that later grabs on either stream preserve earlier RAM frames.
+Record frame rate with the tested ROI, pixel format and transport.
+
+### Windows virtual producer, December 7, 2026
+
+The clean Python 3.12 installation used Harvester 1.4.3, genicam 1.6.0
+and OpenCapture wheel SHA-256
+`08bd45d8bcf0971dfe32f9e9b5a7f1d0ba8138ffb50c767730825eec0036e9e0`.
+The installed asset check verified 25 vendor files and five starter
+files. The environment contained no pypylon installation.
+
+The managed Viky test CTI reported three virtual devices. Two streamed
+full-resolution 800 × 800 Mono8 images simultaneously, closed and
+reopened. In each run, the first array from each camera retained its
+original values through nine subsequent grabs. The two 20-frame runs
+delivered 5.77 and 19.38 frames/s in aggregate, with both virtual cameras
+free-running. Viky exposes no software or external trigger nodes.
+Adapter fixtures exercised those trigger paths and padded Mono16 buffers.
+Physical USB3 and GigE results require separate bench measurements.
+
+## Previously tested wheel
 
 The Windows offline installation on November 29, 2026 used Python 3.12.14 and
 `opencapture-0.3.0-py3-none-any.whl` with SHA-256
@@ -196,7 +223,9 @@ Its earlier Line1 assignment established persistence. Verify the 1 µs
 trigger pulse on the wired input, including its electrical response,
 logic levels and ground. Record the GPIO input configuration if using
 Line3 or Line4.
-The app requires FrameStartOvertrigger events and CounterValue chunks.
+Basic capture can use frame order with final count reconciliation.
+A/B capture requires an input-edge counter or FrameStart chunks with
+overtrigger events. Record which features the producer exposes.
 Check the selected camera inputs and make a short run in each mode.
 Compare the expected, received and saved frame counts after completion.
 In Double Exposure, inspect the A and B TIFFs for each camera. Then

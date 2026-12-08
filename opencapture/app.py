@@ -9,7 +9,8 @@ from PIL import Image
 from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 
 from .acquisition.api import acquisition_routes, frame_index, indexed_frame
-from .adapters.discovery import DeviceInventory, basler_producers
+from .adapters.discovery import DeviceInventory
+from .adapters.cti import producer_paths
 from .adapters.registry import AdapterRegistry
 from .calibration.api import calibration_routes
 from .calibration.hardware import hardware_rig_factory
@@ -203,7 +204,7 @@ def create_app(
         result = inventory.snapshot(refresh=refresh)
         if 'producers' not in result:
             state = registry.state if registry is not None else None
-            producers = [str(path) for path in basler_producers(state)]
+            producers = [str(path) for path in producer_paths(state)]
             result = {**result, 'producers': producers}
 
         return jsonify(result)

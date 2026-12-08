@@ -807,7 +807,6 @@ class CommandTests(unittest.TestCase):
         with (
             patch('serial.tools.list_ports.comports', return_value=[port]),
             patch('opencapture.adapters.opensync.Serial') as serial,
-            patch('opencapture.adapters.discovery.basler_producers', return_value=[]),
         ):
             connection = serial.return_value.__enter__.return_value
             reply = io.BytesIO(b'OpenPIV,OpenSync,abc,v1;0,"OK"\r\n')

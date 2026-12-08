@@ -6,7 +6,6 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from opencapture.acquisition.controller import Frame
-from opencapture.adapters.genicam import GenICamAdapter
 from opencapture.calibration.cameras import CalibrationCameras
 from opencapture.calibration.hardware import load_wiring
 from opencapture.calibration.rig import HardwareCaptureRig, SynchronizationLost
@@ -50,41 +49,6 @@ class SerialFixture:
 
 
 class AdapterTests(unittest.TestCase):
-    def test_camera_open_preserves_preexisting_trigger_mode(self):
-        camera = Mock()
-        camera.IsCameraDeviceRemoved.return_value = False
-        modes = {"FrameStart": "On", "FrameBurstStart": "On"}
-        camera.TriggerSelector.Symbolics = list(modes)
-        def select(name):
-            camera.TriggerSelector.Value = name
-            camera.TriggerMode.Value = modes[name]
-        def configure(mode):
-            modes[camera.TriggerSelector.Value] = mode
-            camera.TriggerMode.Value = mode
-        def restore(*_):
-            modes.update(settings[0])
-            select("FrameStart")
-        select("FrameStart")
-        camera.TriggerSelector.SetValue.side_effect = select
-        camera.TriggerMode.SetValue.side_effect = configure
-        camera.PixelFormat.Value = "Mono8"
-        camera.Open.side_effect = lambda: None if camera.RegisterConfiguration.called else camera.TriggerMode.SetValue("Off")
-        info = Mock()
-        info.GetSerialNumber.return_value = "111"
-        pylon = Mock()
-        pylon.TlFactory.GetInstance.return_value.EnumerateDevices.return_value = [info]
-        pylon.InstantCamera.return_value = camera
-        settings = []
-        pylon.FeaturePersistence.Save.side_effect = lambda *_: settings.append(modes.copy())
-        pylon.FeaturePersistence.Load.side_effect = restore
-        adapter = GenICamAdapter()
-        record = {'alias': 'cam0', 'serial': '111'}
-        with patch('opencapture.adapters.genicam._pylon', return_value=pylon):
-            with adapter.open(record):
-                self.assertEqual(settings, [{"FrameStart": "On", "FrameBurstStart": "On"}])
-                self.assertEqual(modes, {"FrameStart": "Off", "FrameBurstStart": "Off"})
-        self.assertEqual(modes, {"FrameStart": "On", "FrameBurstStart": "On"})
-
     @patch('opencapture.adapters.opensync.scan_opensync')
     def test_opensync_common_camera_sequence_and_verified_firmware(self, scan):
         transport = SerialFixture()
