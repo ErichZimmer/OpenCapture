@@ -11,6 +11,7 @@ from urllib.parse import unquote
 
 import numpy as np
 from genicam import genapi, gentl
+from harvesters.util.pfnc import dict_by_ints
 from PIL import Image
 
 from opencapture.adapters.camera import (
@@ -22,6 +23,14 @@ from opencapture.adapters.camera import (
 )
 from opencapture.adapters.cti import camera_route, open_producer, producer_paths
 from opencapture.validation import ProjectError, gentl_identity
+
+
+MONO_DTYPES = {
+    'Mono8': np.dtype('uint8'),
+    'Mono10': np.dtype('uint16'),
+    'Mono12': np.dtype('uint16'),
+    'Mono16': np.dtype('uint16'),
+}
 
 
 def _buffer_info(buffer, name, default=None):
@@ -41,9 +50,12 @@ def _copy_image(buffer, output):
     if (buffer.pixel_format, buffer.width, buffer.height) != output:
         raise ValueError('Delivered format or size differs from the configured image.')
 
-    # PFNC unpacked Mono10, Mono12 and Mono16 occupy two bytes per pixel.
-    itemsize = 1 if pixel_format == 0x01080001 else 2
-    dtype = np.dtype(f'u{itemsize}')
+    format_name = dict_by_ints.get(pixel_format)
+    dtype = MONO_DTYPES.get(format_name)
+    if dtype is None:
+        raise ValueError(f'Unsupported GenTL pixel format {pixel_format:#010x}.')
+
+    itemsize = dtype.itemsize
     if itemsize == 2:
         endian = _buffer_info(buffer, 'pixel_endianness')
         if endian == gentl.PIXELENDIANNESS_IDS.PIXELENDIANNESS_BIG:
@@ -213,7 +225,7 @@ class GenICamAdapter(CameraAdapter):
             self.resources.close()
 
     def _check_bit_depth(self, pixel_format):
-        if pixel_format not in ('Mono8', 'Mono10', 'Mono12', 'Mono16'):
+        if pixel_format not in MONO_DTYPES:
             raise ValueError(f'Unsupported monochrome format {pixel_format}.')
         self.set_feature('PixelFormat', pixel_format)
 

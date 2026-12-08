@@ -1,120 +1,23 @@
-import sys
 import tempfile
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import genicam
-from genicam import genapi
 import numpy as np
 
-from opencapture.adapters.cti import camera_route, install_cti
+from opencapture.adapters.cti import install_cti
 from opencapture.adapters.discovery import scan_genicam
 from opencapture.adapters.registry import AdapterRegistry, selected_camera
 from opencapture.projects.assignments import reconcile_camera_ids
 from opencapture.user_state import UserState
 from opencapture.validation import ProjectError
 from tests.fixtures.gentl_buffer import ImageBuffer
+from tests.fixtures.gentl_camera import Feature, GenTLCameraFixture
 
 
-class Feature:
-    def __init__(self, value, *, maximum=None):
-        self.value = value
-        self.min = 1
-        self.max = maximum
-
-
-class GenTLStreamTests(unittest.TestCase):
-    def setUp(self):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.state = UserState(root / '.opencapture')
-        self.registry = AdapterRegistry(self.state)
-        source = root / 'custom.cti'
-        source.write_bytes(b'fixture producer')
-        bundle = install_cti(self.state, 'fixture', [source])
-        self.path = bundle / source.name
-
-        self.devices = {}
-        self.producers = []
-        self.infos = []
-        for serial in ('A', 'B'):
-            info = SimpleNamespace(
-                parent=SimpleNamespace(id_='usb'),
-                id_=f'id-{serial}',
-                serial_number=serial,
-                vendor='Fixture',
-            )
-            self.infos.append(info)
-            nodes = SimpleNamespace(
-                ExposureTime=Feature(100, maximum=10000),
-                TriggerMode=Feature('Off'),
-                TriggerSource=Feature('Line2'),
-                TriggerActivation=Feature('FallingEdge'),
-                TriggerSoftware=Mock(),
-                AcquisitionStop=Mock(),
-                PixelFormat=Feature('Mono16'),
-                Width=Feature(3, maximum=3),
-                Height=Feature(2, maximum=2),
-            )
-            nodes.PixelFormat.get_int_value = lambda: 0x01100007
-            device = Mock(data_streams=[object()])
-            device.remote_device.node_map = nodes
-            device.try_fetch.return_value = None
-            self.devices[serial] = device
-
-        class Producer:
-            def __enter__(producer):
-                return producer
-
-            def __exit__(producer, *args):
-                producer.closed = True
-
-            def add_file(producer, path, *, check_existence):
-                self.assertEqual(path, str(self.path))
-                self.assertTrue(check_existence)
-
-            def update(producer):
-                producer.device_info_list = list(reversed(self.infos))
-                producer.has_revised_device_info_list = True
-
-            def create(producer, info, *, config):
-                self.assertIn(info, self.infos)
-                return self.devices[info.serial_number]
-
-        def make_producer():
-            producer = Producer()
-            producer.closed = False
-            self.producers.append(producer)
-            return producer
-
-        sdk = SimpleNamespace(
-            Harvester=make_producer,
-            Callback=object,
-            ParameterKey=SimpleNamespace(
-                ENABLE_EVENT_MONITOR=1,
-                TIMEOUT_PERIOD_ON_UPDATE_EVENT_DATA_CALL=2,
-            ),
-            ParameterSet=dict,
-        )
-        self.enterContext(patch.dict(sys.modules, {'harvesters.core': sdk}))
-        self.enterContext(patch.object(genapi, 'is_available', return_value=True))
-
-    def camera(self, serial):
-        driver = selected_camera('genicam', self.registry)
-        info = next(info for info in self.infos if info.serial_number == serial)
-        assignment = {
-            'alias': 'cam0' if serial == 'A' else 'cam1',
-            'device_id': camera_route(self.path, info),
-            'serial': serial,
-            'pixel_format': 'Mono16',
-            'trigger_input': 'Line1',
-            'trigger_edge': 'rising',
-            'exposure_us': 400,
-        }
-        return driver(), assignment
-
+class GenTLStreamTests(GenTLCameraFixture):
     def test_independent_streams_stop_restore_and_reopen(self):
         frames = []
         with ExitStack() as stack:
@@ -200,6 +103,34 @@ class GenTLStreamTests(unittest.TestCase):
                 self.assertTrue(self.producers[-1].closed)
                 self.assertEqual(buffer.queued, failure != 'timeout')
                 self.assertEqual(device.remote_device.node_map.TriggerMode.value, 'Off')
+
+    def test_packed_format_reported_by_camera_and_buffer_is_rejected(self):
+        adapter, assignment = self.camera('A')
+        device = self.devices['A']
+        nodes = device.remote_device.node_map
+        # Four packed 12-bit samples and ten padding bytes per row.
+        buffer = ImageBuffer(np.zeros((2, 4), dtype=np.uint16), 1, padding=10)
+        packed_row = bytes.fromhex('23 61 45 89 c7 ab') + bytes(10)
+        buffer.raw_buffer = bytearray(packed_row * buffer.height)
+        buffer.size_filled = len(buffer.raw_buffer)
+        buffer.pixel_format = 0x010C0047  # Mono12p
+
+        nodes.Width.value = buffer.width
+        nodes.PixelFormat.value = 'Mono12p'
+        nodes.PixelFormat.get_int_value = lambda: buffer.pixel_format
+
+        with adapter.open(assignment):
+            stream = adapter.create_stream(assignment, ('single_exposure',))
+            try:
+                stream.arm()
+                device.try_fetch.return_value = buffer
+                with self.assertRaises(ValueError):
+                    stream.read()
+            finally:
+                stream.close()
+
+        self.assertTrue(buffer.queued)
+        self.assertTrue(self.producers[0].closed)
 
     def test_gain_binning_and_roi_are_restored_after_partial_configuration(self):
         adapter, assignment = self.camera('A')
