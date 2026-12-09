@@ -149,7 +149,6 @@ function shutterTiming(profile, depth) {
         const fixedControl = fixed.querySelector('input');
         fixedControl.disabled = !native;
         const adjustable = native && !fixedControl.checked;
-        adjustment.hidden = !adjustable;
         for (const control of adjustment.querySelectorAll('input')) {
             control.disabled = !adjustable;
         }

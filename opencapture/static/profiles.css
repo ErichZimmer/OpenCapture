@@ -279,6 +279,12 @@
     text-align: center;
 }
 
+.oc-shutter-column input[data-piv-exposure]:disabled {
+    color: #637184;
+    background-color: #f4f6f9;
+    border-color: #d8dfe7;
+}
+
 .oc-shutter-column .oc-oscillators input:disabled {
     visibility: hidden;
 }
