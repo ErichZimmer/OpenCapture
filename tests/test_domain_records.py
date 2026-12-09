@@ -53,6 +53,17 @@ class DomainRecordTests(unittest.TestCase):
         record['profile']['triggerInput'] = 7
         self.assertEqual(reopened.profile.trigger_input, 0)
 
+    def test_profiles_reject_adapter_display_names(self):
+        catalog = sample('catalog.json')
+        for category, name in (
+            ('cameraProfiles', 'GenICam'),
+            ('profiles', 'OpenSync'),
+        ):
+            with self.subTest(category=category):
+                record = {**catalog[category][0], 'adapter': name}
+                with self.assertRaises(ProjectError):
+                    parse_profile_record(category, record)
+
     def test_invalid_camera_widths_are_rejected(self):
         record = sample('catalog.json')['cameraProfiles'][0]
         for width in (None, 0, -1, True, '1', float('nan'), float('inf')):

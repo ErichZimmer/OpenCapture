@@ -290,7 +290,7 @@ class SetupTests(unittest.TestCase):
             'minExposureUs': 30,
         }
         self.profile('cameraProfiles', 'camera-test', camera_profile)
-        library = self.profile("profiles", "sync-test", {"name": "Bench", "adapter": "OpenSync", "outputChannels": 2,
+        library = self.profile("profiles", "sync-test", {"name": "Bench", "adapter": "opensync", "outputChannels": 2,
                                                          "externalTrigger": False, "externalGate": True})
         workspace = self.create()
         url = "/api/projects/" + workspace["project"]["id"]

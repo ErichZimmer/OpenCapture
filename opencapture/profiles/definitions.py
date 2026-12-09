@@ -96,10 +96,9 @@ def parse_profile(category, payload, identifier):
     if category == 'laserProfiles':
         return _laser_profile(payload, identifier, name)
 
-    adapter = payload.get('adapter')
-    adapter_id = adapter.lower() if isinstance(adapter, str) else ''
-    if not ADAPTER_ID.fullmatch(adapter_id):
-        raise ProjectError('Choose an installed adapter.')
+    adapter_id = payload.get('adapter')
+    if not isinstance(adapter_id, str) or not ADAPTER_ID.fullmatch(adapter_id):
+        raise ProjectError('Use the lowercase ID of an installed adapter.')
 
     if category == 'profiles':
         return _synchronizer_profile(payload, identifier, name, adapter_id)

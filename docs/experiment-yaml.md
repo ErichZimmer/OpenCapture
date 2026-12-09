@@ -233,8 +233,9 @@ are outside the displayed sequence.
 ## Equipment and routing
 
 Assign one to eight unique slots `cam0` through `cam7` and quote each
-camera serial as text. Each camera's `profile.adapter` selects its
-installed driver. To replay an exact discovery selection, include its
+camera serial as text. Camera and synchronizer profiles select their
+installed driver by its lowercase adapter ID, such as `genicam` or
+`opensync`. To replay an exact camera discovery selection, include its
 native `device_id` alongside the serial. When one driver handles two
 cameras with the same serial, give each its own `device_id`.
 

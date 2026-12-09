@@ -62,7 +62,7 @@ def experiment_document():
                 'profile': {
                     'id': 'camera-a2a1920-160umbas',
                     'name': 'a2A1920-160umBAS',
-                    'adapter': 'GenICam',
+                    'adapter': 'genicam',
                     'triggerDelayUs': 0,
                     'bitDepths': ['Mono8'],
                     'timingByDepth': {
@@ -76,7 +76,7 @@ def experiment_document():
             'profile': {
                 'id': 'sync-standard',
                 'name': 'OpenSync',
-                'adapter': 'OpenSync',
+                'adapter': 'opensync',
                 'outputChannels': 8,
                 'externalTrigger': True,
                 'externalGate': True,

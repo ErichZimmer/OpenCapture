@@ -593,7 +593,7 @@ class CommandTests(unittest.TestCase):
 
     def test_legacy_pair_requires_explicit_camera_timing_in_simulation(self):
         document = experiment_document()
-        profile = {'id': 'ace2', 'name': 'Basler ace 2', 'adapter': 'GenICam'}
+        profile = {'id': 'ace2', 'name': 'Basler ace 2', 'adapter': 'genicam'}
         document['cameras'][0]['profile'] = profile
         self.path.write_text(yaml.safe_dump(document), encoding='utf-8')
 
