@@ -526,9 +526,10 @@ closed and sends OpenSync only identification and its associated error query.
 If multiple cameras or multiple synchronizers report the same device ID,
 discovery lists the ID as ambiguous. A new assignment requires the same
 device identity at selection and at Save. Both device types match on ID,
-adapter and serial. Cameras also match on manufacturer. If discovery
-reports a conflicting identity, the saved device appears offline and you
-can still edit and reopen its project routing.
+adapter and serial. Cameras also match on manufacturer. If a device is
+replaced before Save, reopen the assignment and select the replacement.
+If discovery reports a conflict with an already saved identity, the saved
+device appears offline and you can still edit and reopen its project routing.
 
 `opencapture serve --port 5107` starts the existing workspace.
 `opencapture` or `python -m opencapture` opens the workspace on the default port.

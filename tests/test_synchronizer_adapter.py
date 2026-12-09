@@ -12,6 +12,7 @@ from uuid import uuid4
 import yaml
 
 from opencapture.__main__ import main
+from fixtures.assignments import assignment_request
 from fixtures.camera_bench import PatternCamera
 from opencapture.acquisition.hardware import HardwareDevices
 from opencapture.adapters.discovery import DeviceInventory
@@ -118,7 +119,7 @@ class SynchronizerContractTests(unittest.TestCase):
         ):
             workspace = self.response(self.client.put(
                 url + '/' + section,
-                json={section: data, 'revision': workspace['project']['revision']},
+                json=assignment_request(workspace, section, data),
             ))
 
         return url, workspace
@@ -146,13 +147,13 @@ class SynchronizerContractTests(unittest.TestCase):
         device, = workspace['opensync']['devices']
         self.assertEqual(device['adapter'], 'bench')
 
+        payload = assignment_request(workspace, 'synchronizer', assignment)
         self.replace_bench_timer()
-        reply = self.client.put(url + '/synchronizer', json={
-            'revision': workspace['project']['revision'],
-            'synchronizer': assignment,
-        })
-        self.assertEqual(reply.status_code, 409)
-        self.assertEqual(manifest.read_bytes(), original)
+        for attempt in range(2):
+            reply = self.client.put(url + '/synchronizer', json=payload)
+            self.assertEqual(reply.status_code, 409, attempt)
+            self.assertEqual(manifest.read_bytes(), original)
+
         reopened = self.response(self.client.post(
             '/api/projects/open', json={'path': str(folder)},
         ))
@@ -166,10 +167,10 @@ class SynchronizerContractTests(unittest.TestCase):
             '/api/projects', json={'name': 'Unrouted timers'},
         ))
         url = '/api/projects/' + workspace['project']['id']
-        saved = self.response(self.client.put(url + '/synchronizer', json={
-            'revision': workspace['project']['revision'],
-            'synchronizer': assignment,
-        }))
+        saved = self.response(self.client.put(
+            url + '/synchronizer',
+            json=assignment_request(workspace, 'synchronizer', assignment),
+        ))
 
         self.response(self.client.put('/api/profiles/profiles/bench-timer', json={
             'revision': saved['profileRevision'],

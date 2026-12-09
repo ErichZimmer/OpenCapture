@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from fixtures.assignments import assignment_request
 from opencapture.adapters.discovery import DeviceInventory, scan_genicam
 from opencapture.adapters.opensync import scan_opensync
 from opencapture.app import create_app
@@ -296,11 +297,16 @@ class SetupTests(unittest.TestCase):
         url = "/api/projects/" + workspace["project"]["id"]
         self.assertEqual(workspace["opensync"]["cameraDevices"][0]["defaultProfileId"], "camera-test")
         cameras = [{"deviceId": camera["id"], "profileId": "camera-test", "slot": "cam0"}]
-        self.ok(self.client.put(url + "/cameras", json={"revision": 1, "cameras": cameras, "profileRevision": library["revision"]}))
+        payload = assignment_request(workspace, 'cameras', cameras)
+        payload['profileRevision'] = library['revision']
+        workspace = self.ok(self.client.put(url + '/cameras', json=payload))
         assignment = {"deviceId": sync["id"], "profileId": "sync-test", "laserProfileId": None,
                       "outputs": ["camera-0", "unassigned"], "trigger": "disabled", "gate": "disabled",
                       "registrations": [{"deviceId": sync["id"], "profileId": "sync-test"}]}
-        self.ok(self.client.put(url + "/synchronizer", json={"revision": 2, "synchronizer": assignment}))
+        self.ok(self.client.put(
+            url + '/synchronizer',
+            json=assignment_request(workspace, 'synchronizer', assignment),
+        ))
         self.detected["devices"][0]["port"] = "COM18"
         changed = self.ok(self.client.get(url + "/devices"))
         self.assertEqual(changed["opensync"]["devices"][0]["port"], "COM18")
@@ -348,10 +354,7 @@ class SetupTests(unittest.TestCase):
         ]
         response = self.client.put(
             url + '/cameras',
-            json={
-                'revision': project['revision'],
-                'cameras': cameras,
-            },
+            json=assignment_request(workspace, 'cameras', cameras),
         )
         saved = self.ok(response)
         original = path.read_bytes()
@@ -413,10 +416,15 @@ class SetupTests(unittest.TestCase):
         self.assertEqual({row["id"]: row["connected"] for row in rows}, {other["id"]: True, "gentl-cti:demo:fixture.cti:USB3:40192001:Basler:40192001": False})
         basler = {**other, "id": "gentl-cti:bench:fixture.cti:USB3:40192001:Basler:40192001", "vendor": "Basler", "name": "Basler Camera"}
         self.detected["cameraDevices"].append(basler)
-        url = "/api/projects/" + self.create()["project"]["id"]
+        workspace = self.create()
+        url = '/api/projects/' + workspace['project']['id']
         cameras = [{"deviceId": row["id"], "slot": f"cam{i}", "profileId": "camera-a2a1920-160umbas"}
                    for i, row in enumerate([other, basler])]
-        self.assertEqual(self.ok(self.client.put(url + "/cameras", json={"revision": 1, "cameras": cameras}))["project"]["cameras"], cameras)
+        saved = self.ok(self.client.put(
+            url + '/cameras',
+            json=assignment_request(workspace, 'cameras', cameras),
+        ))
+        self.assertEqual(saved['project']['cameras'], cameras)
 
     def test_new_camera_prefers_shared_replacement_for_archived_model_profile(self):
         camera = {"id": "gentl-cti:bench:fixture.cti:USB3:A:Basler:A", "name": "Bench", "model": "Bench", "serial": "A", "connection": "USB3",
@@ -432,9 +440,13 @@ class SetupTests(unittest.TestCase):
             'minExposureUs': 10,
         }
         old = self.profile("cameraProfiles", "camera-old", profile)
-        url = "/api/projects/" + self.create()["project"]["id"]
+        workspace = self.create()
+        url = '/api/projects/' + workspace['project']['id']
         assignment = {"deviceId": camera["id"], "slot": "cam0", "profileId": "camera-old"}
-        self.ok(self.client.put(url + "/cameras", json={"revision": 1, "cameras": [assignment]}))
+        self.ok(self.client.put(
+            url + '/cameras',
+            json=assignment_request(workspace, 'cameras', [assignment]),
+        ))
         self.ok(self.client.delete("/api/profiles/cameraProfiles/camera-old", json={"revision": old["revision"]}))
         replacement = {
             **profile,
@@ -448,7 +460,11 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(workspace["opensync"]["cameraDevices"][1]["defaultProfileId"], "camera-new")
         self.assertEqual(workspace["project"]["cameras"][0]["profileId"], "camera-old")
         invalid = [assignment, {**assignment, "deviceId": second_id, "slot": "cam1"}]
-        self.assertEqual(self.client.put(url + "/cameras", json={"revision": 2, "cameras": invalid}).status_code, 422)
+        reply = self.client.put(
+            url + '/cameras',
+            json=assignment_request(workspace, 'cameras', invalid),
+        )
+        self.assertEqual(reply.status_code, 422)
 
     def test_unplug_between_refresh_and_first_assignment(self):
         device = {"id": "gentl-cti:bench:fixture.cti:USB3:A1:Basler:A1", "name": "Basler", "model": "ace", "serial": "A1",
@@ -459,10 +475,12 @@ class SetupTests(unittest.TestCase):
             client = create_app(self.base / "hotplug", profile_root=self.base / "profiles", inventory=host).test_client()
             workspace = self.ok(client.post("/api/projects", json={"name": "Hotplug"}))
             url = "/api/projects/" + workspace["project"]["id"]
-            self.assertEqual(len(self.ok(client.get(url + "/devices"))["opensync"]["cameraDevices"]), 1)
+            workspace = self.ok(client.get(url + '/devices'))
+            self.assertEqual(len(workspace['opensync']['cameraDevices']), 1)
             scan.return_value = ([], [])
             cameras = [{"deviceId": device["id"], "profileId": "camera-a2a1920-160umbas", "slot": "cam0"}]
-            self.assertEqual(client.put(url + "/cameras", json={"revision": 1, "cameras": cameras}).status_code, 409)
+            payload = assignment_request(workspace, 'cameras', cameras)
+            self.assertEqual(client.put(url + '/cameras', json=payload).status_code, 409)
             self.assertEqual(self.ok(client.get(url))["project"]["cameras"], [])
 
     def test_profile_revision_checked_after_new_device_scan(self):
@@ -485,14 +503,22 @@ class SetupTests(unittest.TestCase):
             'port': 'USB3',
             'connected': True,
         }]
-        url = "/api/projects/" + self.create()["project"]["id"]
+        workspace = self.create()
+        url = '/api/projects/' + workspace['project']['id']
+
         def scan(refresh=False):
             if refresh:
                 self.ok(self.client.delete("/api/profiles/cameraProfiles/profile-race", json={"revision": profile["revision"]}))
             return copy.deepcopy(self.detected)
+
         self.inventory.snapshot.side_effect = scan
-        payload = {"revision": 1, "profileRevision": profile["revision"],
-                   "cameras": [{"deviceId": camera_id, "profileId": "profile-race", "slot": "cam0"}]}
+        camera = {
+            'deviceId': camera_id,
+            'profileId': 'profile-race',
+            'slot': 'cam0',
+        }
+        payload = assignment_request(workspace, 'cameras', [camera])
+        payload['profileRevision'] = profile['revision']
         self.assertEqual(self.client.put(url + "/cameras", json=payload).status_code, 409)
         state = self.ok(self.client.get(url))["project"]
         self.assertEqual((state["cameras"], state["revision"]), ([], 1))

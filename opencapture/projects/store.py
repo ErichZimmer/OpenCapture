@@ -28,6 +28,7 @@ from ..validation import (
     settings_changes,
 )
 from .assignments import (
+    DEVICE_TYPES,
     catalog_index,
     SynchronizerAssignment,
     device_identity,
@@ -270,7 +271,18 @@ def _new_camera_file(camera, profile, mode):
 
 
 def _workspace_record(workspace):
-    return {**workspace, 'project': project_record(workspace['project'])}
+    catalog = dict(workspace['opensync'])
+    for category in DEVICE_TYPES:
+        catalog[category] = [
+            {**row, 'selectionIdentity': list(device_identity(category, row))}
+            for row in catalog[category]
+        ]
+
+    return {
+        **workspace,
+        'opensync': catalog,
+        'project': project_record(workspace['project']),
+    }
 
 
 class ProjectStore:
@@ -683,7 +695,10 @@ class ProjectStore:
         if section not in sections:
             raise ProjectError('Unknown project operation.', 404)
 
-        object_fields(body, ('revision', section, 'profileRevision'), ('revision', section))
+        fields = ('revision', section, 'profileRevision')
+        if section in ('cameras', 'synchronizer'):
+            fields += ('selectedIdentities',)
+        object_fields(body, fields, ('revision', section))
         if type(body['revision']) is not int or body['revision'] < 1:
             raise ProjectError('A valid project revision is required.')
 
@@ -807,24 +822,14 @@ class ProjectStore:
         project = workspace['project']
         changes = body[section]
 
-        if section == 'synchronizer':
-            changes = self._synchronizer_changes(project, changes, ids)
-            category = 'devices'
-            profile_kind = 'profiles'
-            assigned = changes.registrations
-            previous = project['synchronizer'].registrations
-        else:
-            changes = read_camera_assignments(changes, ids)
-            category = 'cameraDevices'
-            profile_kind = 'cameraProfiles'
-            assigned = changes
-            previous = project['cameras']
-
-        next_devices = device_ids({**project, section: changes})[category]
+        category = 'devices' if section == 'synchronizer' else 'cameraDevices'
         current_devices = device_ids(project)[category]
-        added = next_devices - current_devices
+        selected = body.get('selectedIdentities', {})
+        if not isinstance(selected, dict):
+            raise ProjectError('Selected device identities must be an object.')
 
-        if added and not self.demo:
+        new_selections = selected.keys() - current_devices
+        if new_selections and not self.demo:
             inventory = self.inventory.snapshot(refresh=True)
             fresh, fresh_ids = self._records(
                 identifier, folder, inventory=inventory,
@@ -833,22 +838,38 @@ class ProjectStore:
                 message = 'The profile library changed during discovery. Reopen the assignment.'
                 raise ProjectError(message, 409)
 
-            for key in added:
-                discovered = fresh_ids[category].get(key)
-                if discovered is None or not discovered['connected']:
+            ids[category] = fresh_ids[category]
+            for key in new_selections:
+                device = ids[category].get(key)
+                if device is None or not device['connected']:
                     message = (
                         'Refresh and select a connected device '
                         'before making a new assignment.'
                     )
                     raise ProjectError(message, 409)
 
-                selected = device_identity(category, ids[category][key])
-                if device_identity(category, discovered) != selected:
+                if selected[key] != list(device_identity(category, device)):
                     message = (
                         f'Device {key!r} changed during discovery. '
-                        'Refresh and select the device again.'
+                        'Reopen the assignment and select the device again.'
                     )
                     raise ProjectError(message, 409)
+
+        if section == 'synchronizer':
+            changes = self._synchronizer_changes(project, changes, ids)
+            profile_kind = 'profiles'
+            assigned = changes.registrations
+            previous = project['synchronizer'].registrations
+        else:
+            changes = read_camera_assignments(changes, ids)
+            profile_kind = 'cameraProfiles'
+            assigned = changes
+            previous = project['cameras']
+
+        requested = {row.device_id for row in assigned}
+        if not self.demo and requested - current_devices - new_selections:
+            message = 'Refresh and select each newly assigned device.'
+            raise ProjectError(message, 409)
 
         retained = {(row.device_id, row.profile_id) for row in previous}
         archived = {

@@ -504,15 +504,35 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
             connection: 'USB3', port: 'USB3 port', connected: true}],
         issues: []
     };
-    await writeFile(inventory, JSON.stringify(hardware));
+    const priorCamera = {...hardware.cameraDevices[0], serial: 'A0'};
+    await writeFile(inventory, JSON.stringify({...hardware, cameraDevices: [priorCamera]}));
     await cameras.getByRole('button', {name: 'Refresh'}).click();
     await cameras.getByText('1 device detected').waitFor();
-    const projectSlot = cameras.getByLabel('Project slot for A1');
+    const projectSlot = cameras.getByLabel('Project slot for A0');
     assert.deepEqual(
         await projectSlot.locator('option').allTextContents(),
         ['Unassigned', 'cam0', 'cam1', 'cam2', 'cam3', 'cam4', 'cam5', 'cam6', 'cam7']
     );
     await projectSlot.selectOption('cam0');
+    const beforeAssignment = await readFile(file, 'utf8');
+
+    await writeFile(inventory, JSON.stringify(hardware));
+    const devicesUrl = host.url + '/api/projects/' + created.id + '/devices';
+    const otherTab = await page.request.get(devicesUrl);
+    assert.equal(otherTab.status(), 200);
+
+    const conflict = page.locator('html-import.oc-error');
+    for (let attempt = 0; attempt < 2; attempt++) {
+        await cameras.getByRole('button', {name: 'Save Assignments'}).click();
+        await conflict.getByText(/changed during discovery/).waitFor();
+        await conflict.getByRole('button', {name: 'OK'}).click();
+        assert.equal(await projectSlot.inputValue(), 'cam0');
+        assert.equal(await readFile(file, 'utf8'), beforeAssignment);
+    }
+
+    await save(cameras, 'Cancel');
+    await openMenuCommand(page, 'Devices', 'Assign Cameras…');
+    await cameras.getByLabel('Project slot for A1').selectOption('cam0');
     await save(cameras, 'Save Assignments');
 
     await page.locator('#assigned-devices').getByRole('button', {name: /cam0/}).click();
@@ -690,10 +710,14 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     assert.equal(await syncEntry.count(), 0);
     assert.equal(await page.locator(':focus').textContent(), 'devices');
 
-    const removedProject = (await removal.json()).project;
+    const removed = await removal.json();
+    const restoredDevice = removed.opensync.devices.find(function previouslyAssigned(device) {
+        return device.id === assignedProject.synchronizer.deviceId;
+    });
     const restore = await page.request.put(assignmentUrl, {
         data: {
-            revision: removedProject.revision,
+            revision: removed.project.revision,
+            selectedIdentities: {[restoredDevice.id]: restoredDevice.selectionIdentity},
             synchronizer: assignedProject.synchronizer
         }
     });

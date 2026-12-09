@@ -24,6 +24,7 @@ from opencapture.acquisition.hardware import HardwareDevices
 from opencapture.acquisition.sequence import synchronizer_config
 from opencapture.acquisition.simulated import SimulatedDevices
 from opencapture.adapters.discovery import DeviceInventory
+from fixtures.assignments import assignment_request
 from fixtures.camera_bench import PatternCamera
 from opencapture.adapters.opensync import (
     MAX_SCPI_REPLY_BYTES,
@@ -799,9 +800,11 @@ class FiniteHardwareTests(unittest.TestCase):
             return client.get(devices_url)
 
         def save():
-            return client.put(url + '/cameras', json={**body, 'cameras': [assignment]})
+            return client.put(url + '/cameras', json=payload)
 
-        self.assertEqual(refresh().status_code, 200)
+        shown = refresh()
+        self.assertEqual(shown.status_code, 200)
+        payload = assignment_request(shown.get_json(), 'cameras', [assignment])
         release = threading.Semaphore(0)
 
         def scan():

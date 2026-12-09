@@ -13,6 +13,7 @@ import imageio.v3 as iio
 import yaml
 from PIL import Image
 
+from fixtures.assignments import assignment_request
 from fixtures.camera_bench import PatternStream
 from opencapture.__main__ import main
 from opencapture.adapters.camera import CameraAdapter
@@ -143,7 +144,7 @@ class CameraAdapterTests(unittest.TestCase):
         for key, value in sections:
             workspace = self.json(self.client.put(
                 url + '/' + key,
-                json={'revision': workspace['project']['revision'], key: value},
+                json=assignment_request(workspace, key, value),
             ))
         return url, workspace
 
@@ -216,7 +217,8 @@ class CameraAdapterTests(unittest.TestCase):
 
         def project_files():
             return {
-                path: path.read_bytes() for path in folder.rglob('*.json')
+                path: path.read_bytes() for path in folder.rglob('*')
+                if path.is_file()
             }
 
         original = project_files()
@@ -234,24 +236,47 @@ class CameraAdapterTests(unittest.TestCase):
                     if row['id'] == '0'
                 )
                 self.assertEqual(device['adapter'], 'north')
+                payload = assignment_request(shown, 'cameras', cameras)
 
                 if adapter_swap:
                     scan_north.return_value = (north_rows, [])
                     scan_south.return_value = ([*south_rows, selected], [])
+                    self.json(self.client.get(url + '/devices'))
                 else:
                     replacement = {**selected, 'serial': '789'}
                     scan_north.return_value = ([*north_rows, replacement], [])
 
-                reply = self.client.put(url + '/cameras', json={
-                    'revision': shown['project']['revision'],
-                    'cameras': cameras,
-                })
-                self.assertEqual(reply.status_code, 409)
-                self.assertEqual(project_files(), original)
+                for attempt in range(2):
+                    reply = self.client.put(url + '/cameras', json=payload)
+                    self.assertEqual(reply.status_code, 409, attempt)
+                    self.assertEqual(project_files(), original)
+
                 reopened = self.json(self.client.post(
                     '/api/projects/open', json={'path': str(folder)},
                 ))
                 self.assertEqual(reopened['project'], workspace['project'])
+
+                if not adapter_swap:
+                    unbound = payload.copy()
+                    del unbound['selectedIdentities']
+                    reply = self.client.put(url + '/cameras', json=unbound)
+                    self.assertEqual(reply.status_code, 409)
+                    self.assertEqual(project_files(), original)
+
+                    refreshed = self.json(self.client.get(url + '/devices'))
+                    saved = self.json(self.client.put(
+                        url + '/cameras',
+                        json=assignment_request(refreshed, 'cameras', cameras),
+                    ))
+                    project = saved['project']
+                    self.assertEqual(
+                        project['revision'], payload['revision'] + 1,
+                    )
+                    assigned = next(
+                        row for row in project['setupRecords']['cameraDevices']
+                        if row['id'] == '0'
+                    )
+                    self.assertEqual(assigned['serial'], '789')
 
     def test_conflicting_discovery_preserves_saved_camera(self):
         url, workspace = self.project()
@@ -518,10 +543,10 @@ class CameraAdapterTests(unittest.TestCase):
 
         cameras = workspace['project']['cameras']
         for assignments in ([cameras[1]], cameras):
-            workspace = self.json(self.client.put(url + '/cameras', json={
-                'revision': workspace['project']['revision'],
-                'cameras': assignments,
-            }))
+            workspace = self.json(self.client.put(
+                url + '/cameras',
+                json=assignment_request(workspace, 'cameras', assignments),
+            ))
 
         self.assertIsNone(workspace['cameraFiles']['cam0']['roi'])
         self.assertEqual(workspace['cameraFiles']['cam0']['exposureUs'], 100)
@@ -937,9 +962,10 @@ class CameraAdapterTests(unittest.TestCase):
             'trigger': 'disabled',
             'gate': 'disabled',
         }
-        self.json(self.client.put(url + '/synchronizer', json={
-            'revision': workspace['project']['revision'], 'synchronizer': assignment,
-        }))
+        self.json(self.client.put(
+            url + '/synchronizer',
+            json=assignment_request(workspace, 'synchronizer', assignment),
+        ))
         cal = url + '/calibration/' + str(uuid4())
         self.json(self.client.post(cal, json={'retain': True}))
         exposures = {'North:123': 210, 'South:123': 330}
