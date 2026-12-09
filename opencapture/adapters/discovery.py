@@ -151,19 +151,21 @@ class DeviceInventory:
             except Exception as error:
                 result['issues'].append(f'{name}: {error}')
 
-        by_id = {}
-        ambiguous = set()
-        for device in result['devices']:
-            identifier = device['id']
-            if identifier in by_id:
-                ambiguous.add(identifier)
-            by_id[identifier] = device
+        for key, kind in (('devices', 'synchronizers'), ('cameraDevices', 'cameras')):
+            by_id = {}
+            ambiguous = set()
+            for device in result[key]:
+                identifier = device['id']
+                if identifier in by_id:
+                    ambiguous.add(identifier)
+                by_id[identifier] = device
 
-        for identifier in sorted(ambiguous):
-            del by_id[identifier]
-            result['issues'].append(f'Multiple synchronizers reported device ID {identifier!r}.')
+            for identifier in sorted(ambiguous):
+                del by_id[identifier]
+                message = f'Multiple {kind} reported device ID {identifier!r}.'
+                result['issues'].append(message)
 
-        result['devices'] = list(by_id.values())
+            result[key] = list(by_id.values())
 
     @staticmethod
     def _collect(result, key, name, scan, adapter_id):

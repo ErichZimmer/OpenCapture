@@ -1,4 +1,4 @@
-# Experiment YAML v1
+# Experiment YAML v2
 
 Run `opencapture validate experiment.yaml` on the capture host to print the
 resolved acquisition plan as JSON. Validation reads the experiment and its
@@ -11,7 +11,7 @@ For a different synchronizer, use the device ID from discovery and the
 registry ID of its adapter in the profile. Use `synchronizer` for this configuration.
 
 ```yaml
-schema_version: 1
+schema_version: 2
 name: Jet experiment
 destination: {root: projects, folder: ""}
 capture:
@@ -274,7 +274,9 @@ PyYAML's SafeLoader reads one UTF-8 document of up to 256 KiB per file.
 Experiments and referenced profiles may omit the YAML version directive or
 declare `%YAML 1.1`. Write decimal counts without leading zeros. Under the
 loader's YAML 1.1 integer rules, `010` means eight. The separate
-`schema_version: 1` field identifies the OpenCapture experiment schema.
+`schema_version: 2` field identifies the current OpenCapture experiment
+format. Dataset readers can use this field to distinguish version 2's
+`synchronizer` section from version 1's `opensync` section.
 The schema permits ordinary mappings, lists and scalar values. Field
 names must be unique strings. Tags, anchors, aliases, merge keys, more
 than 32 nesting levels, more than 8,192 nodes, and scalars longer than
@@ -521,6 +523,9 @@ It uses the host acquisition lock and the workspace's indexed discovery
 adapters. On a fresh host it uses built-in discovery without initializing
 app data. Built-in discovery enumerates GenTL information with cameras
 closed and sends OpenSync only identification and its associated error query.
+If multiple cameras report the same device ID, discovery lists the ID
+as ambiguous and excludes those cameras from the inventory. A saved camera
+stays offline until the device ID, adapter, manufacturer and serial match.
 
 `opencapture serve --port 5107` starts the existing workspace.
 `opencapture` or `python -m opencapture` opens the workspace on the default port.

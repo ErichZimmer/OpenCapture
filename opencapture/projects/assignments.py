@@ -9,6 +9,7 @@ from ..validation import (
     SIGNAL_FIELDS,
     CATALOGS,
     ProjectError,
+    camera_identity,
     validate_cameras,
     validate_synchronizer,
 )
@@ -213,13 +214,30 @@ def workspace_catalog(saved, project, library, inventory, demo):
 
         result[key] = list(records.values())
 
+    issues = list(inventory['issues'])
     assigned = device_ids(project)
     for key in DEVICE_TYPES:
         found = inventory[key]
         devices = {row['id']: {**row, 'connected': True} for row in found}
         for row in saved[key]:
-            if row['id'] in assigned[key] and row['id'] not in devices:
-                devices[row['id']] = {**row, 'connected': False}
+            identifier = row['id']
+            if identifier not in assigned[key]:
+                continue
+
+            connected = devices.get(identifier)
+            if connected is not None:
+                if key != 'cameraDevices' or (
+                    row.get('adapter') == connected.get('adapter')
+                    and camera_identity(row) == camera_identity(connected)
+                ):
+                    continue
+
+                issues.append(
+                    f'Discovered camera ID {identifier!r} conflicts with '
+                    'the saved camera identity. The assignment is offline.'
+                )
+
+            devices[identifier] = {**row, 'connected': False}
 
         result[key] = list(devices.values())
 
@@ -235,7 +253,7 @@ def workspace_catalog(saved, project, library, inventory, demo):
             model = (camera.get('model') or '').casefold()
             camera['defaultProfileId'] = matches.get(model)
 
-    return result
+    return result, issues
 
 
 def remember_assignment(project, section, catalog, *, registration_only=False):

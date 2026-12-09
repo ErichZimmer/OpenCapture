@@ -63,6 +63,7 @@ from .validation import (
 )
 
 _SURROGATE = re.compile(r'[\ud800-\udfff]')
+EXPERIMENT_SCHEMA_VERSION = 2
 MAX_YAML_BYTES = 256 * 1024
 CAPTURE_SETTINGS = {
     'mode': 'mode',
@@ -537,6 +538,15 @@ def _cameras(rows, files, mode):
 
 
 def resolve_experiment(document, roots, directory=None):
+    version = (
+        document.get('schema_version') if isinstance(document, dict) else None
+    )
+    if type(version) is not int or version != EXPERIMENT_SCHEMA_VERSION:
+        raise ProjectError(
+            'Unsupported experiment schema version. '
+            f'Expected version {EXPERIMENT_SCHEMA_VERSION}.'
+        )
+
     fields = (
         'schema_version',
         'name',
@@ -546,9 +556,7 @@ def resolve_experiment(document, roots, directory=None):
         'cameras',
     )
     object_fields(document, (*fields, 'image_layout'), fields)
-    version = document['schema_version']
-    if type(version) is not int or version != 1:
-        raise ProjectError('Unsupported experiment schema version.')
+
     settings = settings_changes({
         'name': document['name'],
         'imageLayout': document.get('image_layout', 'Per camera'),
@@ -756,7 +764,7 @@ def _project_document(
         signals.pop('gated', None)
 
     return {
-        'schema_version': 1,
+        'schema_version': EXPERIMENT_SCHEMA_VERSION,
         'name': project['name'],
         'image_layout': project['imageLayout'],
         'destination': destination,

@@ -449,7 +449,9 @@ class ProjectStore:
         elif inventory is None:
             inventory = self.inventory.snapshot()
 
-        catalog = workspace_catalog(stored, project, library, inventory, self.demo)
+        catalog, issues = workspace_catalog(
+            stored, project, library, inventory, self.demo,
+        )
         laser_id = project['synchronizer'].laser_profile_id
         assigned_laser = next(
             (row for row in stored['laserProfiles'] if row['id'] == laser_id),
@@ -463,7 +465,7 @@ class ProjectStore:
             'profileRevision': library['revision'],
             'projectPath': str(folder),
             'demo': self.demo,
-            'inventoryIssues': inventory['issues'],
+            'inventoryIssues': issues,
         }
 
         return workspace, catalog_index(catalog)

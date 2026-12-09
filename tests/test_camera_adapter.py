@@ -203,6 +203,66 @@ class CameraAdapterTests(unittest.TestCase):
         path = log.getvalue().split('Output directory: ')[-1].strip()
         self.check_images(Path(path))
 
+    def test_conflicting_discovery_preserves_saved_camera(self):
+        url, workspace = self.project()
+        assignments = workspace['project']['cameras']
+        folder = Path(workspace['projectPath'])
+        original = workspace['project']['setupRecords']['cameraDevices']
+        north = self.drivers['north']
+        south = self.drivers['south']
+        camera = north.scan()[0][0]
+        other = {**south.scan()[0][0], 'id': camera['id'], 'serial': '456'}
+
+        cases = (
+            ([camera], [other]),  # Both adapters report the same ID.
+            ([], [other]),  # Only the other adapter is online.
+            ([], [camera]),  # Same vendor and serial, different adapter.
+            ([{**camera, 'serial': '456'}], []),  # Same adapter, new serial.
+        )
+        for north_rows, south_rows in cases:
+            with (
+                self.subTest(north=north_rows, south=south_rows),
+                patch.object(north, 'scan', return_value=(north_rows, [])),
+                patch.object(south, 'scan', return_value=(south_rows, [])),
+            ):
+                refreshed = self.json(self.client.get(url + '/devices'))
+                issues = ' '.join(refreshed['inventoryIssues'])
+                self.assertIn(camera['id'], issues)
+                if north_rows and south_rows:
+                    inventory = self.json(self.client.get('/api/adapters'))
+                    self.assertEqual(inventory['cameraDevices'], [])
+                    self.assertIn(camera['id'], ' '.join(inventory['issues']))
+
+                devices = refreshed['opensync']['cameraDevices']
+                assigned = next(
+                    row for row in devices if row['id'] == camera['id']
+                )
+                self.assertFalse(assigned['connected'])
+                self.assertEqual(assigned['adapter'], 'north')
+                self.assertEqual(assigned['serial'], camera['serial'])
+
+                self.json(self.client.put(url + '/cameras', json={
+                    'revision': refreshed['project']['revision'],
+                    'cameras': assignments,
+                }))
+                reopened = self.json(self.client.post(
+                    '/api/projects/open', json={'path': str(folder)},
+                ))
+                project = reopened['project']
+                self.assertEqual(project['cameras'], assignments)
+                self.assertCountEqual(
+                    project['setupRecords']['cameraDevices'], original,
+                )
+                self.assertEqual(
+                    reopened['cameraFiles'], workspace['cameraFiles'],
+                )
+
+        restored = self.json(self.client.get(url + '/devices'))
+        self.assertEqual(restored['inventoryIssues'], [])
+        self.assertTrue(all(
+            row['connected'] for row in restored['opensync']['cameraDevices']
+        ))
+
     def check_native_pair(self, native):
         url, workspace = self.project(paired=True, native=native)
         for index in range(2):

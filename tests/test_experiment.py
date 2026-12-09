@@ -42,7 +42,7 @@ def redirected_app_data(home, target):
 
 def experiment_document():
     return {
-        'schema_version': 1,
+        'schema_version': 2,
         'name': 'Jet experiment',
         'destination': {'root': 'projects', 'folder': 'runs'},
         'capture': {
@@ -137,6 +137,17 @@ class ExperimentTests(unittest.TestCase):
                 with self.assertRaises(ProjectError):
                     load_experiment(self.path, self.roots)
                 self.assertEqual(self.path.read_bytes(), encoded)
+
+    def test_version_one_snapshot_is_rejected_without_rewriting(self):
+        snapshot = self.resolve().as_dict()
+        snapshot['schema_version'] = 1
+        snapshot['opensync'] = snapshot.pop('synchronizer')
+        encoded = yaml.safe_dump(snapshot).encode('utf-8')
+        self.path.write_bytes(encoded)
+
+        with self.assertRaisesRegex(ProjectError, 'schema version'):
+            load_experiment(self.path, self.roots)
+        self.assertEqual(self.path.read_bytes(), encoded)
 
     def test_yaml_exposure_limits_follow_each_camera_profile(self):
         capture = self.document['capture']
@@ -889,6 +900,7 @@ class ExperimentTests(unittest.TestCase):
             self.document['destination'],
             start='physical',
         )
+        self.assertEqual(project_plan.as_dict()['schema_version'], 2)
         self.assertEqual(project_plan, yaml_plan)
         self.assertEqual(hash(project_plan), hash(yaml_plan))
         camera_profile = yaml_plan.as_dict()['cameras'][0]['profile']
