@@ -30,6 +30,7 @@ from ..validation import (
 from .assignments import (
     catalog_index,
     SynchronizerAssignment,
+    device_identity,
     device_ids,
     project_record,
     read_camera_assignments,
@@ -805,10 +806,9 @@ class ProjectStore:
     def _update_assignment(self, identifier, folder, section, workspace, ids, body):
         project = workspace['project']
         changes = body[section]
-        registration_only = False
 
         if section == 'synchronizer':
-            changes, registration_only = self._synchronizer_changes(project, changes, ids)
+            changes = self._synchronizer_changes(project, changes, ids)
             category = 'devices'
             profile_kind = 'profiles'
             assigned = changes.registrations
@@ -825,17 +825,30 @@ class ProjectStore:
         added = next_devices - current_devices
 
         if added and not self.demo:
-            self.inventory.snapshot(refresh=True)
-            fresh, fresh_ids = self._records(identifier, folder)
+            inventory = self.inventory.snapshot(refresh=True)
+            fresh, fresh_ids = self._records(
+                identifier, folder, inventory=inventory,
+            )
             if fresh['profileRevision'] != workspace['profileRevision']:
                 message = 'The profile library changed during discovery. Reopen the assignment.'
                 raise ProjectError(message, 409)
 
-            if any(not fresh_ids[category].get(key, {}).get('connected') for key in added):
-                message = 'Refresh and select a connected device before making a new assignment.'
-                raise ProjectError(message, 409)
+            for key in added:
+                discovered = fresh_ids[category].get(key)
+                if discovered is None or not discovered['connected']:
+                    message = (
+                        'Refresh and select a connected device '
+                        'before making a new assignment.'
+                    )
+                    raise ProjectError(message, 409)
 
-            workspace['opensync'][category] = fresh['opensync'][category]
+                selected = device_identity(category, ids[category][key])
+                if device_identity(category, discovered) != selected:
+                    message = (
+                        f'Device {key!r} changed during discovery. '
+                        'Refresh and select the device again.'
+                    )
+                    raise ProjectError(message, 409)
 
         retained = {(row.device_id, row.profile_id) for row in previous}
         archived = {
@@ -849,13 +862,7 @@ class ProjectStore:
                 raise ProjectError('Choose a current shared profile for a new assignment.')
 
         project[section] = changes
-        catalog = {**workspace['opensync'], 'profiles': list(ids['profiles'].values())}
-        remember_assignment(
-            project,
-            section,
-            catalog,
-            registration_only=registration_only,
-        )
+        remember_assignment(project, section, ids)
 
     def _synchronizer_changes(self, project, changes, ids):
         registration_only = isinstance(changes, dict) and changes.keys() == {
@@ -871,10 +878,9 @@ class ProjectStore:
 
             changes = {**current.as_record(), **changes}
 
-            frozen = project['setupRecords']
-            for profile in frozen.get('profiles', []):
-                if profile['id'] == changes['profileId']:
-                    ids['profiles'][profile['id']] = profile
+            # Membership edits keep the profiles saved with the channel plan.
+            for category in ('profiles', 'laserProfiles'):
+                for profile in project['setupRecords'].get(category, []):
+                    ids[category][profile['id']] = profile
 
-        assignment = read_synchronizer_assignment(changes, ids)
-        return assignment, registration_only
+        return read_synchronizer_assignment(changes, ids)

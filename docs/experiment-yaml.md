@@ -523,9 +523,12 @@ It uses the host acquisition lock and the workspace's indexed discovery
 adapters. On a fresh host it uses built-in discovery without initializing
 app data. Built-in discovery enumerates GenTL information with cameras
 closed and sends OpenSync only identification and its associated error query.
-If multiple cameras report the same device ID, discovery lists the ID
-as ambiguous and excludes those cameras from the inventory. A saved camera
-stays offline until the device ID, adapter, manufacturer and serial match.
+If multiple cameras or multiple synchronizers report the same device ID,
+discovery lists the ID as ambiguous. A new assignment requires the same
+device identity at selection and at Save. Both device types match on ID,
+adapter and serial. Cameras also match on manufacturer. If discovery
+reports a conflicting identity, the saved device appears offline and you
+can still edit and reopen its project routing.
 
 `opencapture serve --port 5107` starts the existing workspace.
 `opencapture` or `python -m opencapture` opens the workspace on the default port.

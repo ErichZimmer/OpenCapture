@@ -203,6 +203,56 @@ class CameraAdapterTests(unittest.TestCase):
         path = log.getvalue().split('Output directory: ')[-1].strip()
         self.check_images(Path(path))
 
+    def test_new_camera_must_match_the_identity_selected_before_save(self):
+        url, workspace = self.project()
+        folder = Path(workspace['projectPath'])
+        north = self.drivers['north']
+        south = self.drivers['south']
+        north_rows, _ = north.scan()
+        south_rows, _ = south.scan()
+        selected = {**north_rows[0], 'id': '0', 'serial': '456'}
+        assignment = {'slot': 'cam2', 'deviceId': '0', 'profileId': 'north'}
+        cameras = [*workspace['project']['cameras'], assignment]
+
+        def project_files():
+            return {
+                path: path.read_bytes() for path in folder.rglob('*.json')
+            }
+
+        original = project_files()
+        for adapter_swap in (True, False):
+            with (
+                self.subTest(adapter_swap=adapter_swap),
+                patch.object(north, 'scan') as scan_north,
+                patch.object(south, 'scan') as scan_south,
+            ):
+                scan_north.return_value = ([*north_rows, selected], [])
+                scan_south.return_value = (south_rows, [])
+                shown = self.json(self.client.get(url + '/devices'))
+                device = next(
+                    row for row in shown['opensync']['cameraDevices']
+                    if row['id'] == '0'
+                )
+                self.assertEqual(device['adapter'], 'north')
+
+                if adapter_swap:
+                    scan_north.return_value = (north_rows, [])
+                    scan_south.return_value = ([*south_rows, selected], [])
+                else:
+                    replacement = {**selected, 'serial': '789'}
+                    scan_north.return_value = ([*north_rows, replacement], [])
+
+                reply = self.client.put(url + '/cameras', json={
+                    'revision': shown['project']['revision'],
+                    'cameras': cameras,
+                })
+                self.assertEqual(reply.status_code, 409)
+                self.assertEqual(project_files(), original)
+                reopened = self.json(self.client.post(
+                    '/api/projects/open', json={'path': str(folder)},
+                ))
+                self.assertEqual(reopened['project'], workspace['project'])
+
     def test_conflicting_discovery_preserves_saved_camera(self):
         url, workspace = self.project()
         assignments = workspace['project']['cameras']

@@ -123,6 +123,101 @@ class SynchronizerContractTests(unittest.TestCase):
 
         return url, workspace
 
+    def replace_bench_timer(self):
+        source = Path(__file__).parent / 'fixtures' / 'bench_sync.py'
+        self.registry.install('replacement', source)
+        self.enterContext(
+            patch.object(self.vendor, 'scan', return_value=([], []))
+        )
+
+    def test_first_registration_rejects_a_replacement_adapter(self):
+        _, configured = self.create_project()
+        assignment = {
+            'deviceId': None,
+            'registrations': configured['project']['synchronizer']['registrations'],
+        }
+        workspace = self.response(self.client.post(
+            '/api/projects', json={'name': 'New bench'},
+        ))
+        folder = Path(workspace['projectPath'])
+        manifest = folder / 'project.json'
+        original = manifest.read_bytes()
+        url = '/api/projects/' + workspace['project']['id']
+        device, = workspace['opensync']['devices']
+        self.assertEqual(device['adapter'], 'bench')
+
+        self.replace_bench_timer()
+        reply = self.client.put(url + '/synchronizer', json={
+            'revision': workspace['project']['revision'],
+            'synchronizer': assignment,
+        })
+        self.assertEqual(reply.status_code, 409)
+        self.assertEqual(manifest.read_bytes(), original)
+        reopened = self.response(self.client.post(
+            '/api/projects/open', json={'path': str(folder)},
+        ))
+        self.assertEqual(reopened['project'], workspace['project'])
+
+    def test_registration_edit_uses_the_saved_profile_for_validation(self):
+        _, configured = self.create_project()
+        registrations = configured['project']['synchronizer']['registrations']
+        assignment = {'deviceId': None, 'registrations': registrations}
+        workspace = self.response(self.client.post(
+            '/api/projects', json={'name': 'Unrouted timers'},
+        ))
+        url = '/api/projects/' + workspace['project']['id']
+        saved = self.response(self.client.put(url + '/synchronizer', json={
+            'revision': workspace['project']['revision'],
+            'synchronizer': assignment,
+        }))
+
+        self.response(self.client.put('/api/profiles/profiles/bench-timer', json={
+            'revision': saved['profileRevision'],
+            'profile': {
+                'name': 'OpenSync timer',
+                'adapter': 'opensync',
+                'outputChannels': 2,
+                'externalGate': False,
+                'externalTrigger': False,
+            },
+        }))
+        edited = self.response(self.client.put(url + '/synchronizer', json={
+            'revision': saved['project']['revision'],
+            'synchronizer': assignment,
+        }))
+        reopened = self.response(self.client.post(
+            '/api/projects/open', json={'path': workspace['projectPath']},
+        ))
+        self.assertEqual(reopened['project'], edited['project'])
+        self.assertEqual(
+            reopened['project']['setupRecords'], saved['project']['setupRecords'],
+        )
+
+    def test_conflicting_synchronizer_allows_offline_routing_edits(self):
+        url, workspace = self.create_project()
+        self.replace_bench_timer()
+        refreshed = self.response(self.client.get(url + '/devices'))
+        device, = refreshed['opensync']['devices']
+        self.assertFalse(device['connected'])
+        self.assertEqual(device['adapter'], 'bench')
+        self.assertIn(device['id'], ' '.join(refreshed['inventoryIssues']))
+
+        assignment = workspace['project']['synchronizer']
+        assignment['outputs'][0:2] = ['unassigned', 'diode-1']
+        saved = self.response(self.client.put(url + '/synchronizer', json={
+            'revision': workspace['project']['revision'],
+            'synchronizer': assignment,
+        }))
+        reopened = self.response(self.client.post(
+            '/api/projects/open', json={'path': workspace['projectPath']},
+        ))
+        self.assertEqual(reopened['project'], saved['project'])
+        self.assertEqual(reopened['project']['synchronizer'], assignment)
+        self.assertEqual(
+            reopened['project']['setupRecords']['devices'],
+            workspace['project']['setupRecords']['devices'],
+        )
+
     def test_import_discover_register_and_send(self):
         self.enterContext(patch(
             'opencapture.acquisition.hardware.selected_camera',

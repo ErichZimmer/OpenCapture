@@ -191,6 +191,14 @@ def catalog_index(definitions):
     return ids
 
 
+def device_identity(category, device):
+    identity = (device['id'], device.get('adapter'))
+    if category == 'cameraDevices':
+        return (*identity, *camera_identity(device))
+
+    return (*identity, device.get('serial'))
+
+
 def workspace_catalog(saved, project, library, inventory, demo):
     result = dict(saved)
     used = profile_ids(project)
@@ -226,15 +234,13 @@ def workspace_catalog(saved, project, library, inventory, demo):
 
             connected = devices.get(identifier)
             if connected is not None:
-                if key != 'cameraDevices' or (
-                    row.get('adapter') == connected.get('adapter')
-                    and camera_identity(row) == camera_identity(connected)
-                ):
+                if device_identity(key, row) == device_identity(key, connected):
                     continue
 
+                kind = 'camera' if key == 'cameraDevices' else 'synchronizer'
                 issues.append(
-                    f'Discovered camera ID {identifier!r} conflicts with '
-                    'the saved camera identity. The assignment is offline.'
+                    f'Discovered {kind} ID {identifier!r} conflicts with '
+                    f'the saved {kind} identity. The assignment is offline.'
                 )
 
             devices[identifier] = {**row, 'connected': False}
@@ -256,7 +262,7 @@ def workspace_catalog(saved, project, library, inventory, demo):
     return result, issues
 
 
-def remember_assignment(project, section, catalog, *, registration_only=False):
+def remember_assignment(project, section, ids):
     saved = project['setupRecords']
     used = {**profile_ids(project), **device_ids(project)}
     kinds = (
@@ -266,8 +272,8 @@ def remember_assignment(project, section, catalog, *, registration_only=False):
     )
 
     for key in kinds:
-        records = {}
-        for row in catalog[key]:
+        records = []
+        for row in ids[key].values():
             if row['id'] not in used[key]:
                 continue
 
@@ -276,16 +282,8 @@ def remember_assignment(project, section, catalog, *, registration_only=False):
                 for field, value in row.items()
                 if field not in ('connected', 'archived')
             }
-            records[row['id']] = record
+            if key == 'cameraDevices':
+                record['defaultProfileId'] = None
+            records.append(record)
 
-        if key == 'cameraDevices':
-            for camera in records.values():
-                camera['defaultProfileId'] = None
-
-        if registration_only and key in PROFILE_TYPES:
-            # Registration-only edits preserve the profile used by the saved channel plan.
-            for row in saved.get(key, []):
-                if row['id'] in used[key]:
-                    records[row['id']] = row
-
-        saved[key] = list(records.values())
+        saved[key] = records
