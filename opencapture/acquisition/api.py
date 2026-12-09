@@ -52,7 +52,7 @@ class IdleApply:
         self.commands = []
 
     def program(self, factory, plan, demo, connect_deadline):
-        selector = plan['opensync']['device']
+        selector = plan['synchronizer']['device']
         try:
             if demo:
                 self.devices = factory(selector)
@@ -234,7 +234,7 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
         if demo:
             return SimulatedDevices
 
-        sync = plan['opensync']
+        sync = plan['synchronizer']
         adapter = selected_synchronizer(sync['profile']['adapter'], registry)
         adapter.validate_selector(sync['device'])
         return partial(HardwareDevices, adapter_class=adapter, registry=registry)
@@ -276,7 +276,7 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
         sequence = plan['sequence']
         return jsonify(
             revision=saved['revision'],
-            outputs=plan['opensync']['outputs'],
+            outputs=plan['synchronizer']['outputs'],
             functions=catalog['outputFunctions'],
             clock_params=sequence['clock_params'],
             pulse_params=sequence['pulse_params'],
@@ -314,7 +314,7 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
                 camera_profiles=library['cameraProfiles'],
             ).as_dict()
 
-            sync = plan['opensync']
+            sync = plan['synchronizer']
             timing = {
                 'revision': body['revision'],
                 'adapter': sync['profile']['adapter'],
@@ -325,7 +325,7 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
             write_record(safe_child(folder, 'synchronizer-timing.json'), timing)
 
         result = {'source': source, 'ready': False, 'commands': []}
-        if plan['opensync']['laser_profile']['kind'] == 'diode':
+        if plan['synchronizer']['laser_profile']['kind'] == 'diode':
             events = plan['sequence']['events_per_sample']
             width = next(e['illumination_duration_us'] for e in events if e['illumination_output'])
             result['illumination'] = (

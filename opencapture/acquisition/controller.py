@@ -1249,7 +1249,7 @@ class _Run:
             self.writer_closing = False
 
     def open_devices(self):
-        selector = self.document['opensync']['device']
+        selector = self.document['synchronizer']['device']
         factory = self.controller.device_factory
         if self.controller.capture_source != 'hardware':
             self.devices = factory(selector)

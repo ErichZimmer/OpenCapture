@@ -178,8 +178,14 @@ async function openDialog(name, trigger, summary) {
             return latest;
         }
 
-        async function save(section, draft) {
-            const saved = await saveProjectSection(current.project, section, draft, current.profileRevision);
+        async function save(section, draft, selectedIdentities) {
+            const saved = await saveProjectSection(
+                current.project,
+                section,
+                draft,
+                current.profileRevision,
+                selectedIdentities
+            );
             displayProject(saved);
         }
 

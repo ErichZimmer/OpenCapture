@@ -345,11 +345,11 @@ class AcquisitionTests(unittest.TestCase):
         self.document['capture']['samples'] = 2
         camera = copy.deepcopy(self.document['cameras'][0])
         self.document['cameras'].append({**camera, 'alias': 'cam0', 'serial': '42'})
-        self.document['opensync']['outputs'][2] = 'camera-0'
+        self.document['synchronizer']['outputs'][2] = 'camera-0'
 
         self.run_id = str(uuid4())
         self.lock = self.root / 'capture.lock'
-        self.sync = SimulatedDevices('COM7', clock=lambda: self.elapsed)
+        self.sync = SimulatedDevices(self.document['synchronizer']['device'], clock=lambda: self.elapsed)
         self.devices = Mock(wraps=self.sync)
         self.devices.open_camera.side_effect = self.open_camera
         self.streams = {}
@@ -521,7 +521,7 @@ class AcquisitionTests(unittest.TestCase):
 
     def test_camera_removal_with_a_completed_grab_on_the_host(self):
         self.document['cameras'].pop()
-        self.document['opensync']['outputs'][2] = 'unassigned'
+        self.document['synchronizer']['outputs'][2] = 'unassigned'
 
         def remove_after_exposure(camera, stream):
             def disconnect_after_transfer(**options):
@@ -544,10 +544,10 @@ class AcquisitionTests(unittest.TestCase):
 
     def capture_buffered_exposure(self, status, *, delivery_time=0.050):
         self.controller.capture_source = 'hardware'
-        self.document['opensync']['device'] = 'opensync:fixture'
+        self.document['synchronizer']['device'] = 'opensync:fixture'
         self.document['capture'].update(samples=1, repetition_frequency_hz=1)
         self.document['cameras'] = self.document['cameras'][:1]
-        self.document['opensync']['outputs'][2] = 'unassigned'
+        self.document['synchronizer']['outputs'][2] = 'unassigned'
 
         self.devices.transcript = []
         self.devices.diagnostics = {}
@@ -1017,14 +1017,14 @@ class AcquisitionTests(unittest.TestCase):
 
     def hardware_timing(self, **settings):
         for camera in self.document['cameras']:
-            camera['profile']['minInterframeUs'] = 99_700
+            camera['profile']['timingByDepth']['Mono8']['minInterframeUs'] = 99_700
 
         self.document['capture'].update(
             timing='hardware',
             interframe_us=100_000,
             **settings,
         )
-        self.document['opensync']['trigger'] = ['rising']
+        self.document['synchronizer']['trigger'] = ['rising']
 
     def test_stop_during_external_trigger_delay_saves_no_frames(self):
         self.hardware_timing(trigger_delay_us=1_000_000)
@@ -1101,9 +1101,9 @@ class AcquisitionTests(unittest.TestCase):
         late.close()
 
     def test_flashlamp_pair_waits_for_light_after_last_ttl_edge(self):
-        laser = read_record(SAMPLES / 'opensync.json')['laserProfiles'][0]
+        laser = read_record(SAMPLES / 'catalog.json')['laserProfiles'][0]
         laser['oscillators'][1]['qSwitchToLightDelayUs'] = 80
-        self.document['opensync'].update(
+        self.document['synchronizer'].update(
             laser_profile=laser,
             outputs=[
                 'flashlamp-1', 'q-switch-1', 'flashlamp-2', 'q-switch-2',
@@ -1113,7 +1113,8 @@ class AcquisitionTests(unittest.TestCase):
         self.document['capture'].update(samples=1, interframe_us=60)
         for camera in self.document['cameras']:
             camera['exposure_us'] = 100
-            camera['profile'].update(triggerDelayUs=20, minInterframeUs=60)
+            camera['profile']['triggerDelayUs'] = 20
+            camera['profile']['timingByDepth']['Mono8']['minInterframeUs'] = 60
 
         self.sync.program(self.plan().as_dict())
         self.sync.start()
@@ -1137,14 +1138,14 @@ class AcquisitionTests(unittest.TestCase):
         )
         for camera in self.document['cameras']:
             camera['exposure_us'] = 750_000
-        self.document['opensync']['laser_profile']['minDurationUs'] = 10_000
+        self.document['synchronizer']['laser_profile']['minDurationUs'] = 10_000
 
         for timing in ('free_run', 'hardware'):
             with self.subTest(timing=timing):
                 self.elapsed = 0
                 if timing == 'hardware':
                     self.document['capture'].update(timing=timing, repetition_frequency_hz=None)
-                    self.document['opensync']['trigger'] = ['rising']
+                    self.document['synchronizer']['trigger'] = ['rising']
 
                 self.sync.program(self.plan().as_dict())
                 self.sync.start()
@@ -1337,7 +1338,7 @@ class AcquisitionTests(unittest.TestCase):
     def test_pre_arm_frame_does_not_count_as_a_physical_start(self):
         self.document['capture'].update(start='physical', samples=1)
         self.document['cameras'].pop()
-        self.document['opensync']['outputs'][2] = 'unassigned'
+        self.document['synchronizer']['outputs'][2] = 'unassigned'
         self.devices.status.side_effect = lambda: 'IDLE'
         self.devices.arm_sequence = Mock()
         delivered = False
@@ -1682,7 +1683,7 @@ class AcquisitionTests(unittest.TestCase):
     def test_fast_camera_writes_while_peer_is_still_waiting(self):
         self.document['capture'].update(samples=12, interframe_us=20_000)
         for camera in self.document['cameras']:
-            camera['profile']['minInterframeUs'] = 19_700
+            camera['profile']['timingByDepth']['Mono8']['minInterframeUs'] = 19_700
 
         observed = []
         deadline = time.monotonic() + 10
@@ -1848,7 +1849,7 @@ class AcquisitionTests(unittest.TestCase):
     def test_stop_after_first_indexed_frame_preserves_the_partial_pair(self):
         self.document['capture']['interframe_us'] = 50_000
         for camera in self.document['cameras']:
-            camera['profile']['minInterframeUs'] = 49_700
+            camera['profile']['timingByDepth']['Mono8']['minInterframeUs'] = 49_700
 
         observed = []
         deadline = time.monotonic() + 10
@@ -2207,7 +2208,7 @@ class AcquisitionTests(unittest.TestCase):
             return read() if camera.finishing else None
 
         self.document['cameras'].pop()
-        self.document['opensync']['outputs'][2] = 'unassigned'
+        self.document['synchronizer']['outputs'][2] = 'unassigned'
         self.document['capture'].update(mode='single_exposure', samples=12)
         self.reads['cam7'] = backlog
         self.pause = wait_for_capacity
@@ -2236,7 +2237,7 @@ class AcquisitionTests(unittest.TestCase):
 
     def test_stop_with_slow_writer_preserves_buffer_after_counter_failure(self):
         self.document['cameras'].pop()
-        self.document['opensync']['outputs'][2] = 'unassigned'
+        self.document['synchronizer']['outputs'][2] = 'unassigned'
         cutoff = Mock()
 
         def buffered_camera(camera, stream):
@@ -2292,7 +2293,7 @@ class AcquisitionTests(unittest.TestCase):
 
     def check_unsolicited_frames(self, samples, stop_early=False):
         self.document['cameras'].pop()
-        self.document['opensync']['outputs'][2] = 'unassigned'
+        self.document['synchronizer']['outputs'][2] = 'unassigned'
         self.document['capture'].update(mode='single_exposure', samples=samples)
         written = self.processes.Semaphore(0)
         permitted = 0
@@ -2815,7 +2816,7 @@ class AcquisitionTests(unittest.TestCase):
 
     def test_frame_start_empty_poll_straddles_transfer_grace(self):
         self.document['cameras'].pop()
-        self.document['opensync']['outputs'][2] = 'unassigned'
+        self.document['synchronizer']['outputs'][2] = 'unassigned'
         empty_polls = []
 
         def open_stream(assignment):
@@ -3201,7 +3202,7 @@ class AcquisitionTests(unittest.TestCase):
 
     def test_physical_trigger_between_arms_keeps_global_exposure_roles(self):
         for camera in self.document['cameras']:
-            camera['profile']['minInterframeUs'] = 99_700
+            camera['profile']['timingByDepth']['Mono8']['minInterframeUs'] = 99_700
 
         def open_camera(assignment):
             if self.streams:
@@ -3425,7 +3426,7 @@ class AcquisitionTests(unittest.TestCase):
             with self.subTest(timing=timing):
                 if timing == 'hardware':
                     self.document['capture'].update(timing=timing, repetition_frequency_hz=None)
-                    self.document['opensync']['trigger'] = ['rising']
+                    self.document['synchronizer']['trigger'] = ['rising']
 
                 self.run_id = str(uuid4())
                 self.elapsed = 0
@@ -3439,12 +3440,12 @@ class AcquisitionTests(unittest.TestCase):
                 self.assertTrue(all(row['exposure_role'] == '' for row in rows))
 
     def test_stop_while_first_autocorrelation_pulse_is_still_active(self):
-        laser = read_record(SAMPLES / 'opensync.json')['laserProfiles'][0]
+        laser = read_record(SAMPLES / 'catalog.json')['laserProfiles'][0]
         laser['oscillators'][0]['qSwitchWidthUs'] = 200_000
         laser['oscillators'][1]['qSwitchWidthUs'] = 1_000
         for oscillator in laser['oscillators']:
             oscillator.update(fullPowerDelayUs=0, lowPowerDelayUs=0)
-        self.document['opensync'].update(
+        self.document['synchronizer'].update(
             laser_profile=laser,
             outputs=[
                 'flashlamp-1',
@@ -3476,7 +3477,7 @@ class AcquisitionTests(unittest.TestCase):
             with self.subTest(timing=timing):
                 if timing == 'hardware':
                     self.document['capture'].update(timing=timing, repetition_frequency_hz=None)
-                    self.document['opensync']['trigger'] = ['rising']
+                    self.document['synchronizer']['trigger'] = ['rising']
 
                 self.run_id = str(uuid4())
                 self.elapsed = 0
@@ -3492,7 +3493,8 @@ class AcquisitionTests(unittest.TestCase):
 
     def test_stop_after_camera_edge_before_delayed_light(self):
         for camera in self.document['cameras']:
-            camera['profile'].update(triggerDelayUs=100_000, minInterframeUs=399_700)
+            camera['profile']['triggerDelayUs'] = 100_000
+            camera['profile']['timingByDepth']['Mono8']['minInterframeUs'] = 399_700
 
         def before_final_light():
             if self.sync.edges == self.sync.total and self.elapsed >= stop_at:
@@ -3506,7 +3508,7 @@ class AcquisitionTests(unittest.TestCase):
                 with self.subTest(mode=mode, timing=timing):
                     hardware = timing == 'hardware'
                     trigger = 'rising' if hardware else 'disabled'
-                    self.document['opensync']['trigger'] = [trigger]
+                    self.document['synchronizer']['trigger'] = [trigger]
                     self.document['capture'].update(
                         mode=mode,
                         samples=1,

@@ -30,7 +30,6 @@ class ProjectAPITests(unittest.TestCase):
         self.folder = self.root / "jet-experiment"
 
     def test_assignment_survives_restart_and_catalog_is_unchanged(self):
-        original_catalog = (self.folder / "opensync.json").read_bytes()
         created = self.client.put(
             '/api/profiles/laserProfiles/test-diode',
             json={
@@ -42,7 +41,7 @@ class ProjectAPITests(unittest.TestCase):
 
         project = self.client.get(self.url).get_json()["project"]
         assignment = project["synchronizer"]
-        assignment.update(deviceId="sync-spare", profileId="sync-standard", laserProfileId="test-diode")
+        assignment.update(deviceId="opensync:SYNC002", profileId="sync-standard", laserProfileId="test-diode")
         assignment["outputs"][7] = "diode-1"
         assignment["trigger"] = "rising"
         assignment.update(
@@ -63,7 +62,7 @@ class ProjectAPITests(unittest.TestCase):
         restarted = create_app(self.root).test_client()
         self.assertEqual(restarted.get(self.url).get_json()["project"], saved)
         self.assertEqual(json.loads((self.folder / "project.json").read_text("utf-8")), saved)
-        self.assertEqual((self.folder / "opensync.json").read_bytes(), original_catalog)
+        self.assertFalse((self.folder / "opensync.json").exists())
 
     def test_creation_retry_after_restart_returns_the_original_project_without_overwriting_edits(self):
         intent = {"creationId": "8ab74476-b90d-492d-baf1-08e86253588d", "name": "Flow test", "notes": "first"}
@@ -113,47 +112,20 @@ class ProjectAPITests(unittest.TestCase):
         self.assertEqual(first[1], retry[1])
         self.assertEqual(len(list(self.root.glob("p-*"))), 1)
 
-    def test_acquisition_save_upgrades_a_legacy_project_on_write(self):
+    def test_missing_acquisition_rejects_save_without_rewriting(self):
         path = self.folder / 'project.json'
         legacy = json.loads(path.read_text(encoding='utf-8'))
         defaults = legacy.pop('acquisition')
         path.write_text(json.dumps(legacy), encoding='utf-8')
         before = path.read_bytes()
 
-        loaded = self.client.get(self.url)
-        self.assertEqual(loaded.status_code, 200)
-        self.assertNotIn('acquisition', loaded.get_json()['project'])
-        self.assertEqual(path.read_bytes(), before)
-
-        settings = {
-            **defaults,
-            'interframeUs': 440,
-            'start': 'physical',
-            'triggerMode': 'triggered',
-            'triggerSkips': 0,
-            'triggerDelayUs': 13.5,
-            'mode': 'autocorrelation',
-            'saveTiffs': False,
-            'sendLive': True,
-        }
+        self.assertEqual(self.client.get(self.url).status_code, 409)
         saved = self.client.put(
             self.url + '/acquisition',
-            json={
-                'revision': legacy['revision'],
-                'acquisition': settings,
-            },
+            json={'revision': legacy['revision'], 'acquisition': defaults},
         )
-        expected = {
-            **legacy,
-            'revision': legacy['revision'] + 1,
-            'acquisition': {**settings, 'sendLive': False},
-        }
-
-        self.assertEqual(saved.status_code, 200, saved.get_json())
-        self.assertEqual(saved.get_json()['project'], expected)
-        self.assertEqual(json.loads(path.read_text(encoding='utf-8')), expected)
-        restarted = create_app(self.root).test_client()
-        self.assertEqual(restarted.get(self.url).get_json()['project'], expected)
+        self.assertEqual(saved.status_code, 409)
+        self.assertEqual(path.read_bytes(), before)
 
     def test_offline_acquisition_save_is_local_to_the_open_project(self):
         other = self.folder / 'project.json'
@@ -277,8 +249,8 @@ class ProjectAPITests(unittest.TestCase):
         original = (self.folder / "project.json").read_bytes()
         invalid_changes = [
             {"deviceId": "COM7"}, {"profileId": "OpenSync"}, {"laserProfileId": "missing"},
-            {"deviceId": "sync-port-3", "profileId": "sync-standard"}, {"registrations": []},
-            {"registrations": [{"deviceId": "sync-main", "profileId": "absent"}]},
+            {"deviceId": "opensync:SYNC003", "profileId": "sync-standard"}, {"registrations": []},
+            {"registrations": [{"deviceId": "opensync:SYNC001", "profileId": "absent"}]},
             {"outputs": ["unassigned"] * 7}, {"outputs": ["unknown"] * 8},
             {"trigger": 1}, {"gate": ["active-high"]},
         ]
@@ -295,8 +267,8 @@ class ProjectAPITests(unittest.TestCase):
     def test_registering_sample_device_and_assigning_it_is_one_save(self):
         project = self.client.get(self.url).get_json()["project"]
         assignment = project["synchronizer"]
-        assignment["registrations"].append({"deviceId": "sync-port-3", "profileId": "sync-standard"})
-        assignment.update(deviceId="sync-port-3", profileId="sync-standard")
+        assignment["registrations"].append({"deviceId": "opensync:SYNC003", "profileId": "sync-standard"})
+        assignment.update(deviceId="opensync:SYNC003", profileId="sync-standard")
 
         saved = self.client.put(self.url + "/synchronizer", json={
             "revision": project["revision"], "synchronizer": assignment,
@@ -305,11 +277,6 @@ class ProjectAPITests(unittest.TestCase):
         self.assertEqual(self.client.get(self.url).get_json()["project"]["synchronizer"], assignment)
 
     def test_unregister_preserves_routing_and_can_remove_the_last_device(self):
-        catalog_path = self.folder / "opensync.json"
-        catalog = json.loads(catalog_path.read_bytes())
-        catalog["profiles"][0]["triggerChannels"] = 2
-        catalog_path.write_text(json.dumps(catalog), encoding="utf-8")
-        original_catalog = catalog_path.read_bytes()
         project = self.client.get(self.url).get_json()["project"]
         original = project["synchronizer"]
         main, spare = original["registrations"]
@@ -336,15 +303,13 @@ class ProjectAPITests(unittest.TestCase):
         reopened = create_app(self.root).test_client().get(self.url).get_json()["project"]
         self.assertEqual(reopened["synchronizer"], {**original, "deviceId": None, "registrations": []})
         self.assertEqual(reopened["cameras"], project["cameras"])
-        self.assertEqual(catalog_path.read_bytes(), original_catalog)
 
-    def test_damaged_external_profile_is_reported_without_changing_either_file(self):
-        path = self.folder / "opensync.json"
+    def test_damaged_saved_profile_is_reported_without_changing_project(self):
+        path = self.folder / "project.json"
         definitions = json.loads(path.read_text("utf-8"))
-        del definitions["laserProfiles"][0]["oscillators"]
+        del definitions["setupRecords"]["laserProfiles"][0]["oscillators"]
         path.write_text(json.dumps(definitions), encoding="utf-8")
         original_project = (self.folder / "project.json").read_bytes()
-        original_catalog = path.read_bytes()
 
         listing = self.client.get("/api/projects")
         self.assertEqual(listing.status_code, 200)
@@ -356,7 +321,6 @@ class ProjectAPITests(unittest.TestCase):
         write = self.client.put(self.url + "/settings", json={"settings": {"notes": "draft"}, "revision": 1})
         self.assertEqual(write.status_code, 409)
         self.assertEqual((self.folder / "project.json").read_bytes(), original_project)
-        self.assertEqual(path.read_bytes(), original_catalog)
 
     def test_one_unreadable_project_does_not_hide_the_other_projects(self):
         broken = self.folder / "project.json"
@@ -405,71 +369,24 @@ class ProjectAPITests(unittest.TestCase):
         self.assertEqual(path.stat().st_size, limit)
         self.assertEqual(self.client.get(self.url).get_json()["project"], saved.get_json()["project"])
 
-    def test_profile_channel_counts_validate_assignments_and_preserve_legacy_inputs(self):
-        path = self.folder / "opensync.json"
-        catalog = json.loads(path.read_text("utf-8"))
-        catalog["profiles"][0].update(triggerChannels=0, gateChannels=2)
-        path.write_text(json.dumps(catalog), encoding="utf-8")
+    def test_saved_input_counts_are_rejected_without_writes(self):
+        path = self.folder / 'project.json'
+        project = json.loads(path.read_bytes())
+        profile = project['setupRecords']['profiles'][0]
+        profile['triggerChannels'] = 1
+        path.write_text(json.dumps(project), encoding='utf-8')
+        before = path.read_bytes()
 
-        loaded = self.client.get(self.url)
-        self.assertEqual(loaded.status_code, 200)
-        project = loaded.get_json()["project"]
-        legacy = project["synchronizer"]
-        edited = self.client.put(self.url + "/settings", json={"revision": project["revision"], "settings": {"notes": "edit"}})
-        self.assertEqual(edited.status_code, 200)
-        self.assertEqual(edited.get_json()["project"]["synchronizer"], legacy)
-        revision = edited.get_json()["project"]["revision"]
+        self.assertEqual(self.client.get(self.url).status_code, 409)
+        response = self.client.put(self.url + '/settings', json={
+            'revision': project['revision'], 'settings': {'notes': 'test'},
+        })
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(path.read_bytes(), before)
 
-        for trigger, gate in (("disabled", ["active-high", "disabled"]), ([], "disabled"),
-                              (["rising"], ["active-high", "disabled"]), ([], ["active-high"]),
-                              ([], ["active-high", "unrecognized"])):
-            with self.subTest(trigger=trigger, gate=gate):
-                assignment = {**legacy, "trigger": trigger, "gate": gate}
-                bad = self.client.put(self.url + "/synchronizer", json={"revision": revision, "synchronizer": assignment})
-                self.assertEqual(bad.status_code, 422)
-
-        assignment = {**legacy, "trigger": [], "gate": ["active-low", "disabled"]}
-        saved = self.client.put(self.url + "/synchronizer", json={"revision": revision, "synchronizer": assignment})
-        self.assertEqual(saved.status_code, 200)
-        reopened = create_app(self.root).test_client().get(self.url)
-        self.assertEqual(reopened.get_json()["project"]["synchronizer"], assignment)
-
-    def test_camera_routes_are_bounded_without_rewriting_legacy_catalogs(self):
-        catalog_path = self.folder / 'opensync.json'
-        catalog = json.loads(catalog_path.read_text(encoding='utf-8'))
-        catalog['outputFunctions'].extend(
-            {'id': f'camera-{index}', 'name': f'cam{index}'}
-            for index in range(8, 12)
-        )
-        catalog['outputFunctions'].extend(
-            [
-                {'id': 'lab/monitor', 'name': 'Bench monitor'},
-                {'id': 'camera-illuminator', 'name': 'Camera illuminator'},
-            ]
-        )
-        catalog_path.write_text(json.dumps(catalog), encoding='utf-8')
-        original_catalog = catalog_path.read_bytes()
+    def test_camera_routes_are_bounded(self):
         project_path = self.folder / 'project.json'
-        original_project = project_path.read_bytes()
-
-        loaded = self.client.get(self.url)
-        self.assertEqual(loaded.status_code, 200)
-        workspace = loaded.get_json()
-        functions = workspace['opensync']['outputFunctions']
-        expected = [
-            function
-            for function in catalog['outputFunctions']
-            if function['id'] not in {
-                'camera-8',
-                'camera-9',
-                'camera-10',
-                'camera-11',
-            }
-        ]
-        self.assertEqual(functions, expected)
-        self.assertEqual(project_path.read_bytes(), original_project)
-        self.assertEqual(catalog_path.read_bytes(), original_catalog)
-
+        workspace = self.client.get(self.url).get_json()
         project = workspace['project']
         routes = [f'camera-{index}' for index in range(8)]
         assignment = {**project['synchronizer'], 'outputs': routes}
@@ -500,62 +417,21 @@ class ProjectAPITests(unittest.TestCase):
                 self.assertEqual(rejected.status_code, 422)
                 self.assertEqual(project_path.read_bytes(), original_project)
 
-        assignment['outputs'] = [
-            'unassigned',
-            'flashlamp-1',
-            'q-switch-1',
-            'flashlamp-2',
-            'q-switch-2',
-            'diode-1',
-            'lab/monitor',
-            'camera-illuminator',
-        ]
-        response = self.client.put(
-            self.url + '/synchronizer',
-            json={
-                'revision': saved['revision'],
-                'synchronizer': assignment,
-            },
-        )
-        self.assertEqual(response.status_code, 200, response.get_json())
-        reopened = create_app(self.root).test_client().get(self.url)
-        self.assertEqual(
-            reopened.get_json()['project']['synchronizer'],
-            assignment,
-        )
-        self.assertEqual(catalog_path.read_bytes(), original_catalog)
-
-    def test_catalog_channel_counts_are_bounded_before_the_dialog_renders(self):
-        path = self.folder / "opensync.json"
-        catalog = json.loads(path.read_text("utf-8"))
-        spare = {**catalog['profiles'][0], 'id': 'test-spare'}
-        catalog['profiles'].append(spare)
-        for key in ("outputChannels", "triggerChannels", "gateChannels"):
-            with self.subTest(key=key):
-                original = spare[key]
-                spare[key] = 256
-                path.write_text(json.dumps(catalog), encoding="utf-8")
-                self.assertEqual(self.client.get(self.url).status_code, 200)
-
-                spare[key] = 257
-                path.write_text(json.dumps(catalog), encoding="utf-8")
-                response = self.client.get(self.url)
-                self.assertEqual(response.status_code, 409)
-                self.assertIn("256", response.get_json()["error"])
-                spare[key] = original
+    def test_catalog_output_count_is_bounded(self):
+        path = self.folder / 'project.json'
+        project = json.loads(path.read_bytes())
+        profile = project['setupRecords']['profiles'][0]
+        profile['outputChannels'] = 257
+        path.write_text(json.dumps(project), encoding='utf-8')
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 409)
+        self.assertIn('256', response.get_json()['error'])
 
     def test_large_valid_assignment_round_trips_and_oversized_http_body_is_rejected(self):
         project_path = self.folder / "project.json"
-        catalog_path = self.folder / "opensync.json"
-        project = json.loads(project_path.read_text("utf-8"))
-        catalog = json.loads(catalog_path.read_text("utf-8"))
-        profile = next(item for item in catalog["profiles"] if item["id"] == project["synchronizer"]["profileId"])
-        profile.update(outputChannels=256, triggerChannels=256, gateChannels=256)
-        for kind, field in (("output", "outputs"), ("trigger", "trigger"), ("gate", "gate")):
-            identifier = "lab.example/" + "namespaced-channel/" * 10 + kind
-            catalog[kind + "Functions"].append({"id": identifier, "name": "Lab " + kind})
-            project["synchronizer"][field] = [identifier] * 256
-        catalog_path.write_text(json.dumps(catalog, indent=2), encoding="utf-8")
+        project = json.loads(project_path.read_bytes())
+        project['setupRecords']['profiles'][0]['outputChannels'] = 256
+        project['synchronizer']['outputs'] = ['camera-0'] * 256
         project_path.write_text(json.dumps(project, indent=2), encoding="utf-8")
 
         loaded = self.client.get(self.url)
@@ -564,7 +440,6 @@ class ProjectAPITests(unittest.TestCase):
         assignment["outputs"][-1] = "unassigned"
         payload = {"revision": project["revision"], "synchronizer": assignment}
         wire = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-        self.assertGreater(len(wire), 128 * 1024)
         self.assertLess(len(wire), 1024 * 1024)
         result = self.client.put(self.url + "/synchronizer", data=wire, content_type="application/json")
         self.assertEqual(result.status_code, 200)
@@ -716,8 +591,8 @@ class ProjectAPITests(unittest.TestCase):
         self.assertEqual(renamed["name"], "New title")
 
         cameras = [
-            {"deviceId": "camera-device-02", "profileId": "camera-a2a1920-160umbas", "slot": "cam1"},
-            {"deviceId": "camera-device-07", "profileId": "camera-a2a1920-160umbas", "slot": "cam7"},
+            {"deviceId": "gentl-cti:demo:fixture.cti:USB3:40192002:Basler:40192002", "profileId": "camera-a2a1920-160umbas", "slot": "cam1"},
+            {"deviceId": "gentl-cti:demo:fixture.cti:USB3:40192007:Basler:40192007", "profileId": "camera-a2a1920-160umbas", "slot": "cam7"},
         ]
         saved = self.client.put(url + "/cameras", json={"revision": renamed["revision"], "cameras": cameras})
         self.assertEqual(saved.status_code, 200)

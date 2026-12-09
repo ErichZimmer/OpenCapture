@@ -9,7 +9,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from opencapture.adapters.discovery import DeviceInventory, scan_genicam, scan_opensync
+from fixtures.assignments import assignment_request
+from opencapture.adapters.discovery import DeviceInventory, scan_genicam
+from opencapture.adapters.opensync import scan_opensync
 from opencapture.app import create_app
 from opencapture.experiment import resolve_acquisition
 from opencapture.profiles.library import ProfileLibrary
@@ -50,15 +52,15 @@ class SetupTests(unittest.TestCase):
             'exposureJitterUs': 0.25,
             'blindTimeUs': 30,
         }
-        legacy = {
+        measured = {
             'name': 'Measured camera',
             'adapter': 'genicam',
             'triggerDelayUs': 20,
-            'minInterframeUs': 60,
-            'maxFrameRateHz': 60,
+            'bitDepths': ['Mono8'],
+            'timingByDepth': {'Mono8': {'minInterframeUs': 60, 'maxFrameRateHz': 60}},
             **margins,
         }
-        saved = self.profile('cameraProfiles', 'measured', legacy)
+        saved = self.profile('cameraProfiles', 'measured', measured)
         document = experiment_document()
         document['capture'].update(interframe_us=80, diode_pulse_duration_us=20)
         camera = document['cameras'][0]
@@ -93,8 +95,8 @@ class SetupTests(unittest.TestCase):
             'name': 'Second timer',
             'adapter': 'opensync',
             'outputChannels': 8,
-            'triggerChannels': 1,
-            'gateChannels': 1,
+            'externalTrigger': True,
+            'externalGate': True,
             'minInternalRateHz': 7,
             'maxExternalRateHz': 4,
         }
@@ -159,7 +161,7 @@ class SetupTests(unittest.TestCase):
         models = ['acA2500-60um', 'a2A1920-160umBAS', 'Unconfigured camera']
         self.detected['cameraDevices'] = [
             {
-                'id': f'gentl:Basler:{serial}',
+                'id': f'gentl-cti:bench:fixture.cti:USB3:{serial}:Basler:{serial}',
                 'name': f'Basler {model}',
                 'model': model,
                 'serial': str(serial),
@@ -200,8 +202,8 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(sync['name'], 'OpenSync')
         self.assertEqual(sync['adapter'], 'opensync')
         self.assertEqual(
-            [sync[key] for key in ('outputChannels', 'triggerChannels', 'gateChannels')],
-            [8, 1, 1],
+            [sync[key] for key in ('outputChannels', 'externalTrigger', 'externalGate')],
+            [8, True, True],
         )
         self.assertEqual(library['laserProfiles'], [])
 
@@ -275,22 +277,36 @@ class SetupTests(unittest.TestCase):
         self.assertTrue((self.base / "profiles/profiles-manifest.json").is_file())
 
     def test_assign_refresh_disconnect_restart_and_unregister(self):
-        camera = {"id": "gentl:Basler:ABC", "connected": True, "serial": "ABC", "model": "ace-test",
+        camera = {"id": "gentl-cti:bench:fixture.cti:USB3:ABC:Basler:ABC", "connected": True, "serial": "ABC", "model": "ace-test",
                   "name": "Basler ace-test", "connection": "USB3", "port": "USB3"}
-        sync = {"id": "opensync:XYZ", "connected": True, "serial": "XYZ", "name": "OpenSync", "port": "COM42"}
+        sync = {"id": "opensync:XYZ", "adapter": "opensync", "connected": True, "serial": "XYZ", "name": "OpenSync", "port": "COM42"}
         self.detected.update(cameraDevices=[camera], devices=[sync])
-        self.profile("cameraProfiles", "camera-test", {"name": "ace-test", "adapter": "GenICam", "minExposureUs": 30})
-        library = self.profile("profiles", "sync-test", {"name": "Bench", "adapter": "OpenSync", "outputChannels": 2,
-                                                         "triggerChannels": 0, "gateChannels": 1})
+        camera_profile = {
+            'name': 'ace-test',
+            'adapter': 'genicam',
+            'bitDepths': ['Mono8'],
+            'timingByDepth': {
+                'Mono8': {'minInterframeUs': 60, 'maxFrameRateHz': 60},
+            },
+            'minExposureUs': 30,
+        }
+        self.profile('cameraProfiles', 'camera-test', camera_profile)
+        library = self.profile("profiles", "sync-test", {"name": "Bench", "adapter": "opensync", "outputChannels": 2,
+                                                         "externalTrigger": False, "externalGate": True})
         workspace = self.create()
         url = "/api/projects/" + workspace["project"]["id"]
         self.assertEqual(workspace["opensync"]["cameraDevices"][0]["defaultProfileId"], "camera-test")
         cameras = [{"deviceId": camera["id"], "profileId": "camera-test", "slot": "cam0"}]
-        self.ok(self.client.put(url + "/cameras", json={"revision": 1, "cameras": cameras, "profileRevision": library["revision"]}))
+        payload = assignment_request(workspace, 'cameras', cameras)
+        payload['profileRevision'] = library['revision']
+        workspace = self.ok(self.client.put(url + '/cameras', json=payload))
         assignment = {"deviceId": sync["id"], "profileId": "sync-test", "laserProfileId": None,
-                      "outputs": ["camera-0", "unassigned"], "trigger": [], "gate": "disabled",
+                      "outputs": ["camera-0", "unassigned"], "trigger": "disabled", "gate": "disabled",
                       "registrations": [{"deviceId": sync["id"], "profileId": "sync-test"}]}
-        self.ok(self.client.put(url + "/synchronizer", json={"revision": 2, "synchronizer": assignment}))
+        self.ok(self.client.put(
+            url + '/synchronizer',
+            json=assignment_request(workspace, 'synchronizer', assignment),
+        ))
         self.detected["devices"][0]["port"] = "COM18"
         changed = self.ok(self.client.get(url + "/devices"))
         self.assertEqual(changed["opensync"]["devices"][0]["port"], "COM18")
@@ -311,7 +327,7 @@ class SetupTests(unittest.TestCase):
     def test_eight_camera_slots_with_more_discovered_devices(self):
         self.detected['cameraDevices'] = [
             {
-                'id': f'gentl:Basler:A{index}',
+                'id': f'gentl-cti:bench:fixture.cti:USB3:A{index}:Basler:A{index}',
                 'name': 'Basler ace-test',
                 'model': 'ace-test',
                 'serial': f'A{index}',
@@ -338,10 +354,7 @@ class SetupTests(unittest.TestCase):
         ]
         response = self.client.put(
             url + '/cameras',
-            json={
-                'revision': project['revision'],
-                'cameras': cameras,
-            },
+            json=assignment_request(workspace, 'cameras', cameras),
         )
         saved = self.ok(response)
         original = path.read_bytes()
@@ -379,7 +392,7 @@ class SetupTests(unittest.TestCase):
         first["opensync"]["outputFunctions"].clear()
         self.assertTrue(store.load(second["project"]["id"])["opensync"]["outputFunctions"])
 
-    def test_existing_v2_project_retains_its_legacy_routing_catalog(self):
+    def test_separate_routing_catalog_is_rejected(self):
         workspace = self.create()
         url = "/api/projects/" + workspace["project"]["id"]
         catalog = workspace["opensync"]
@@ -388,54 +401,52 @@ class SetupTests(unittest.TestCase):
         contents = json.dumps(catalog).encode("utf-8")
         legacy.write_bytes(contents)
 
-        device = {"id": "sync-A", "name": "Bench timer", "port": "COM5", "connected": True}
-        self.detected["devices"] = [device]
-        assignment = {"deviceId": device["id"], "profileId": "sync-standard", "laserProfileId": None,
-                      "outputs": ["bench-out"] * 8, "trigger": "disabled", "gate": "disabled",
-                      "registrations": [{"deviceId": device["id"], "profileId": "sync-standard"}]}
-        self.ok(self.client.put(url + "/synchronizer", json={"revision": 1, "synchronizer": assignment}))
-        self.assertEqual(self.ok(self.application().get(url))["project"]["synchronizer"], assignment)
+        before = (legacy.parent / 'project.json').read_bytes()
+        self.assertEqual(self.client.get(url).status_code, 409)
         self.assertEqual(legacy.read_bytes(), contents)
+        self.assertEqual((legacy.parent / 'project.json').read_bytes(), before)
 
-    def test_legacy_camera_matches_a_single_physical_serial(self):
-        create_app(self.base / "legacy", profile_root=self.base / "profiles", demo=True)
-        live = create_app(self.base / "legacy", profile_root=self.base / "profiles", inventory=self.inventory).test_client()
-        camera = {"id": "gentl:Basler:40192001", "serial": "40192001", "model": "a2A1920-160umBAS",
-                  "name": "Basler a2A1920-160umBAS", "connection": "USB3", "port": "USB", "connected": True}
-        self.detected["cameraDevices"] = [camera]
-        url = "/api/projects/jet-experiment"
-        first = self.ok(live.get(url))
-        rows = first["opensync"]["cameraDevices"]
-        self.assertEqual([(r["id"], r["connected"]) for r in rows], [("camera-device-01", True)])
-        assignments = first["project"]["cameras"] + [{"deviceId": camera["id"], "slot": "cam1", "profileId": "camera-a2a1920-160umbas"}]
-        self.assertEqual(live.put(url + "/cameras", json={"revision": 1, "cameras": assignments}).status_code, 422)
-        self.detected["cameraDevices"].append({**camera, "id": "gentl:Other:40192001"})
-        self.assertEqual(live.put(url + "/cameras", json={"revision": 1, "cameras": assignments}).status_code, 422)
-
-    def test_manufacturer_qualifies_serial_across_legacy_and_native_assignments(self):
+    def test_manufacturer_qualifies_serial_across_discovered_assignments(self):
         create_app(self.base / "legacy", profile_root=self.base / "profiles", demo=True)
         legacy = create_app(self.base / "legacy", profile_root=self.base / "profiles", inventory=self.inventory).test_client()
-        other = {"id": "gentl:Other:40192001", "vendor": "Other", "serial": "40192001", "model": "Camera",
+        other = {"id": "gentl-cti:bench:fixture.cti:USB3:40192001:Other:40192001", "vendor": "Other", "serial": "40192001", "model": "Camera",
                  "name": "Other Camera", "connection": "USB3", "port": "USB", "connected": True}
         self.detected["cameraDevices"] = [other]
         rows = self.ok(legacy.get("/api/projects/jet-experiment"))["opensync"]["cameraDevices"]
-        self.assertEqual({row["id"]: row["connected"] for row in rows}, {other["id"]: True, "camera-device-01": False})
-        basler = {**other, "id": "gentl:Basler:40192001", "vendor": "Basler", "name": "Basler Camera"}
+        self.assertEqual({row["id"]: row["connected"] for row in rows}, {other["id"]: True, "gentl-cti:demo:fixture.cti:USB3:40192001:Basler:40192001": False})
+        basler = {**other, "id": "gentl-cti:bench:fixture.cti:USB3:40192001:Basler:40192001", "vendor": "Basler", "name": "Basler Camera"}
         self.detected["cameraDevices"].append(basler)
-        url = "/api/projects/" + self.create()["project"]["id"]
+        workspace = self.create()
+        url = '/api/projects/' + workspace['project']['id']
         cameras = [{"deviceId": row["id"], "slot": f"cam{i}", "profileId": "camera-a2a1920-160umbas"}
                    for i, row in enumerate([other, basler])]
-        self.assertEqual(self.ok(self.client.put(url + "/cameras", json={"revision": 1, "cameras": cameras}))["project"]["cameras"], cameras)
+        saved = self.ok(self.client.put(
+            url + '/cameras',
+            json=assignment_request(workspace, 'cameras', cameras),
+        ))
+        self.assertEqual(saved['project']['cameras'], cameras)
 
     def test_new_camera_prefers_shared_replacement_for_archived_model_profile(self):
-        camera = {"id": "cam-A", "name": "Bench", "model": "Bench", "serial": "A", "connection": "USB3",
+        camera = {"id": "gentl-cti:bench:fixture.cti:USB3:A:Basler:A", "name": "Bench", "model": "Bench", "serial": "A", "connection": "USB3",
                   "port": "USB3", "connected": True}
         self.detected["cameraDevices"] = [camera]
-        profile = {"name": "Bench", "adapter": "GenICam", "minExposureUs": 10}
+        profile = {
+            'name': 'Bench',
+            'adapter': 'genicam',
+            'bitDepths': ['Mono8'],
+            'timingByDepth': {
+                'Mono8': {'minInterframeUs': 60, 'maxFrameRateHz': 60},
+            },
+            'minExposureUs': 10,
+        }
         old = self.profile("cameraProfiles", "camera-old", profile)
-        url = "/api/projects/" + self.create()["project"]["id"]
-        assignment = {"deviceId": "cam-A", "slot": "cam0", "profileId": "camera-old"}
-        self.ok(self.client.put(url + "/cameras", json={"revision": 1, "cameras": [assignment]}))
+        workspace = self.create()
+        url = '/api/projects/' + workspace['project']['id']
+        assignment = {"deviceId": camera["id"], "slot": "cam0", "profileId": "camera-old"}
+        self.ok(self.client.put(
+            url + '/cameras',
+            json=assignment_request(workspace, 'cameras', [assignment]),
+        ))
         self.ok(self.client.delete("/api/profiles/cameraProfiles/camera-old", json={"revision": old["revision"]}))
         replacement = {
             **profile,
@@ -443,15 +454,20 @@ class SetupTests(unittest.TestCase):
             'defaultExposureUs': 500,
         }
         self.profile('cameraProfiles', 'camera-new', replacement)
-        self.detected["cameraDevices"].append({**camera, "id": "cam-B", "serial": "B"})
+        second_id = 'gentl-cti:bench:fixture.cti:USB3:B:Basler:B'
+        self.detected['cameraDevices'].append({**camera, 'id': second_id, 'serial': 'B'})
         workspace = self.ok(self.client.get(url + "/devices"))
         self.assertEqual(workspace["opensync"]["cameraDevices"][1]["defaultProfileId"], "camera-new")
         self.assertEqual(workspace["project"]["cameras"][0]["profileId"], "camera-old")
-        invalid = [assignment, {**assignment, "deviceId": "cam-B", "slot": "cam1"}]
-        self.assertEqual(self.client.put(url + "/cameras", json={"revision": 2, "cameras": invalid}).status_code, 422)
+        invalid = [assignment, {**assignment, "deviceId": second_id, "slot": "cam1"}]
+        reply = self.client.put(
+            url + '/cameras',
+            json=assignment_request(workspace, 'cameras', invalid),
+        )
+        self.assertEqual(reply.status_code, 422)
 
     def test_unplug_between_refresh_and_first_assignment(self):
-        device = {"id": "gentl:Basler:A1", "name": "Basler", "model": "ace", "serial": "A1",
+        device = {"id": "gentl-cti:bench:fixture.cti:USB3:A1:Basler:A1", "name": "Basler", "model": "ace", "serial": "A1",
                   "port": "USB", "connection": "USB3", "connected": True}
         host = DeviceInventory(self.base / "capture.lock")
         with patch("opencapture.adapters.opensync.scan_opensync", return_value=([], [])), patch("opencapture.adapters.discovery.scan_genicam") as scan:
@@ -459,24 +475,50 @@ class SetupTests(unittest.TestCase):
             client = create_app(self.base / "hotplug", profile_root=self.base / "profiles", inventory=host).test_client()
             workspace = self.ok(client.post("/api/projects", json={"name": "Hotplug"}))
             url = "/api/projects/" + workspace["project"]["id"]
-            self.assertEqual(len(self.ok(client.get(url + "/devices"))["opensync"]["cameraDevices"]), 1)
+            workspace = self.ok(client.get(url + '/devices'))
+            self.assertEqual(len(workspace['opensync']['cameraDevices']), 1)
             scan.return_value = ([], [])
             cameras = [{"deviceId": device["id"], "profileId": "camera-a2a1920-160umbas", "slot": "cam0"}]
-            self.assertEqual(client.put(url + "/cameras", json={"revision": 1, "cameras": cameras}).status_code, 409)
+            payload = assignment_request(workspace, 'cameras', cameras)
+            self.assertEqual(client.put(url + '/cameras', json=payload).status_code, 409)
             self.assertEqual(self.ok(client.get(url))["project"]["cameras"], [])
 
     def test_profile_revision_checked_after_new_device_scan(self):
-        profile = self.profile("cameraProfiles", "profile-race", {"name": "Concurrent", "adapter": "GenICam"})
-        self.detected["cameraDevices"] = [{"id": "cam-A", "name": "Concurrent", "model": "Concurrent", "serial": "A",
-                                           "connection": "USB3", "port": "USB3", "connected": True}]
-        url = "/api/projects/" + self.create()["project"]["id"]
+        camera_profile = {
+            'name': 'Concurrent',
+            'adapter': 'genicam',
+            'bitDepths': ['Mono8'],
+            'timingByDepth': {
+                'Mono8': {'minInterframeUs': 60, 'maxFrameRateHz': 60},
+            },
+        }
+        profile = self.profile('cameraProfiles', 'profile-race', camera_profile)
+        camera_id = 'gentl-cti:bench:fixture.cti:USB3:A:Basler:A'
+        self.detected['cameraDevices'] = [{
+            'id': camera_id,
+            'name': 'Concurrent',
+            'model': 'Concurrent',
+            'serial': 'A',
+            'connection': 'USB3',
+            'port': 'USB3',
+            'connected': True,
+        }]
+        workspace = self.create()
+        url = '/api/projects/' + workspace['project']['id']
+
         def scan(refresh=False):
             if refresh:
                 self.ok(self.client.delete("/api/profiles/cameraProfiles/profile-race", json={"revision": profile["revision"]}))
             return copy.deepcopy(self.detected)
+
         self.inventory.snapshot.side_effect = scan
-        payload = {"revision": 1, "profileRevision": profile["revision"],
-                   "cameras": [{"deviceId": "cam-A", "profileId": "profile-race", "slot": "cam0"}]}
+        camera = {
+            'deviceId': camera_id,
+            'profileId': 'profile-race',
+            'slot': 'cam0',
+        }
+        payload = assignment_request(workspace, 'cameras', [camera])
+        payload['profileRevision'] = profile['revision']
         self.assertEqual(self.client.put(url + "/cameras", json=payload).status_code, 409)
         state = self.ok(self.client.get(url))["project"]
         self.assertEqual((state["cameras"], state["revision"]), ([], 1))

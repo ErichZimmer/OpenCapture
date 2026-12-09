@@ -431,25 +431,24 @@ class CaptureWorkflowTests(unittest.TestCase):
         self.assertEqual(len(rows), 3)
         self.assertTrue(all(row['sample'] == '' for row in rows))
 
-    def test_frame_fault_preference_survives_an_older_client_save(self):
+    def test_incomplete_acquisition_save_preserves_frame_fault_preferences(self):
         self.settings.update(onOvertrigger='continue', keepIncompleteCapture=True)
         self.save()
+        path = self.folder / 'project.json'
+        before = path.read_bytes()
 
-        del self.settings['onOvertrigger']
-        del self.settings['keepIncompleteCapture']
-        self.settings['interframeUs'] = 350
-        self.save()
-        project = self.client.get(self.project).get_json()['project']
-        self.assertEqual(project['acquisition']['onOvertrigger'], 'continue')
-        self.assertTrue(project['acquisition']['keepIncompleteCapture'])
-
+        incomplete = self.settings.copy()
+        del incomplete['onOvertrigger']
+        del incomplete['keepIncompleteCapture']
         invalid = {**self.settings, 'onOvertrigger': None}
-        response = self.client.put(
-            self.project + '/acquisition',
-            json={'revision': self.revision, 'acquisition': invalid},
-        )
-        self.assertEqual(response.status_code, 422)
-        self.assertEqual(self.client.get(self.project).get_json()['project'], project)
+        for acquisition in (incomplete, invalid):
+            with self.subTest(acquisition=acquisition):
+                response = self.client.put(
+                    self.project + '/acquisition',
+                    json={'revision': self.revision, 'acquisition': acquisition},
+                )
+                self.assertEqual(response.status_code, 422)
+                self.assertEqual(path.read_bytes(), before)
 
     def test_physical_start_waits_for_device_without_software_start(self):
         program = SimulatedDevices.program
@@ -814,13 +813,13 @@ class CaptureWorkflowTests(unittest.TestCase):
                 self.wait(url, lambda row: row['state'] == 'Finalized')
 
     def test_sharpness_rate_allows_camera_recovery(self):
-        catalog = self.folder / 'opensync.json'
-        definitions = json.loads(catalog.read_bytes())
+        manifest = self.folder / 'project.json'
+        project = json.loads(manifest.read_bytes())
+        definitions = project['setupRecords']
         profile = definitions['cameraProfiles'][0]
-        legacy_timing = profile.pop('timingByDepth')['Mono8']
-        profile.update(legacy_timing, blindTimeUs=100_000, maxExposureUs=500_000)
-        catalog.write_text(json.dumps(definitions), encoding='utf-8')
-        self.set_exposure('cam0', 'camera-device-01', 500_000)
+        profile.update(blindTimeUs=100_000, maxExposureUs=500_000)
+        manifest.write_text(json.dumps(project), encoding='utf-8')
+        self.set_exposure('cam0', 'gentl-cti:demo:fixture.cti:USB3:40192001:Basler:40192001', 500_000)
 
         url = self.start(focus_camera='cam0')
         try:
@@ -890,8 +889,9 @@ class CaptureWorkflowTests(unittest.TestCase):
         outputs[:4] = ['diode-1', 'unassigned', 'unassigned', 'unassigned']
         manifest.write_text(json.dumps(project), encoding='utf-8')
 
-        catalog = self.folder / 'opensync.json'
-        definitions = json.loads(catalog.read_bytes())
+        manifest = self.folder / 'project.json'
+        project = json.loads(manifest.read_bytes())
+        definitions = project['setupRecords']
         definitions['laserProfiles'].append({
             'id': 'test-diode',
             'name': 'Test diode',
@@ -899,7 +899,7 @@ class CaptureWorkflowTests(unittest.TestCase):
             'minDurationUs': 8,
             'minSeparationUs': 750_000,
         })
-        catalog.write_text(json.dumps(definitions), encoding='utf-8')
+        manifest.write_text(json.dumps(project), encoding='utf-8')
 
         program = SimulatedDevices.program
         waveforms = []

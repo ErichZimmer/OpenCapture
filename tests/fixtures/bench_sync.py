@@ -1,4 +1,4 @@
-from opencapture.synchronizer_adapter import (
+from opencapture.adapters.synchronizer import (
     SynchronizerAdapter,
     SynchronizerCapabilities,
 )

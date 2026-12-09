@@ -13,6 +13,7 @@ import imageio.v3 as iio
 import yaml
 from PIL import Image
 
+from fixtures.assignments import assignment_request
 from fixtures.camera_bench import PatternStream
 from opencapture.__main__ import main
 from opencapture.adapters.camera import CameraAdapter
@@ -78,7 +79,7 @@ class CameraAdapterTests(unittest.TestCase):
         profiles = [
             ('profiles', 'timer', {
                 'name': 'Timer', 'adapter': 'timer', 'outputChannels': 3,
-                'triggerChannels': 1, 'gateChannels': 0,
+                'externalTrigger': True, 'externalGate': False,
             }),
             ('laserProfiles', 'light', {'name': 'Light', 'kind': 'diode', 'minDurationUs': 1}),
         ]
@@ -88,7 +89,10 @@ class CameraAdapterTests(unittest.TestCase):
                 'name': name, 'adapter': name, 'triggerInput': i,
                 'defaultExposureUs': 100 if paired else (210, 330)[i],
                 'triggerDelayUs': 20,
-                'minInterframeUs': 60,
+                'timingByDepth': {
+                    depth: {'minInterframeUs': 60, 'maxFrameRateHz': 100}
+                    for depth in ('Mono8', 'Mono10', 'Mono12')
+                },
                 'bitDepths': ['Mono8', 'Mono10', 'Mono12'],
                 'minGainDb': 0,
                 'maxGainDb': 12,
@@ -96,7 +100,6 @@ class CameraAdapterTests(unittest.TestCase):
             }))
             if native:
                 profile = profiles[-1][2]
-                del profile['minInterframeUs']
                 fixed = native == 'fixed'
                 table = {}
                 for depth in profile['bitDepths']:
@@ -125,7 +128,7 @@ class CameraAdapterTests(unittest.TestCase):
         registration = {'deviceId': 'bench-unit-A', 'profileId': 'timer'}
         sync = {
             **registration, 'laserProfileId': 'light', 'registrations': [registration],
-            'outputs': ['diode-1', 'camera-0', 'camera-1'], 'trigger': 'disabled', 'gate': [],
+            'outputs': ['diode-1', 'camera-0', 'camera-1'], 'trigger': 'disabled', 'gate': 'disabled',
         }
         acquisition = {
             **workspace['project']['acquisition'],
@@ -141,7 +144,7 @@ class CameraAdapterTests(unittest.TestCase):
         for key, value in sections:
             workspace = self.json(self.client.put(
                 url + '/' + key,
-                json={'revision': workspace['project']['revision'], key: value},
+                json=assignment_request(workspace, key, value),
             ))
         return url, workspace
 
@@ -200,6 +203,222 @@ class CameraAdapterTests(unittest.TestCase):
         self.assertEqual(code, 0, log.getvalue())
         path = log.getvalue().split('Output directory: ')[-1].strip()
         self.check_images(Path(path))
+
+    def discover_obsolete_camera(self):
+        driver = self.drivers['north']
+        cameras, issues = driver.scan()
+        obsolete_id = 'gentl:Fixture:A'
+        obsolete = {**cameras[0], 'id': obsolete_id}
+        self.enterContext(patch.object(
+            driver, 'scan', return_value=([obsolete, *cameras], issues),
+        ))
+        return obsolete_id
+
+    def test_create_and_retry_with_obsolete_camera_in_discovery(self):
+        obsolete_id = self.discover_obsolete_camera()
+        intent = {'name': 'Patterns', 'creationId': str(uuid4())}
+        created = self.client.post('/api/projects', json=intent)
+        self.assertEqual(created.status_code, 201, created.get_json())
+        workspace = created.get_json()
+        project = workspace['project']
+        self.assertEqual(project['revision'], 1)
+        self.assertTrue(any(
+            obsolete_id in issue for issue in workspace['inventoryIssues']
+        ))
+        self.assertCountEqual(
+            [row['id'] for row in workspace['opensync']['cameraDevices']],
+            ['North:123', 'South:123'],
+        )
+
+        manifest = Path(workspace['projectPath']) / 'project.json'
+        saved = manifest.read_bytes()
+        self.assertEqual(json.loads(saved), project)
+        retry = self.client.post('/api/projects', json=intent)
+        self.assertEqual(retry.status_code, 200, retry.get_json())
+        self.assertEqual(retry.get_json()['project'], project)
+        self.assertEqual(manifest.read_bytes(), saved)
+        self.assertEqual(
+            list(manifest.parent.parent.rglob('project.json')), [manifest],
+        )
+
+    def test_save_and_reopen_after_discovering_obsolete_camera(self):
+        url, workspace = self.project()
+        original = workspace['project']
+        obsolete_id = self.discover_obsolete_camera()
+        self.json(self.client.get('/api/adapters?refresh=1'))
+
+        saved = self.json(self.client.put(url + '/settings', json={
+            'revision': original['revision'],
+            'settings': {'notes': 'updated'},
+        }))
+        expected = {
+            **original,
+            'notes': 'updated',
+            'revision': original['revision'] + 1,
+        }
+        self.assertEqual(saved['project'], expected)
+        self.assertTrue(any(
+            obsolete_id in issue for issue in saved['inventoryIssues']
+        ))
+
+        folder = Path(saved['projectPath'])
+        manifest = folder / 'project.json'
+        content = manifest.read_bytes()
+        self.assertEqual(json.loads(content), expected)
+        reopened = self.json(self.client.post(
+            '/api/projects/open', json={'path': str(folder)},
+        ))
+        self.assertEqual(reopened['project'], expected)
+
+        camera = {
+            'slot': 'cam2',
+            'deviceId': obsolete_id,
+            'profileId': 'north',
+        }
+        rejected = self.client.put(url + '/cameras', json={
+            'revision': expected['revision'],
+            'cameras': [*expected['cameras'], camera],
+            'selectedIdentities': {
+                obsolete_id: [obsolete_id, 'north', 'north', '123'],
+            },
+        })
+        self.assertEqual(rejected.status_code, 409, rejected.get_json())
+        self.assertEqual(manifest.read_bytes(), content)
+        self.assertFalse((folder / 'devices' / 'cam2.json').exists())
+
+    def test_new_camera_must_match_the_identity_selected_before_save(self):
+        url, workspace = self.project()
+        folder = Path(workspace['projectPath'])
+        north = self.drivers['north']
+        south = self.drivers['south']
+        north_rows, _ = north.scan()
+        south_rows, _ = south.scan()
+        selected = {**north_rows[0], 'id': '0', 'serial': '456'}
+        assignment = {'slot': 'cam2', 'deviceId': '0', 'profileId': 'north'}
+        cameras = [*workspace['project']['cameras'], assignment]
+
+        def project_files():
+            return {
+                path: path.read_bytes() for path in folder.rglob('*')
+                if path.is_file()
+            }
+
+        original = project_files()
+        for adapter_swap in (True, False):
+            with (
+                self.subTest(adapter_swap=adapter_swap),
+                patch.object(north, 'scan') as scan_north,
+                patch.object(south, 'scan') as scan_south,
+            ):
+                scan_north.return_value = ([*north_rows, selected], [])
+                scan_south.return_value = (south_rows, [])
+                shown = self.json(self.client.get(url + '/devices'))
+                device = next(
+                    row for row in shown['opensync']['cameraDevices']
+                    if row['id'] == '0'
+                )
+                self.assertEqual(device['adapter'], 'north')
+                payload = assignment_request(shown, 'cameras', cameras)
+
+                if adapter_swap:
+                    scan_north.return_value = (north_rows, [])
+                    scan_south.return_value = ([*south_rows, selected], [])
+                    self.json(self.client.get(url + '/devices'))
+                else:
+                    replacement = {**selected, 'serial': '789'}
+                    scan_north.return_value = ([*north_rows, replacement], [])
+
+                for attempt in range(2):
+                    reply = self.client.put(url + '/cameras', json=payload)
+                    self.assertEqual(reply.status_code, 409, attempt)
+                    self.assertEqual(project_files(), original)
+
+                reopened = self.json(self.client.post(
+                    '/api/projects/open', json={'path': str(folder)},
+                ))
+                self.assertEqual(reopened['project'], workspace['project'])
+
+                if not adapter_swap:
+                    unbound = payload.copy()
+                    del unbound['selectedIdentities']
+                    reply = self.client.put(url + '/cameras', json=unbound)
+                    self.assertEqual(reply.status_code, 409)
+                    self.assertEqual(project_files(), original)
+
+                    refreshed = self.json(self.client.get(url + '/devices'))
+                    saved = self.json(self.client.put(
+                        url + '/cameras',
+                        json=assignment_request(refreshed, 'cameras', cameras),
+                    ))
+                    project = saved['project']
+                    self.assertEqual(
+                        project['revision'], payload['revision'] + 1,
+                    )
+                    assigned = next(
+                        row for row in project['setupRecords']['cameraDevices']
+                        if row['id'] == '0'
+                    )
+                    self.assertEqual(assigned['serial'], '789')
+
+    def test_conflicting_discovery_preserves_saved_camera(self):
+        url, workspace = self.project()
+        assignments = workspace['project']['cameras']
+        folder = Path(workspace['projectPath'])
+        original = workspace['project']['setupRecords']['cameraDevices']
+        north = self.drivers['north']
+        south = self.drivers['south']
+        camera = north.scan()[0][0]
+        other = {**south.scan()[0][0], 'id': camera['id'], 'serial': '456'}
+
+        cases = (
+            ([camera], [other]),  # Both adapters report the same ID.
+            ([], [other]),  # Only the other adapter is online.
+            ([], [camera]),  # Same vendor and serial, different adapter.
+            ([{**camera, 'serial': '456'}], []),  # Same adapter, new serial.
+        )
+        for north_rows, south_rows in cases:
+            with (
+                self.subTest(north=north_rows, south=south_rows),
+                patch.object(north, 'scan', return_value=(north_rows, [])),
+                patch.object(south, 'scan', return_value=(south_rows, [])),
+            ):
+                refreshed = self.json(self.client.get(url + '/devices'))
+                issues = ' '.join(refreshed['inventoryIssues'])
+                self.assertIn(camera['id'], issues)
+                if north_rows and south_rows:
+                    inventory = self.json(self.client.get('/api/adapters'))
+                    self.assertEqual(inventory['cameraDevices'], [])
+                    self.assertIn(camera['id'], ' '.join(inventory['issues']))
+
+                devices = refreshed['opensync']['cameraDevices']
+                assigned = next(
+                    row for row in devices if row['id'] == camera['id']
+                )
+                self.assertFalse(assigned['connected'])
+                self.assertEqual(assigned['adapter'], 'north')
+                self.assertEqual(assigned['serial'], camera['serial'])
+
+                self.json(self.client.put(url + '/cameras', json={
+                    'revision': refreshed['project']['revision'],
+                    'cameras': assignments,
+                }))
+                reopened = self.json(self.client.post(
+                    '/api/projects/open', json={'path': str(folder)},
+                ))
+                project = reopened['project']
+                self.assertEqual(project['cameras'], assignments)
+                self.assertCountEqual(
+                    project['setupRecords']['cameraDevices'], original,
+                )
+                self.assertEqual(
+                    reopened['cameraFiles'], workspace['cameraFiles'],
+                )
+
+        restored = self.json(self.client.get(url + '/devices'))
+        self.assertEqual(restored['inventoryIssues'], [])
+        self.assertTrue(all(
+            row['connected'] for row in restored['opensync']['cameraDevices']
+        ))
 
     def check_native_pair(self, native):
         url, workspace = self.project(paired=True, native=native)
@@ -364,13 +583,9 @@ class CameraAdapterTests(unittest.TestCase):
         project.write_text(json.dumps(legacy), encoding='utf-8')
         original = camera.read_bytes(), project.read_bytes()
 
-        loaded = self.json(self.client.get(url))
-        self.assertEqual(loaded['cameraFiles']['cam1']['exposureUs'], 330)
-        self.assertNotIn('exposureUs', loaded['project']['acquisition'])
-        destination = {'root': 'projects', 'folder': 'images'}
-        document = project_experiment(folder, destination)
-        values = [row['exposure_us'] for row in document['cameras']]
-        self.assertEqual(values, [210, 330])
+        self.assertEqual(self.client.get(url).status_code, 409)
+        with self.assertRaises(ProjectError):
+            project_experiment(folder, {'root': 'projects', 'folder': 'images'})
         self.assertEqual((camera.read_bytes(), project.read_bytes()), original)
 
     def test_camera_save_checks_current_limits_without_devices(self):
@@ -381,6 +596,8 @@ class CameraAdapterTests(unittest.TestCase):
                 'name': 'north',
                 'adapter': 'north',
                 'triggerInput': 0,
+                'bitDepths': ['Mono8'],
+                'timingByDepth': {'Mono8': {'minInterframeUs': 60, 'maxFrameRateHz': 100}},
                 'minExposureUs': 100,
                 'maxExposureUs': 250,
                 'defaultExposureUs': 100,
@@ -408,10 +625,10 @@ class CameraAdapterTests(unittest.TestCase):
 
         cameras = workspace['project']['cameras']
         for assignments in ([cameras[1]], cameras):
-            workspace = self.json(self.client.put(url + '/cameras', json={
-                'revision': workspace['project']['revision'],
-                'cameras': assignments,
-            }))
+            workspace = self.json(self.client.put(
+                url + '/cameras',
+                json=assignment_request(workspace, 'cameras', assignments),
+            ))
 
         self.assertIsNone(workspace['cameraFiles']['cam0']['roi'])
         self.assertEqual(workspace['cameraFiles']['cam0']['exposureUs'], 100)
@@ -439,6 +656,7 @@ class CameraAdapterTests(unittest.TestCase):
                     'adapter': 'north',
                     'triggerInput': 0,
                     'bitDepths': ['Mono8'],
+                    'timingByDepth': {'Mono8': {'minInterframeUs': 60, 'maxFrameRateHz': 100}},
                     'minGainDb': 0,
                     'maxGainDb': 4,
                 },
@@ -516,7 +734,11 @@ class CameraAdapterTests(unittest.TestCase):
         )
         for fields in invalid:
             with self.subTest(fields=fields):
-                profile = {'name': 'north', 'adapter': 'north', **fields}
+                profile = {
+                    'name': 'north', 'adapter': 'north', 'bitDepths': ['Mono8'],
+                    'timingByDepth': {'Mono8': {'minInterframeUs': 60, 'maxFrameRateHz': 100}},
+                    **fields,
+                }
                 reply = self.client.put(endpoint, json={
                     'revision': library['revision'],
                     'profile': profile,
@@ -573,18 +795,13 @@ class CameraAdapterTests(unittest.TestCase):
         url, workspace = self.project()
         folder = Path(workspace['projectPath'])
         path = folder / 'devices' / 'cam0.json'
+        saved = json.loads(path.read_bytes())
         path.unlink()
         destination = {'root': 'projects', 'folder': 'images'}
-        document = project_experiment(folder, destination)
-        self.assertNotIn('roi', document['cameras'][0])
-        self.assertEqual(document['cameras'][0]['exposure_us'], 210)
+        with self.assertRaisesRegex(ProjectError, 'cam0.json'):
+            project_experiment(folder, destination)
+        self.assertEqual(self.client.get(url).status_code, 409)
         self.assertFalse(path.exists())
-
-        crop = {'xStart': 0, 'yStart': 0, 'xEnd': 5, 'yEnd': 5}
-        workspace = self.json(self.save_roi(url, workspace, 0, crop))
-        saved = json.loads(path.read_text(encoding='utf-8'))
-        self.assertEqual(saved['roi'], crop)
-        self.assertNotIn('roi', workspace['project']['cameras'][0])
 
         saved['deviceId'] = 'South:123'
         path.write_text(json.dumps(saved), encoding='utf-8')
@@ -608,23 +825,10 @@ class CameraAdapterTests(unittest.TestCase):
         path.write_text(json.dumps(project), encoding='utf-8')
         original = path.read_bytes(), device.read_bytes()
 
-        loaded = self.json(self.client.get(url))
-        camera = loaded['cameraFiles']['cam0']
-        self.assertFalse(camera['sensorBinning'])
-        self.assertNotIn('pixelBinning', camera)
-        destination = {'root': 'projects', 'folder': 'images'}
-        exported = project_experiment(folder, destination)['cameras'][0]
-        self.assertFalse(exported['sensor_binning'])
-        self.assertNotIn('pixel_binning', exported)
-        self.assertNotIn('pixelBinning', exported['profile'])
+        self.assertEqual(self.client.get(url).status_code, 409)
+        with self.assertRaises(ProjectError):
+            project_experiment(folder, {'root': 'projects', 'folder': 'images'})
         self.assertEqual((path.read_bytes(), device.read_bytes()), original)
-
-        self.json(self.save_roi(url, loaded, 0, None))
-        self.assertNotIn(b'pixelBinning', path.read_bytes())
-        saved = json.loads(device.read_bytes())
-        self.assertNotIn('pixelBinning', saved)
-        self.assertFalse(saved['sensorBinning'])
-        self.assertEqual(saved['gainDb'], 3.25)
 
     def test_output_rejection_never_starts_and_send_cleanup_can_retry(self):
         url, workspace = self.project()
@@ -836,11 +1040,14 @@ class CameraAdapterTests(unittest.TestCase):
         registration = {'deviceId': 'bench-unit-A', 'profileId': 'timer'}
         assignment = {
             **registration, 'laserProfileId': 'light', 'registrations': [registration],
-            'outputs': ['diode-1', 'camera-0', 'camera-1'], 'trigger': 'disabled', 'gate': [],
+            'outputs': ['diode-1', 'camera-0', 'camera-1'],
+            'trigger': 'disabled',
+            'gate': 'disabled',
         }
-        self.json(self.client.put(url + '/synchronizer', json={
-            'revision': workspace['project']['revision'], 'synchronizer': assignment,
-        }))
+        self.json(self.client.put(
+            url + '/synchronizer',
+            json=assignment_request(workspace, 'synchronizer', assignment),
+        ))
         cal = url + '/calibration/' + str(uuid4())
         self.json(self.client.post(cal, json={'retain': True}))
         exposures = {'North:123': 210, 'South:123': 330}
@@ -966,19 +1173,9 @@ class CameraAdapterTests(unittest.TestCase):
             ('close session', 300),
         ])
 
-    def test_previously_deployed_adapters_load_from_the_registry(self):
-        self.install('old-genicam', (
-            'from opencapture.basler_adapter import BaslerAdapter as camera_adapter\n'
-            'from opencapture.discovery import basler_producers as producer_paths\n'
-            'from opencapture.discovery import scan_genicam as scan\n'
-        ))
-        self.install('old-opensync', (
-            'from opencapture.opensync_adapter import OpenSyncAdapter as synchronizer_adapter\n'
-            'from opencapture.discovery import scan_opensync as scan\n'
-        ))
-
-        self.assertIs(self.registry.camera('old-genicam'), GenICamAdapter)
-        self.assertIs(self.registry.synchronizer('old-opensync'), OpenSyncAdapter)
+    def test_adapter_import_shims_are_unavailable(self):
+        with self.assertRaisesRegex(ProjectError, 'opencapture.basler_adapter'):
+            self.install('old-camera', 'from opencapture.basler_adapter import BaslerAdapter')
 
     def test_abstract_class_registration_and_cleanup_after_partial_open(self):
         with self.assertRaises(TypeError):

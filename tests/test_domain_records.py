@@ -1,12 +1,18 @@
+import json
 import unittest
 from dataclasses import replace
+from pathlib import Path
 
 from opencapture.acquisition.camera import ResolvedCamera
-from opencapture.profiles import CameraProfile
 from opencapture.profiles.definitions import parse_profile_record
-from opencapture.projects.assignments import read_synchronizer_assignment
-from opencapture.projects.store import SAMPLES, read_record
-from opencapture.validation import ProjectError, catalog_index
+from opencapture.projects.assignments import catalog_index, read_synchronizer_assignment
+from opencapture.validation import ProjectError
+
+SAMPLES = Path(__file__).resolve().parents[1] / 'opencapture' / 'samples'
+
+
+def sample(name):
+    return json.loads((SAMPLES / name).read_bytes())
 
 
 class DomainRecordTests(unittest.TestCase):
@@ -14,7 +20,9 @@ class DomainRecordTests(unittest.TestCase):
         camera = ResolvedCamera(
             alias='cam0',
             serial='12345',
-            profile=CameraProfile('camera', 'Camera', 'genicam'),
+            profile=parse_profile_record(
+                'cameraProfiles', sample('catalog.json')['cameraProfiles'][0],
+            ),
             pixel_format='Mono12',
             exposure_us=100,
             trigger_input='Line0',
@@ -24,14 +32,12 @@ class DomainRecordTests(unittest.TestCase):
         )
 
         record = camera.as_record()
-        self.assertNotIn('triggerInput', record['profile'])
-        self.assertNotIn('triggerTtlWidthUs', record['profile'])
         self.assertNotIn('device_id', record)
         self.assertEqual(ResolvedCamera.from_record(record), camera)
 
         assigned = replace(
             camera,
-            device_id='gentl:Basler:12345',
+            device_id='gentl-cti:bench:fixture.cti:USB3:12345:Basler:12345',
             profile=replace(
                 camera.profile,
                 trigger_input=0,
@@ -47,8 +53,19 @@ class DomainRecordTests(unittest.TestCase):
         record['profile']['triggerInput'] = 7
         self.assertEqual(reopened.profile.trigger_input, 0)
 
+    def test_profiles_reject_adapter_display_names(self):
+        catalog = sample('catalog.json')
+        for category, name in (
+            ('cameraProfiles', 'GenICam'),
+            ('profiles', 'OpenSync'),
+        ):
+            with self.subTest(category=category):
+                record = {**catalog[category][0], 'adapter': name}
+                with self.assertRaises(ProjectError):
+                    parse_profile_record(category, record)
+
     def test_invalid_camera_widths_are_rejected(self):
-        record = CameraProfile('camera', 'Camera', 'genicam').as_record()
+        record = sample('catalog.json')['cameraProfiles'][0]
         for width in (None, 0, -1, True, '1', float('nan'), float('inf')):
             with self.subTest(width=width):
                 record['triggerTtlWidthUs'] = width
@@ -92,8 +109,8 @@ class DomainRecordTests(unittest.TestCase):
             'name': 'Timer',
             'adapter': 'opensync',
             'outputChannels': 2,
-            'triggerChannels': 1,
-            'gateChannels': 0,
+            'externalTrigger': True,
+            'externalGate': False,
         }
         for kind in ('Internal', 'External'):
             low = f'min{kind}RateHz'
@@ -120,8 +137,8 @@ class DomainRecordTests(unittest.TestCase):
         self.assertEqual(reopened, profile)
 
     def test_invalid_signal_settings_are_rejected_at_assignment(self):
-        sync = read_record(SAMPLES / 'project.json')['synchronizer']
-        ids = catalog_index(read_record(SAMPLES / 'opensync.json'))
+        sync = sample('project.json')['synchronizer']
+        ids = catalog_index(sample('catalog.json'))
         for field, values in (
             ('outputLevels', ['TTL']),
             ('outputLevels', ['5 V'] * 8),
@@ -135,20 +152,15 @@ class DomainRecordTests(unittest.TestCase):
                 with self.assertRaises(ProjectError):
                     read_synchronizer_assignment({**sync, field: values}, ids)
 
-    def test_single_and_multi_input_routing_round_trip(self):
-        project = read_record(SAMPLES / 'project.json')
-        catalog = read_record(SAMPLES / 'opensync.json')
+    def test_scalar_routing_round_trip_rejects_channel_lists(self):
+        project = sample('project.json')
+        catalog = sample('catalog.json')
         sync = project['synchronizer']
         ids = catalog_index(catalog)
         single = read_synchronizer_assignment(sync, ids)
         self.assertEqual(single.as_record(), sync)
         self.assertIsInstance(single.trigger, str)
 
-        ids['profiles'][single.profile_id]['triggerChannels'] = 2
-        sync['trigger'] = ['rising', 'disabled']
-        multi = read_synchronizer_assignment(sync, ids)
-        self.assertEqual(multi.as_record(), sync)
-        multi.as_record()['trigger'].clear()
-        sync['registrations'].clear()
-        self.assertEqual(multi.trigger, ('rising', 'disabled'))
-        self.assertEqual(single.registrations, multi.registrations)
+        for obsolete in ([], ['rising'], ['rising', 'disabled']):
+            with self.subTest(obsolete=obsolete), self.assertRaises(ProjectError):
+                read_synchronizer_assignment({**sync, 'trigger': obsolete}, ids)

@@ -10,61 +10,51 @@ async function readRecord(file) {
     return JSON.parse(await readFile(file, 'utf8'));
 }
 
-async function configureSmallCatalog(folder) {
-    const catalogPath = path.join(folder, 'opensync.json');
-    const catalog = await readRecord(catalogPath);
-    catalog.cameraDevices = catalog.cameraDevices.slice(0, 2);
-    catalog.devices = catalog.devices.slice(0, 2);
-    const smallProfile = {
-        ...catalog.profiles[0],
-        id: 'test-four-outputs',
-        name: 'Four outputs',
-        outputChannels: 4,
-        triggerChannels: 0,
-        gateChannels: 2
-    };
-    catalog.profiles.push(smallProfile);
-    catalog.laserProfiles.push({id: 'test-diode', name: 'Test diode', kind: 'diode'});
-
-    const archivedProfile = {
-        ...smallProfile,
-        id: 'sync-archived',
-        name: 'Retired OpenSync',
-        archived: true
-    };
-    catalog.profiles.push(archivedProfile);
-
-    catalog.outputFunctions.push(
-        {
-            id: 'camera-illuminator',
-            name: 'Camera illuminator'
-        },
-        {
-            id: 'camera-8',
-            name: 'cam8'
-        },
-        {
-            id: 'camera-11',
-            name: 'cam11'
-        }
-    );
-
-    // A newly exposed channel must pick the inactive function by ID, independent of catalog order.
-    catalog.outputFunctions.reverse();
-    catalog.triggerFunctions.reverse();
-    catalog.gateFunctions.reverse();
-    await writeFile(catalogPath, JSON.stringify(catalog), 'utf8');
-
+async function configureSmallCatalog(folder, host) {
     const projectPath = path.join(folder, 'project.json');
     const project = await readRecord(projectPath);
+    const records = project.setupRecords;
+    const small = {
+        name: 'Four outputs',
+        adapter: 'opensync',
+        outputChannels: 4,
+        externalTrigger: false,
+        externalGate: true
+    };
+    const library = await fetch(host + '/api/profiles');
+    let {revision} = await library.json();
+    for (const [id, profile] of [
+        ['profiles/test-four-outputs', small],
+        ['laserProfiles/test-diode', {name: 'Test diode', kind: 'diode'}]
+    ]) {
+        const response = await fetch(host + '/api/profiles/' + id, {
+            method: 'PUT',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({revision, profile})
+        });
+        assert.equal(response.status, 200);
+        ({revision} = await response.json());
+    }
+
+    const archivedProfile = {...small, id: 'sync-archived', name: 'Retired OpenSync'};
+    records.profiles.push(archivedProfile);
+    const catalog = await readRecord(path.join(__dirname, '../opencapture/samples/catalog.json'));
+    const second = catalog.cameraDevices[1];
+    records.cameraDevices.push(second);
     project.cameras[0].slot = 'cam6';
-    project.cameras.push(
-        {
-            deviceId: catalog.cameraDevices[1].id,
-            profileId: catalog.cameraDevices[1].defaultProfileId,
-            slot: 'cam7'
-        }
-    );
+    project.cameras.push({
+        deviceId: second.id,
+        profileId: second.defaultProfileId,
+        slot: 'cam7'
+    });
+
+    const source = path.join(folder, 'devices', 'cam0.json');
+    const settings = await readRecord(source);
+    for (const camera of project.cameras) {
+        const file = path.join(folder, 'devices', camera.slot + '.json');
+        await writeFile(file, JSON.stringify({...settings, ...camera}));
+    }
+    await rm(source);
 
     const assignment = project.synchronizer;
     assignment.registrations = [
@@ -74,7 +64,7 @@ async function configureSmallCatalog(folder) {
         }
     ];
     assignment.profileId = archivedProfile.id;
-    assignment.outputs = assignment.outputs.slice(0, smallProfile.outputChannels);
+    assignment.outputs = assignment.outputs.slice(0, small.outputChannels);
     assignment.trigger = 'falling';
     assignment.gate = 'active-high';
     await writeFile(projectPath, JSON.stringify(project), 'utf8');
@@ -113,7 +103,7 @@ async function verifyUnregistration(page, projectFile, original) {
     await saveAndClose(dialog, 'Save Assignment');
     const unassigned = (await readRecord(projectFile)).synchronizer;
     const spareRegistration = {
-        deviceId: 'sync-spare',
+        deviceId: 'opensync:SYNC002',
         profileId: 'test-four-outputs'
     };
     assert.deepEqual(
@@ -123,7 +113,7 @@ async function verifyUnregistration(page, projectFile, original) {
             deviceId: null,
             registrations: original.registrations.filter(
                 function isMain(registration) {
-                    return registration.deviceId === 'sync-main';
+                    return registration.deviceId === 'opensync:SYNC001';
                 }
             )
         }
@@ -159,7 +149,7 @@ async function verifyUnregistration(page, projectFile, original) {
     assert.equal(await dialog.locator('.oc-outputs tbody tr').count(), 4);
     await saveAndClose(dialog, 'Save Assignment');
     const restored = (await readRecord(projectFile)).synchronizer;
-    assert.equal(restored.deviceId, 'sync-spare');
+    assert.equal(restored.deviceId, 'opensync:SYNC002');
     assert.equal(restored.laserProfileId, 'test-diode');
     assert.deepEqual(restored.outputs, original.outputs.slice(0, 4));
     assert.deepEqual(restored.registrations, [spareRegistration]);
@@ -199,7 +189,7 @@ async function verifyAssignmentCatalog(t) {
     host = await startHost(root);
     const folder = path.join(root, 'jet-experiment');
     const projectFile = path.join(folder, 'project.json');
-    const original = await configureSmallCatalog(folder);
+    const original = await configureSmallCatalog(folder, host.url);
     browser = await chromium.launch(
         {
             executablePath: process.env.OPENCAPTURE_BROWSER_EXECUTABLE,
@@ -235,26 +225,25 @@ async function verifyAssignmentCatalog(t) {
     const deviceProfile = assignment.getByLabel('Registration profile', {exact: true});
     const register = assignment.getByRole('button', {name: 'Register', exact: true});
     const registered = assignment.locator('input[name="selected-device"]');
-    const mainDevice = assignment.locator('[name="selected-device"][value="sync-main"]');
-    const spare = assignment.locator('[name="selected-device"][value="sync-spare"]');
+    const mainDevice = assignment.locator('[name="selected-device"][value="opensync:SYNC001"]');
+    const spare = assignment.locator('[name="selected-device"][value="opensync:SYNC002"]');
     const rows = assignment.locator('.oc-outputs tbody tr');
-    const trigger = assignment.getByLabel('Trigger channel 1');
-    const gate1 = assignment.getByLabel('Gate channel 1');
-    const gate2 = assignment.getByLabel('Gate channel 2');
+    const trigger = assignment.getByLabel('Trigger input', {exact: true});
+    const gate1 = assignment.getByLabel('Gate input', {exact: true});
 
     await deviceProfile.waitFor();
     assert.equal(await assignment.getByText('Assigned profile', {exact: true}).count(), 0);
     assert.equal(await deviceProfile.locator('option[value="sync-archived"]').count(), 0);
     assert.equal(await rows.count(), 4);
-    assert.equal(await trigger.count(), 0);
+    assert.ok(await trigger.isDisabled());
     assert.equal(await gate1.inputValue(), 'active-high');
-    assert.equal(await gate2.inputValue(), 'disabled');
+    assert.ok(await gate1.isEnabled());
     await saveAndClose(assignment, 'Save Assignment');
 
     const normalized = (await readRecord(projectFile)).synchronizer;
     assert.deepEqual(normalized.outputs, original.synchronizer.outputs);
-    assert.deepEqual(normalized.trigger, []);
-    assert.deepEqual(normalized.gate, ['active-high', 'disabled']);
+    assert.deepEqual(normalized.trigger, 'falling');
+    assert.deepEqual(normalized.gate, 'active-high');
 
     await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
     await assignment.getByRole('button', {name: 'Unregister OpenSync (COM7)', exact: true}).click();
@@ -263,8 +252,7 @@ async function verifyAssignmentCatalog(t) {
     await register.click();
     assert.ok(await mainDevice.isChecked());
     assert.equal(await rows.count(), 8);
-    assert.equal(await trigger.inputValue(), 'disabled');
-    assert.equal(await gate2.count(), 0);
+    assert.equal(await trigger.inputValue(), 'falling');
     for (let channel = 5; channel <= 8; channel++) {
         assert.equal(await assignment.getByLabel(`Channel ${channel} function`).inputValue(), 'unassigned');
     }
@@ -273,10 +261,10 @@ async function verifyAssignmentCatalog(t) {
     const third = assignment.getByLabel('Channel 3 function');
     const eighth = assignment.getByLabel('Channel 8 function');
     await second.selectOption('diode-1');
-    await third.selectOption('camera-illuminator');
+    await third.selectOption('camera-1');
     assert.deepEqual(
         await eighth.locator('option').filter({hasText: /^cam[0-9]+$/}).allTextContents(),
-        ['cam7', 'cam6', 'cam5', 'cam4', 'cam3', 'cam2', 'cam1', 'cam0']
+        ['cam0', 'cam1', 'cam2', 'cam3', 'cam4', 'cam5', 'cam6', 'cam7']
     );
     await eighth.selectOption('camera-6');
     await trigger.selectOption('rising');
@@ -286,9 +274,9 @@ async function verifyAssignmentCatalog(t) {
     assert.equal(await registered.count(), 2);
     assert.ok(await spare.isChecked());
     assert.equal(await rows.count(), 4);
-    assert.equal(await trigger.count(), 0);
+    assert.ok(await trigger.isDisabled());
     assert.equal(await second.inputValue(), 'diode-1');
-    await gate2.selectOption('active-low');
+    await gate1.selectOption('active-low');
 
     await mainDevice.check();
     assert.equal(await rows.count(), 8);
@@ -296,37 +284,36 @@ async function verifyAssignmentCatalog(t) {
     assert.equal(await trigger.inputValue(), 'rising');
     await spare.check();
     assert.equal(await rows.count(), 4);
-    assert.equal(await gate2.inputValue(), 'active-low');
+    assert.equal(await gate1.inputValue(), 'active-low');
     await saveAndClose(assignment, 'Save Assignment');
 
     const compact = (await readRecord(projectFile)).synchronizer;
-    assert.equal(compact.deviceId, 'sync-spare');
+    assert.equal(compact.deviceId, 'opensync:SYNC002');
     assert.equal(compact.profileId, 'test-four-outputs');
     assert.equal(compact.outputs.length, 4);
     assert.equal(compact.outputs[1], 'diode-1');
-    assert.equal(compact.outputs[2], 'camera-illuminator');
-    assert.deepEqual(compact.trigger, []);
-    assert.deepEqual(compact.gate, ['active-high', 'active-low']);
+    assert.equal(compact.outputs[2], 'camera-1');
+    assert.deepEqual(compact.trigger, 'rising');
+    assert.deepEqual(compact.gate, 'active-low');
 
     await page.reload();
     await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
-    assert.equal(await gate2.inputValue(), 'active-low');
-    assert.equal(await third.inputValue(), 'camera-illuminator');
+    assert.equal(await gate1.inputValue(), 'active-low');
+    assert.equal(await third.inputValue(), 'camera-1');
     await mainDevice.check();
     assert.equal(await eighth.inputValue(), 'unassigned');
-    assert.equal(await trigger.inputValue(), 'disabled');
-    assert.equal(await gate1.inputValue(), 'active-high');
-    assert.equal(await gate2.count(), 0);
+    assert.equal(await trigger.inputValue(), 'rising');
+    assert.equal(await gate1.inputValue(), 'active-low');
     await eighth.selectOption('camera-7');
     await saveAndClose(assignment, 'Save Assignment');
 
     const expanded = (await readRecord(projectFile)).synchronizer;
-    assert.equal(expanded.deviceId, 'sync-main');
+    assert.equal(expanded.deviceId, 'opensync:SYNC001');
     assert.equal(expanded.profileId, 'sync-standard');
     assert.equal(expanded.outputs.length, 8);
     assert.equal(expanded.outputs[7], 'camera-7');
-    assert.equal(expanded.trigger, 'disabled');
-    assert.equal(expanded.gate, 'active-high');
+    assert.equal(expanded.trigger, 'rising');
+    assert.equal(expanded.gate, 'active-low');
     await verifyUnregistration(page, projectFile, expanded);
 
     await openMenuCommand(page, 'Devices', 'Assign Cameras…');

@@ -284,20 +284,13 @@ class OpenSyncAdapter(SynchronizerAdapter):
         self.loaded = False
         self.software_trigger = False
         self.cleanup_status = None
+        self.validate_selector(device_id)
         self.selector = device_id
         self._open_serial_port()
 
     def _open_serial_port(self):
         found, issues = self.scan()
-        matches = []
-        native = self.selector.startswith('opensync:')
-        for device in found:
-            serial = device.get('serial')
-            canonical = f'opensync:{serial}' if serial else device['id']
-            legacy = not native and self.selector in (device['id'], device['port'])
-            same_identity = self.identity and device['identity'] == self.identity
-            if canonical == self.selector or legacy or same_identity:
-                matches.append(device)
+        matches = [row for row in found if row['id'] == self.selector]
 
         if len(matches) != 1:
             detail = ' '.join(issues)
@@ -318,7 +311,7 @@ class OpenSyncAdapter(SynchronizerAdapter):
             raise RuntimeError(message)
 
         canonical = f'opensync:{reported[0]}'
-        wrong_serial = native and self.selector != canonical
+        wrong_serial = self.selector != canonical
         if changed or wrong_serial or identity != device['identity']:
             raise RuntimeError('OpenSync identity changed after discovery.')
 

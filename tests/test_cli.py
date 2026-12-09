@@ -143,7 +143,7 @@ class CommandTests(unittest.TestCase):
         document['capture']['samples'] = 2
         camera = copy.deepcopy(document['cameras'][0])
         document['cameras'].append({**camera, 'alias': 'cam0', 'serial': '42'})
-        document['opensync']['outputs'][2] = 'camera-0'
+        document['synchronizer']['outputs'][2] = 'camera-0'
         self.path.write_text(yaml.safe_dump(document), encoding='utf-8')
         closed = threading.Event()
         save_frame = RunDataset.save_frame
@@ -194,7 +194,7 @@ class CommandTests(unittest.TestCase):
                 return stream
 
         document = experiment_document()
-        document['opensync']['device'] = 'opensync:fixture'
+        document['synchronizer']['device'] = 'opensync:fixture'
         document['capture'].update(mode='single_exposure', repetition_frequency_hz=2)
         self.path.write_text(yaml.safe_dump(document), encoding='utf-8')
 
@@ -236,7 +236,7 @@ class CommandTests(unittest.TestCase):
         )
         camera = copy.deepcopy(document['cameras'][0])
         document['cameras'].append({**camera, 'alias': 'cam0', 'serial': '42'})
-        document['opensync']['outputs'][2] = 'camera-0'
+        document['synchronizer']['outputs'][2] = 'camera-0'
         self.path.write_text(yaml.safe_dump(document), encoding='utf-8')
 
         with (
@@ -275,7 +275,7 @@ class CommandTests(unittest.TestCase):
             slot = f'cam{index}'
             camera = {**copy.deepcopy(prototype), 'alias': slot, 'serial': f'S{index}'}
             document['cameras'].append(camera)
-            document['opensync']['outputs'][index + 1] = f'camera-{index}'
+            document['synchronizer']['outputs'][index + 1] = f'camera-{index}'
 
         for mode, spacing, roles in (
             ('double_exposure_ab', 400, ['A', 'B']),
@@ -593,16 +593,18 @@ class CommandTests(unittest.TestCase):
 
     def test_legacy_pair_requires_explicit_camera_timing_in_simulation(self):
         document = experiment_document()
-        profile = {'id': 'ace2', 'name': 'Basler ace 2', 'adapter': 'GenICam'}
+        profile = {'id': 'ace2', 'name': 'Basler ace 2', 'adapter': 'genicam'}
         document['cameras'][0]['profile'] = profile
         self.path.write_text(yaml.safe_dump(document), encoding='utf-8')
 
         args = ['run', '--simulate', *self.argv[1:]]
         message = self.assert_validation_error(args)
-        for field in ('cam7', 'triggerDelayUs', 'minInterframeUs'):
-            self.assertIn(field, message)
+        self.assertIn('required field', message)
 
-        profile.update(triggerDelayUs=17, minInterframeUs=65)
+        profile.update(
+            triggerDelayUs=17, bitDepths=['Mono8'],
+            timingByDepth={'Mono8': {'minInterframeUs': 65, 'maxFrameRateHz': 100}},
+        )
         self.path.write_text(yaml.safe_dump(document), encoding='utf-8')
         with redirect_stdout(io.StringIO()) as output:
             main(self.argv)
@@ -663,28 +665,28 @@ class CommandTests(unittest.TestCase):
             (('capture', 'interframe_us'), 0),
             (('capture', 'interframe_us'), 60),
             (('capture', 'timing'), 'hardware'),
-            (('opensync', 'device'), 'opensync:'),
-            (('opensync', 'device'), 'opensync:   '),
-            (('opensync', 'sequence_profile'), 'unverified'),
-            (('opensync', 'trigger'), ['invalid']),
-            (('opensync', 'gate'), []),
-            (('opensync', 'profile', 'outputChannels'), 0),
-            (('opensync', 'profile'), 'missing/profile.yaml'),
-            (('opensync', 'profile'), '../elsewhere.yaml'),
-            (('opensync', 'outputs', 1), 'unassigned'),
-            (('opensync', 'outputs', 2), 'camera-7'),
-            (('opensync', 'outputs', 0), 'camera-0'),
-            (('opensync', 'outputs', 3), 'q-switch-1'),
-            (('opensync', 'laser_profile', 'minSeparationUs'), 401),
-            (('opensync', 'laser_profile', 'kind'), 'flashlamp'),
+            (('synchronizer', 'device'), 'opensync:'),
+            (('synchronizer', 'device'), 'opensync:   '),
+            (('synchronizer', 'sequence_profile'), 'unverified'),
+            (('synchronizer', 'trigger'), ['invalid']),
+            (('synchronizer', 'gate'), []),
+            (('synchronizer', 'profile', 'outputChannels'), 0),
+            (('synchronizer', 'profile'), 'missing/profile.yaml'),
+            (('synchronizer', 'profile'), '../elsewhere.yaml'),
+            (('synchronizer', 'outputs', 1), 'unassigned'),
+            (('synchronizer', 'outputs', 2), 'camera-7'),
+            (('synchronizer', 'outputs', 0), 'camera-0'),
+            (('synchronizer', 'outputs', 3), 'q-switch-1'),
+            (('synchronizer', 'laser_profile', 'minSeparationUs'), 401),
+            (('synchronizer', 'laser_profile', 'kind'), 'flashlamp'),
             (('cameras', 0, 'alias'), 'cam8'),
             (('cameras', 0, 'pixel_format'), 'Mono12Packed'),
             (('cameras', 0, 'exposure_us'), False),
             (('cameras', 0, 'trigger_input'), 2),
             (('cameras', 0, 'trigger_edge'), 'disabled'),
             (('cameras', 0, 'profile', 'maxExposureUs'), 299),
-            (('cameras', 0, 'profile', 'minInterframeUs'), 401),
-            (('cameras', 0, 'profile', 'maxFrameRateHz'), 1),
+            (('cameras', 0, 'profile', 'timingByDepth', 'Mono8', 'minInterframeUs'), 401),
+            (('cameras', 0, 'profile', 'timingByDepth', 'Mono8', 'maxFrameRateHz'), 1),
             (('cameras', 0, 'profile', 'minExposureUs'), float('nan')),
             (('destination', 'root'), 'unapproved'),
             (('destination', 'folder'), '../runs'),
@@ -794,7 +796,7 @@ class CommandTests(unittest.TestCase):
             document = experiment_document()
             row = copy.deepcopy(document['cameras'][0])
             document['cameras'].append({**row, **changes})
-            document['opensync']['outputs'][4] = 'camera-6'
+            document['synchronizer']['outputs'][4] = 'camera-6'
             self.assert_invalid(yaml.safe_dump(document))
 
         document = experiment_document()
@@ -839,7 +841,7 @@ class CommandTests(unittest.TestCase):
         registry.install('genicam', adapter)
         adapter.write_text(
             "def scan():\n    return [], []\n\n"
-            "from opencapture.opensync_adapter import OpenSyncAdapter\n"
+            "from opencapture.adapters.opensync import OpenSyncAdapter\n"
             "class synchronizer_adapter(OpenSyncAdapter):\n"
             "    scan = staticmethod(scan)\n"
             "    def connect(self, device_id):\n        raise AssertionError('Port opened')\n",
@@ -881,7 +883,7 @@ class CommandTests(unittest.TestCase):
             f'    Path({str(entered)!r}).touch()\n'
             '    time.sleep(60)\n'
             '    return [], []\n\n'
-            "from opencapture.opensync_adapter import OpenSyncAdapter\n"
+            "from opencapture.adapters.opensync import OpenSyncAdapter\n"
             "class synchronizer_adapter(OpenSyncAdapter):\n"
             "    scan = staticmethod(scan)\n"
             "    def connect(self, device_id):\n        raise AssertionError('Port opened')\n",
@@ -911,8 +913,8 @@ class CommandTests(unittest.TestCase):
         with capture_host_lock(lock) as acquired:
             self.assertTrue(acquired.is_locked)
 
-    def test_explicit_serve_and_legacy_flags(self):
-        for argv in (['serve', '--port', '5107'], ['--port', '5107']):
+    def test_default_launch_and_explicit_serve(self):
+        for argv, port in (([], 5000), (['serve', '--port', '5107'], 5107)):
             with (
                 self.subTest(argv=argv),
                 patch('opencapture.__main__.create_app') as create,
@@ -920,7 +922,11 @@ class CommandTests(unittest.TestCase):
                 main(argv)
                 create.return_value.run.assert_called_once_with(
                     host='127.0.0.1',
-                    port=5107,
+                    port=port,
                     debug=False,
                     use_reloader=False,
                 )
+
+    def test_flag_only_invocation_is_rejected(self):
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+            main(['--port', '5107'])

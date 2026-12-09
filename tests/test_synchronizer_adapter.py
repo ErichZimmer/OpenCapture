@@ -12,6 +12,7 @@ from uuid import uuid4
 import yaml
 
 from opencapture.__main__ import main
+from fixtures.assignments import assignment_request
 from fixtures.camera_bench import PatternCamera
 from opencapture.acquisition.hardware import HardwareDevices
 from opencapture.adapters.discovery import DeviceInventory
@@ -37,7 +38,7 @@ class SynchronizerContractTests(unittest.TestCase):
 
         self.enterContext(patch.object(OpenSyncAdapter, 'scan', return_value=([], [])))
         camera = {
-            'id': 'gentl:Basler:21',
+            'id': 'gentl-cti:bench:fixture.cti:USB3:21:Basler:21',
             'serial': '21',
             'name': 'Basler acA2500-60um',
             'model': 'acA2500-60um',
@@ -68,7 +69,7 @@ class SynchronizerContractTests(unittest.TestCase):
         profiles = self.response(self.client.get('/api/profiles'))
         sync = {
             'name': 'Bench timer', 'adapter': 'bench',
-            'outputChannels': 10, 'triggerChannels': 1, 'gateChannels': 0,
+            'outputChannels': 10, 'externalTrigger': True, 'externalGate': False,
         }
         light = {'name': 'Bench diode', 'kind': 'diode', 'minDurationUs': 1}
         camera_profile = {
@@ -76,6 +77,8 @@ class SynchronizerContractTests(unittest.TestCase):
             'adapter': 'genicam',
             'triggerInput': 1,
             'triggerTtlWidthUs': 100,
+            'bitDepths': ['Mono8'],
+            'timingByDepth': {'Mono8': {'minInterframeUs': 10, 'maxFrameRateHz': 100}},
         }
         for category, identifier, data in (
             ('cameraProfiles', 'bench-camera', camera_profile),
@@ -91,17 +94,17 @@ class SynchronizerContractTests(unittest.TestCase):
         url = '/api/projects/' + workspace['project']['id']
         camera = {
             'slot': 'cam0', 'profileId': 'bench-camera',
-            'deviceId': 'gentl:Basler:21',
+            'deviceId': 'gentl-cti:bench:fixture.cti:USB3:21:Basler:21',
         }
         registration = {'deviceId': 'bench-unit-A', 'profileId': 'bench-timer'}
         assignment = {
             **registration,
             'laserProfileId': 'bench-diode',
             'outputs': ['diode-1'] + ['unassigned'] * 8 + ['camera-0'],
-            'trigger': 'disabled', 'gate': [],
+            'trigger': 'disabled', 'gate': 'disabled',
             'outputLevels': ['LVTTL'] * 9 + ['TTL'],
             'triggerVoltages': [5.0],
-            'gateVoltages': [],
+            'gateVoltages': [3.3],
             'registrations': [registration],
         }
         acquisition = {
@@ -116,10 +119,105 @@ class SynchronizerContractTests(unittest.TestCase):
         ):
             workspace = self.response(self.client.put(
                 url + '/' + section,
-                json={section: data, 'revision': workspace['project']['revision']},
+                json=assignment_request(workspace, section, data),
             ))
 
         return url, workspace
+
+    def replace_bench_timer(self):
+        source = Path(__file__).parent / 'fixtures' / 'bench_sync.py'
+        self.registry.install('replacement', source)
+        self.enterContext(
+            patch.object(self.vendor, 'scan', return_value=([], []))
+        )
+
+    def test_first_registration_rejects_a_replacement_adapter(self):
+        _, configured = self.create_project()
+        assignment = {
+            'deviceId': None,
+            'registrations': configured['project']['synchronizer']['registrations'],
+        }
+        workspace = self.response(self.client.post(
+            '/api/projects', json={'name': 'New bench'},
+        ))
+        folder = Path(workspace['projectPath'])
+        manifest = folder / 'project.json'
+        original = manifest.read_bytes()
+        url = '/api/projects/' + workspace['project']['id']
+        device, = workspace['opensync']['devices']
+        self.assertEqual(device['adapter'], 'bench')
+
+        payload = assignment_request(workspace, 'synchronizer', assignment)
+        self.replace_bench_timer()
+        for attempt in range(2):
+            reply = self.client.put(url + '/synchronizer', json=payload)
+            self.assertEqual(reply.status_code, 409, attempt)
+            self.assertEqual(manifest.read_bytes(), original)
+
+        reopened = self.response(self.client.post(
+            '/api/projects/open', json={'path': str(folder)},
+        ))
+        self.assertEqual(reopened['project'], workspace['project'])
+
+    def test_registration_edit_uses_the_saved_profile_for_validation(self):
+        _, configured = self.create_project()
+        registrations = configured['project']['synchronizer']['registrations']
+        assignment = {'deviceId': None, 'registrations': registrations}
+        workspace = self.response(self.client.post(
+            '/api/projects', json={'name': 'Unrouted timers'},
+        ))
+        url = '/api/projects/' + workspace['project']['id']
+        saved = self.response(self.client.put(
+            url + '/synchronizer',
+            json=assignment_request(workspace, 'synchronizer', assignment),
+        ))
+
+        self.response(self.client.put('/api/profiles/profiles/bench-timer', json={
+            'revision': saved['profileRevision'],
+            'profile': {
+                'name': 'OpenSync timer',
+                'adapter': 'opensync',
+                'outputChannels': 2,
+                'externalGate': False,
+                'externalTrigger': False,
+            },
+        }))
+        edited = self.response(self.client.put(url + '/synchronizer', json={
+            'revision': saved['project']['revision'],
+            'synchronizer': assignment,
+        }))
+        reopened = self.response(self.client.post(
+            '/api/projects/open', json={'path': workspace['projectPath']},
+        ))
+        self.assertEqual(reopened['project'], edited['project'])
+        self.assertEqual(
+            reopened['project']['setupRecords'], saved['project']['setupRecords'],
+        )
+
+    def test_conflicting_synchronizer_allows_offline_routing_edits(self):
+        url, workspace = self.create_project()
+        self.replace_bench_timer()
+        refreshed = self.response(self.client.get(url + '/devices'))
+        device, = refreshed['opensync']['devices']
+        self.assertFalse(device['connected'])
+        self.assertEqual(device['adapter'], 'bench')
+        self.assertIn(device['id'], ' '.join(refreshed['inventoryIssues']))
+
+        assignment = workspace['project']['synchronizer']
+        assignment['outputs'][0:2] = ['unassigned', 'diode-1']
+        saved = self.response(self.client.put(url + '/synchronizer', json={
+            'revision': workspace['project']['revision'],
+            'synchronizer': assignment,
+        }))
+        reopened = self.response(self.client.post(
+            '/api/projects/open', json={'path': workspace['projectPath']},
+        ))
+        self.assertEqual(reopened['project'], saved['project'])
+        self.assertEqual(reopened['project']['synchronizer'], assignment)
+        self.assertEqual(
+            reopened['project']['setupRecords']['devices'],
+            workspace['project']['setupRecords']['devices'],
+        )
 
     def test_import_discover_register_and_send(self):
         self.enterContext(patch(
@@ -149,7 +247,7 @@ class SynchronizerContractTests(unittest.TestCase):
         self.assertEqual(len(timing['pulse_params']['channel_10']['data']), 2)
         self.assertEqual(timing['pulse_params']['channel_10']['output_level'], 'TTL')
         self.assertEqual(timing['clock_params']['trigger_voltages'], [5.0])
-        self.assertEqual(timing['clock_params']['gate_voltages'], [])
+        self.assertNotIn('gate_voltages', timing['clock_params'])
         self.assertEqual(self.vendor.events, [
             ('connect', 'bench-unit-A'),
             ('load', timing['clock_params'], timing['pulse_params']),
@@ -184,6 +282,8 @@ class SynchronizerContractTests(unittest.TestCase):
                     'triggerInput': 1,
                     'triggerDelayUs': 2.25,
                     'triggerTtlWidthUs': 75.5,
+                    'bitDepths': ['Mono8'],
+                    'timingByDepth': {'Mono8': {'minInterframeUs': 10, 'maxFrameRateHz': 100}},
                 },
             },
         ))
@@ -250,7 +350,7 @@ class SynchronizerContractTests(unittest.TestCase):
             return_value=PatternCamera,
         ))
         url, workspace = self.create_project()
-        laser = read_record(SAMPLES / 'opensync.json')['laserProfiles'][0]
+        laser = read_record(SAMPLES / 'catalog.json')['laserProfiles'][0]
         identifier = laser.pop('id')
         laser['oscillators'][1].update(
             lowPowerDelayUs=350.4,
@@ -347,7 +447,6 @@ class SynchronizerContractTests(unittest.TestCase):
 
         folder = Path(workspace['projectPath'])
         document = project_experiment(folder, {'root': 'projects', 'folder': 'images'})
-        document['synchronizer'] = document.pop('opensync')
         experiment = self.root / 'bench.yaml'
         experiment.write_text(yaml.safe_dump(document), encoding='utf-8')
 

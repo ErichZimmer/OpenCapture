@@ -142,6 +142,58 @@ async function verifyAssignedIllumination(page) {
     await focus.waitFor({state: 'detached'});
 }
 
+async function verifyInputCapabilities(page) {
+    const profile = page.locator('html-import.oc-profiles');
+    const assignment = page.locator('html-import.oc-sync');
+    const edge = assignment.getByLabel('Trigger input', {exact: true});
+    const polarity = assignment.getByLabel('Gate input', {exact: true});
+    const triggerVoltage = assignment.getByLabel('Trigger input voltage (V)');
+    const gateVoltage = assignment.getByLabel('Gate input voltage (V)');
+    const gated = assignment.getByLabel('Channel 1 gated', {exact: true});
+    const save = assignment.getByRole('button', {name: 'Save Assignment'});
+
+    await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
+    await edge.selectOption('falling');
+    await polarity.selectOption('active-low');
+    await triggerVoltage.fill('5');
+    await gateVoltage.fill('20');
+    await gated.check();
+    await save.click();
+    await assignment.waitFor({state: 'detached'});
+
+    for (const [trigger, gate] of [[false, true], [false, false], [true, false], [true, true]]) {
+        await openMenuCommand(page, 'Profiles', 'Synchronizer Profiles…');
+        await profile.getByLabel('External trigger', {exact: true}).setChecked(trigger);
+        await profile.getByLabel('External gate', {exact: true}).setChecked(gate);
+        await profile.getByRole('button', {name: 'Save Changes'}).click();
+        await profile.waitFor({state: 'detached'});
+
+        await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
+        for (const [control, enabled] of [
+            [edge, trigger],
+            [triggerVoltage, trigger],
+            [polarity, gate],
+            [gateVoltage, gate],
+            [gated, gate],
+            [assignment.getByLabel('Channel 1 function'), true],
+            [assignment.getByLabel('Channel 1 output mode'), true]
+        ]) {
+            assert.ok(await control.isVisible());
+            assert.equal(await control.isEnabled(), enabled);
+        }
+
+        assert.equal(await edge.inputValue(), 'falling');
+        assert.equal(await polarity.inputValue(), 'active-low');
+        assert.equal(Number(await triggerVoltage.inputValue()), 5);
+        assert.equal(Number(await gateVoltage.inputValue()), 20);
+        assert.ok(await gated.isChecked());
+
+        await save.click();
+        await assignment.waitFor({state: 'detached'});
+        await page.reload();
+    }
+}
+
 async function verifyTriggerLimits(page, projectFile) {
     await openMenuCommand(page, 'Profiles', 'Synchronizer Profiles…');
     const dialog = page.locator('html-import.oc-profiles');
@@ -518,8 +570,8 @@ async function verifyWorkspace(t) {
     const lamp = assignment.getByLabel('Channel 1 gated', {exact: true});
     const qSwitch = assignment.getByLabel('Channel 2 gated', {exact: true});
     const level = assignment.getByLabel('Channel 6 output mode');
-    const triggerVoltage = assignment.getByLabel('Trigger input voltage 1 (V)');
-    const gateVoltage = assignment.getByLabel('Gate input voltage 1 (V)');
+    const triggerVoltage = assignment.getByLabel('Trigger input voltage (V)');
+    const gateVoltage = assignment.getByLabel('Gate input voltage (V)');
     assert.equal(await lamp.isChecked(), false);
     assert.ok(await qSwitch.isChecked());
     await lamp.check();
@@ -530,13 +582,13 @@ async function verifyWorkspace(t) {
 
     await assignment.getByRole('radio', {name: /OpenSync spare/}).check();
     await laser.selectOption('test-diode');
-    await assignment.getByLabel('Gate channel 1').selectOption('active-high');
+    await assignment.getByLabel('Gate input', {exact: true}).selectOption('active-high');
     await save.click();
     await assignment.waitFor({state: 'detached'});
 
     const file = path.join(projectRoot, 'jet-experiment', 'project.json');
     const saved = JSON.parse(await readFile(file, 'utf8'));
-    assert.equal(saved.synchronizer.deviceId, 'sync-spare');
+    assert.equal(saved.synchronizer.deviceId, 'opensync:SYNC002');
     assert.equal(saved.synchronizer.profileId, 'sync-standard');
     assert.equal(saved.synchronizer.laserProfileId, 'test-diode');
     assert.equal(saved.synchronizer.gate, 'active-high');
@@ -551,7 +603,7 @@ async function verifyWorkspace(t) {
     assert.equal(Number(await triggerVoltage.inputValue()), 5);
     assert.equal(Number(await gateVoltage.inputValue()), 3.3);
 
-    const gateInput = assignment.getByLabel('Gate channel 1');
+    const gateInput = assignment.getByLabel('Gate input', {exact: true});
     await gateInput.selectOption('disabled');
     await gateInput.selectOption('active-low');
     assert.ok(await lamp.isChecked());
@@ -565,7 +617,7 @@ async function verifyWorkspace(t) {
     assert.equal(Number(await gateVoltage.inputValue()), 3.3);
     assert.equal(await laser.inputValue(), 'test-diode');
     assert.ok(await assignment.getByRole('radio', {name: /OpenSync spare/}).isChecked());
-    assert.equal(await assignment.getByLabel('Gate channel 1').inputValue(), 'active-high');
+    assert.equal(await assignment.getByLabel('Gate input', {exact: true}).inputValue(), 'active-high');
 
     await laser.selectOption('demo-flashlamp');
     await assignment.getByLabel('Channel 8 function').selectOption('camera-1');
@@ -702,11 +754,8 @@ async function verifyWorkspace(t) {
     assert.equal(matching[0].id, createdId);
 
     const createdFile = path.join(projectRoot, 'Browser fixture', 'project.json');
-    const legacyProject = JSON.parse(await readFile(createdFile, 'utf8'));
-    assert.equal(legacyProject.imageLayout, 'Per camera');
-    // The host accepts U+0085 as whitespace in an existing project's layout.
-    legacyProject.imageLayout = '\u0085Per camera\u0085';
-    await writeFile(createdFile, JSON.stringify(legacyProject), 'utf8');
+    const createdProject = JSON.parse(await readFile(createdFile, 'utf8'));
+    assert.equal(createdProject.imageLayout, 'Per camera');
     await page.reload();
 
     await openMenuCommand(page, 'Projects', 'Project Settings…');
@@ -720,7 +769,7 @@ async function verifyWorkspace(t) {
     await editor.getByRole('button', {name: 'Save Changes'}).click();
     await editor.waitFor({state: 'detached'});
     const savedProject = JSON.parse(await readFile(createdFile, 'utf8'));
-    assert.equal(savedProject.imageLayout, legacyProject.imageLayout);
+    assert.equal(savedProject.imageLayout, createdProject.imageLayout);
     assert.equal(savedProject.cameras.length, 0);
 
     await openMenuCommand(page, 'Utilities', 'Visualize Timing');
@@ -776,12 +825,13 @@ async function verifyWorkspace(t) {
     assert.deepEqual(
         updated.cameras[1],
         {
-            deviceId: 'camera-device-02',
+            deviceId: 'gentl-cti:demo:fixture.cti:USB3:40192002:Basler:40192002',
             profileId: 'camera-a2a1920-160umbas',
             slot: 'cam1'
         }
     );
     await verifyAssignedIllumination(page);
+    await verifyInputCapabilities(page);
     await verifyTriggerLimits(page, file);
     assert.deepEqual(errors, []);
     assert.deepEqual(remoteRequests, []);

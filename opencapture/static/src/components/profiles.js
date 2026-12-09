@@ -14,8 +14,8 @@ function numericControl(value, key, placeholder = '—') {
     const control = input(value ?? '', 'number');
     control.dataset.key = key;
     control.min = key === 'outputChannels' ? '1' : '0';
-    control.step = key.endsWith('Channels') ? '1' : 'any';
-    if (key.endsWith('Channels')) {
+    control.step = key === 'outputChannels' ? '1' : 'any';
+    if (key === 'outputChannels') {
         control.max = '256';
         control.required = true;
     }
@@ -135,7 +135,7 @@ function shutterTiming(profile, depth) {
         row.append(heading);
 
         for (const format of formats) {
-            const timing = profile.timingByDepth ? profile.timingByDepth[format.value] : profile;
+            const timing = profile.timingByDepth?.[format.value];
             const control = numericControl(format.checked ? timing?.[key] : null, key, '');
             control.dataset.depth = format.value;
             control.required = true;
@@ -179,7 +179,7 @@ function shutterTiming(profile, depth) {
 
 function cameraDetails(profile, adapters) {
     const depth = region('Supported bit depths');
-    const formats = profile.bitDepths ?? [profile.bitDepth];
+    const formats = profile.bitDepths ?? [];
     for (const format of ['Mono8', 'Mono10', 'Mono12']) {
         const enabled = format === 'Mono8' || formats.includes(format);
         depth.append(capability(format, 'bitDepths', enabled));
@@ -428,17 +428,16 @@ function triggerRateLimits(profile) {
 }
 
 function syncDetails(profile, adapters) {
+    const inputs = element('div', 'oc-two-columns');
+    inputs.append(
+        capability('External trigger', 'externalTrigger', profile.externalTrigger),
+        capability('External gate', 'externalGate', profile.externalGate)
+    );
+
     return [
         adapterField(adapters, profile.adapter),
         field('Output channels', numericControl(profile.outputChannels, 'outputChannels')),
-        numericFields(
-            [
-                ['triggerChannels', 'Trigger channels'],
-                ['gateChannels', 'Gate channels']
-            ],
-            profile,
-            'oc-two-columns'
-        ),
+        inputs,
         triggerRateLimits(profile)
     ];
 }
@@ -488,7 +487,10 @@ export async function showProfiles(kind, library, project, commit, trigger) {
     const configs = {
         'camera-profiles': ['Camera Profiles', 'cameraProfiles', cameraDetails, {adapter: 'genicam'}],
         'sync-profiles': ['Synchronizer Profiles', 'profiles', syncDetails, {
-            adapter: 'opensync', outputChannels: 8, triggerChannels: 1, gateChannels: 1
+            adapter: 'opensync',
+            outputChannels: 8,
+            externalTrigger: true,
+            externalGate: true
         }],
         'laser-profiles': ['Laser Profiles', 'laserProfiles', laserDetails, {}]
     };

@@ -59,18 +59,14 @@ async function verifyAcquisition(page, projectFile) {
         'Shows which commands were accepted or rejected.'
     );
 
-    // Simulate an older project that enabled live sending before v2 disabled it.
-    const legacy = JSON.parse(await readFile(projectFile, 'utf8'));
-    delete legacy.acquisition.onOvertrigger;
-    delete legacy.acquisition.start;
-    legacy.acquisition.sendLive = true;
-    legacy.acquisition.exposureUs = 420;
-    legacy.acquisition.sampleCount = 305;
-    legacy.acquisition.repetitionFrequencyHz = null;
-    legacy.acquisition.triggerDelayUs = null;
-    legacy.acquisition.triggerSkips = null;
-    legacy.acquisition.warmUpTriggers = null;
-    await writeFile(projectFile, JSON.stringify(legacy), 'utf8');
+    const settings = JSON.parse(await readFile(projectFile, 'utf8'));
+    settings.acquisition.sendLive = true;
+    settings.acquisition.sampleCount = 305;
+    settings.acquisition.repetitionFrequencyHz = null;
+    settings.acquisition.triggerDelayUs = null;
+    settings.acquisition.triggerSkips = null;
+    settings.acquisition.warmUpTriggers = null;
+    await writeFile(projectFile, JSON.stringify(settings), 'utf8');
     const original = await readFile(projectFile, 'utf8');
     await closePiv(page);
     await stubFolderPicker(page, 'load', path.dirname(projectFile));
@@ -134,7 +130,7 @@ async function verifyAcquisition(page, projectFile) {
     await save.click();
     await savedStatus.waitFor();
     page.off('request', recordWrite);
-    assert.deepEqual(writes, [['PUT', '/api/projects/' + legacy.id + '/acquisition']]);
+    assert.deepEqual(writes, [['PUT', '/api/projects/' + settings.id + '/acquisition']]);
     const offline = JSON.parse(await readFile(projectFile, 'utf8'));
     assert.equal(offline.acquisition.start, 'physical');
     assert.equal('exposureUs' in offline.acquisition, false);
@@ -503,20 +499,40 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     const cameras = page.locator('html-import.oc-cameras');
     await cameras.getByText('0 devices detected').waitFor();
     const hardware = {
-        devices: [{id: 'opensync:XYZ', name: 'OpenSync', port: 'COM42', serial: 'XYZ', connected: true}],
-        cameraDevices: [{id: 'gentl:Basler:A1', serial: 'A1', name: 'Basler bench-camera', model: 'bench-camera',
+        devices: [{id: 'opensync:XYZ', adapter: 'opensync', name: 'OpenSync', port: 'COM42', serial: 'XYZ', connected: true}],
+        cameraDevices: [{id: 'gentl-cti:bench:fixture.cti:USB3:A1:Basler:A1', serial: 'A1', name: 'Basler bench-camera', model: 'bench-camera',
             connection: 'USB3', port: 'USB3 port', connected: true}],
         issues: []
     };
-    await writeFile(inventory, JSON.stringify(hardware));
+    const priorCamera = {...hardware.cameraDevices[0], serial: 'A0'};
+    await writeFile(inventory, JSON.stringify({...hardware, cameraDevices: [priorCamera]}));
     await cameras.getByRole('button', {name: 'Refresh'}).click();
     await cameras.getByText('1 device detected').waitFor();
-    const projectSlot = cameras.getByLabel('Project slot for A1');
+    const projectSlot = cameras.getByLabel('Project slot for A0');
     assert.deepEqual(
         await projectSlot.locator('option').allTextContents(),
         ['Unassigned', 'cam0', 'cam1', 'cam2', 'cam3', 'cam4', 'cam5', 'cam6', 'cam7']
     );
     await projectSlot.selectOption('cam0');
+    const beforeAssignment = await readFile(file, 'utf8');
+
+    await writeFile(inventory, JSON.stringify(hardware));
+    const devicesUrl = host.url + '/api/projects/' + created.id + '/devices';
+    const otherTab = await page.request.get(devicesUrl);
+    assert.equal(otherTab.status(), 200);
+
+    const conflict = page.locator('html-import.oc-error');
+    for (let attempt = 0; attempt < 2; attempt++) {
+        await cameras.getByRole('button', {name: 'Save Assignments'}).click();
+        await conflict.getByText(/changed during discovery/).waitFor();
+        await conflict.getByRole('button', {name: 'OK'}).click();
+        assert.equal(await projectSlot.inputValue(), 'cam0');
+        assert.equal(await readFile(file, 'utf8'), beforeAssignment);
+    }
+
+    await save(cameras, 'Cancel');
+    await openMenuCommand(page, 'Devices', 'Assign Cameras…');
+    await cameras.getByLabel('Project slot for A1').selectOption('cam0');
     await save(cameras, 'Save Assignments');
 
     await page.locator('#assigned-devices').getByRole('button', {name: /cam0/}).click();
@@ -694,10 +710,14 @@ test('v2 shared profile editing, host folders, empty discovery and offline assig
     assert.equal(await syncEntry.count(), 0);
     assert.equal(await page.locator(':focus').textContent(), 'devices');
 
-    const removedProject = (await removal.json()).project;
+    const removed = await removal.json();
+    const restoredDevice = removed.opensync.devices.find(function previouslyAssigned(device) {
+        return device.id === assignedProject.synchronizer.deviceId;
+    });
     const restore = await page.request.put(assignmentUrl, {
         data: {
-            revision: removedProject.revision,
+            revision: removed.project.revision,
+            selectedIdentities: {[restoredDevice.id]: restoredDevice.selectionIdentity},
             synchronizer: assignedProject.synchronizer
         }
     });

@@ -10,7 +10,6 @@ from ..validation import (
     camera_exposure,
     check_camera_output,
     check_device_exposure,
-    saved_camera_exposure,
     saved_camera_output,
 )
 
@@ -24,12 +23,12 @@ def project_exposures(workspace):
     profiles = {
         row['id']: row for row in workspace['opensync']['cameraProfiles']
     }
-    files = workspace.get('cameraFiles', {})
+    files = workspace['cameraFiles']
     exposures = {}
     for camera in workspace['project']['cameras']:
         slot = camera['slot']
         profile = profiles[camera['profileId']]
-        value = saved_camera_exposure(files.get(slot, {}), profile)
+        value = files[slot]['exposureUs']
         exposures[camera['deviceId']] = camera_exposure(
             value,
             f'{slot} exposure',
@@ -61,8 +60,8 @@ class FixtureRig:
                 max(1, math.ceil(profile.get('minExposureUs') or 1)),
                 profile.get('maxExposureUs'),
             )
-            record = workspace.get('cameraFiles', {}).get(slot, {})
-            output = saved_camera_output(record, profile)
+            record = workspace['cameraFiles'][slot]
+            output = saved_camera_output(record)
             check_camera_output(slot, output, profile)
             bits = int(output['bitDepth'][4:])
             factor = 2 if output['sensorBinning'] else 1

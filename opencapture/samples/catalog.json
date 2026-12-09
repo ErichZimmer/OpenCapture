@@ -2,24 +2,32 @@
   "schemaVersion": 1,
   "devices": [
     {
-      "id": "sync-main",
+      "id": "opensync:SYNC001",
       "name": "OpenSync",
-      "port": "COM7"
+      "port": "COM7",
+      "serial": "SYNC001",
+      "adapter": "opensync"
     },
     {
-      "id": "sync-spare",
+      "id": "opensync:SYNC002",
       "name": "OpenSync spare",
-      "port": "COM9"
+      "port": "COM9",
+      "serial": "SYNC002",
+      "adapter": "opensync"
     },
     {
-      "id": "sync-port-3",
+      "id": "opensync:SYNC003",
       "name": "Unknown device",
-      "port": "COM3"
+      "port": "COM3",
+      "serial": "SYNC003",
+      "adapter": "opensync"
     },
     {
-      "id": "sync-port-8",
+      "id": "opensync:SYNC008",
       "name": "Unknown device",
-      "port": "COM8"
+      "port": "COM8",
+      "serial": "SYNC008",
+      "adapter": "opensync"
     }
   ],
   "profiles": [
@@ -28,8 +36,8 @@
       "name": "OpenSync",
       "adapter": "opensync",
       "outputChannels": 8,
-      "triggerChannels": 1,
-      "gateChannels": 1
+      "externalTrigger": true,
+      "externalGate": true
     }
   ],
   "laserProfiles": [
@@ -59,112 +67,136 @@
   ],
   "cameraDevices": [
     {
-      "id": "camera-device-01",
+      "id": "gentl-cti:demo:fixture.cti:USB3:40192001:Basler:40192001",
       "name": "Basler a2A1920-160umBAS",
       "serial": "40192001",
       "connection": "USB3",
       "port": "Port 7",
       "defaultProfileId": "camera-a2a1920-160umbas",
-      "model": "a2A1920-160umBAS"
+      "model": "a2A1920-160umBAS",
+      "vendor": "Basler",
+      "adapter": "genicam"
     },
     {
-      "id": "camera-device-02",
+      "id": "gentl-cti:demo:fixture.cti:USB3:40192002:Basler:40192002",
       "name": "Basler a2A1920-160umBAS",
       "serial": "40192002",
       "connection": "USB3",
       "port": "Port 8",
       "defaultProfileId": "camera-a2a1920-160umbas",
-      "model": "a2A1920-160umBAS"
+      "model": "a2A1920-160umBAS",
+      "vendor": "Basler",
+      "adapter": "genicam"
     },
     {
-      "id": "camera-device-03",
+      "id": "gentl-cti:demo:fixture.cti:USB3:40192003:Basler:40192003",
       "name": "Basler a2A1920-160umBAS",
       "serial": "40192003",
       "connection": "USB3",
       "port": "Port 9",
       "defaultProfileId": "camera-a2a1920-160umbas",
-      "model": "a2A1920-160umBAS"
+      "model": "a2A1920-160umBAS",
+      "vendor": "Basler",
+      "adapter": "genicam"
     },
     {
-      "id": "camera-device-04",
+      "id": "gentl-cti:demo:fixture.cti:USB3:40192004:Basler:40192004",
       "name": "Basler a2A1920-160umBAS",
       "serial": "40192004",
       "connection": "USB3",
       "port": "Port 10",
       "defaultProfileId": "camera-a2a1920-160umbas",
-      "model": "a2A1920-160umBAS"
+      "model": "a2A1920-160umBAS",
+      "vendor": "Basler",
+      "adapter": "genicam"
     },
     {
-      "id": "camera-device-05",
+      "id": "gentl-cti:demo:fixture.cti:USB3:40192005:Basler:40192005",
       "name": "Basler a2A1920-160umBAS",
       "serial": "40192005",
       "connection": "USB3",
       "port": "Port 11",
       "defaultProfileId": "camera-a2a1920-160umbas",
-      "model": "a2A1920-160umBAS"
+      "model": "a2A1920-160umBAS",
+      "vendor": "Basler",
+      "adapter": "genicam"
     },
     {
-      "id": "camera-device-06",
+      "id": "gentl-cti:demo:fixture.cti:USB3:40192006:Basler:40192006",
       "name": "Basler a2A1920-160umBAS",
       "serial": "40192006",
       "connection": "USB3",
       "port": "Port 12",
       "defaultProfileId": "camera-a2a1920-160umbas",
-      "model": "a2A1920-160umBAS"
+      "model": "a2A1920-160umBAS",
+      "vendor": "Basler",
+      "adapter": "genicam"
     },
     {
-      "id": "camera-device-07",
+      "id": "gentl-cti:demo:fixture.cti:USB3:40192007:Basler:40192007",
       "name": "Basler a2A1920-160umBAS",
       "serial": "40192007",
       "connection": "USB3",
       "port": "Port 13",
       "defaultProfileId": "camera-a2a1920-160umbas",
-      "model": "a2A1920-160umBAS"
+      "model": "a2A1920-160umBAS",
+      "vendor": "Basler",
+      "adapter": "genicam"
     },
     {
-      "id": "camera-device-08",
+      "id": "gentl-cti:demo:fixture.cti:USB3:40192008:Basler:40192008",
       "name": "Basler a2A1920-160umBAS",
       "serial": "40192008",
       "connection": "USB3",
       "port": "Port 14",
       "defaultProfileId": "camera-a2a1920-160umbas",
-      "model": "a2A1920-160umBAS"
+      "model": "a2A1920-160umBAS",
+      "vendor": "Basler",
+      "adapter": "genicam"
     },
     {
-      "id": "camera-device-09",
+      "id": "gentl-cti:demo:fixture.cti:USB3:40192009:Basler:40192009",
       "name": "Basler a2A1920-160umBAS",
       "serial": "40192009",
       "connection": "USB3",
       "port": "Port 15",
       "defaultProfileId": "camera-a2a1920-160umbas",
-      "model": "a2A1920-160umBAS"
+      "model": "a2A1920-160umBAS",
+      "vendor": "Basler",
+      "adapter": "genicam"
     },
     {
-      "id": "camera-device-10",
+      "id": "gentl-cti:demo:fixture.cti:USB3:40192010:Basler:40192010",
       "name": "Basler a2A1920-160umBAS",
       "serial": "40192010",
       "connection": "USB3",
       "port": "Port 16",
       "defaultProfileId": "camera-a2a1920-160umbas",
-      "model": "a2A1920-160umBAS"
+      "model": "a2A1920-160umBAS",
+      "vendor": "Basler",
+      "adapter": "genicam"
     },
     {
-      "id": "camera-device-11",
+      "id": "gentl-cti:demo:fixture.cti:USB3:40192011:Basler:40192011",
       "name": "Basler a2A1920-160umBAS",
       "serial": "40192011",
       "connection": "USB3",
       "port": "Port 17",
       "defaultProfileId": "camera-a2a1920-160umbas",
-      "model": "a2A1920-160umBAS"
+      "model": "a2A1920-160umBAS",
+      "vendor": "Basler",
+      "adapter": "genicam"
     },
     {
-      "id": "camera-device-12",
+      "id": "gentl-cti:demo:fixture.cti:USB3:40192012:Basler:40192012",
       "name": "Basler a2A1920-160umBAS",
       "serial": "40192012",
       "connection": "USB3",
       "port": "Port 18",
       "defaultProfileId": "camera-a2a1920-160umbas",
-      "model": "a2A1920-160umBAS"
+      "model": "a2A1920-160umBAS",
+      "vendor": "Basler",
+      "adapter": "genicam"
     }
   ],
   "cameraProfiles": [

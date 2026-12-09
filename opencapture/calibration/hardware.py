@@ -73,7 +73,7 @@ def project_cameras(workspace):
             camera.slot,
             device,
             profiles[camera.profile_id],
-            workspace.get('cameraFiles', {}),
+            workspace['cameraFiles'],
         )
 
     return assignments

@@ -32,11 +32,11 @@ class AcquisitionSettings:
             trigger_delay_us=record['triggerDelayUs'],
             warm_up_triggers=record['warmUpTriggers'],
             mode=record['mode'],
-            start=record.get('start', 'software'),
+            start=record['start'],
             save_tiffs=record['saveTiffs'],
             send_live=record['sendLive'],
-            on_overtrigger=record.get('onOvertrigger', 'stop'),
-            keep_incomplete_capture=record.get('keepIncompleteCapture', False),
+            on_overtrigger=record['onOvertrigger'],
+            keep_incomplete_capture=record['keepIncompleteCapture'],
         )
 
     def as_record(self):

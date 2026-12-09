@@ -42,7 +42,7 @@ def redirected_app_data(home, target):
 
 def experiment_document():
     return {
-        'schema_version': 1,
+        'schema_version': 2,
         'name': 'Jet experiment',
         'destination': {'root': 'projects', 'folder': 'runs'},
         'capture': {
@@ -62,21 +62,24 @@ def experiment_document():
                 'profile': {
                     'id': 'camera-a2a1920-160umbas',
                     'name': 'a2A1920-160umBAS',
-                    'adapter': 'GenICam',
+                    'adapter': 'genicam',
                     'triggerDelayUs': 0,
-                    'minInterframeUs': 100,
+                    'bitDepths': ['Mono8'],
+                    'timingByDepth': {
+                        'Mono8': {'minInterframeUs': 100, 'maxFrameRateHz': 1e9},
+                    },
                 },
             }
         ],
-        'opensync': {
-            'device': 'COM7',
+        'synchronizer': {
+            'device': 'opensync:SYNC001',
             'profile': {
                 'id': 'sync-standard',
                 'name': 'OpenSync',
-                'adapter': 'OpenSync',
+                'adapter': 'opensync',
                 'outputChannels': 8,
-                'triggerChannels': 1,
-                'gateChannels': 1,
+                'externalTrigger': True,
+                'externalGate': True,
             },
             'laser_profile': {
                 'id': 'test-diode',
@@ -105,11 +108,52 @@ class ExperimentTests(unittest.TestCase):
         self.path.write_text(yaml.safe_dump(self.document), encoding='utf-8')
         return load_experiment(self.path, self.roots)
 
+    def test_unsupported_inputs_omit_voltage_fields(self):
+        sync = self.document['synchronizer']
+        for kind in ('trigger', 'gate'):
+            sync['profile']['external' + kind.title()] = False
+            sync[kind] = []
+            field = kind + '_voltages'
+            for value in ([], [3.3]):
+                with self.subTest(field=field, value=value):
+                    sync[field] = value
+                    with self.assertRaisesRegex(ProjectError, 'supported input'):
+                        self.resolve()
+
+            del sync[field]
+            self.assertNotIn(field, self.resolve().as_dict()['synchronizer'])
+
+    def test_obsolete_yaml_fields_are_rejected_without_rewriting(self):
+        for field in ('opensync', 'output_level'):
+            with self.subTest(field=field):
+                document = experiment_document()
+                if field == 'opensync':
+                    document[field] = document.pop('synchronizer')
+                else:
+                    document['synchronizer'][field] = 'TTL'
+
+                encoded = yaml.safe_dump(document).encode('utf-8')
+                self.path.write_bytes(encoded)
+                with self.assertRaises(ProjectError):
+                    load_experiment(self.path, self.roots)
+                self.assertEqual(self.path.read_bytes(), encoded)
+
+    def test_version_one_snapshot_is_rejected_without_rewriting(self):
+        snapshot = self.resolve().as_dict()
+        snapshot['schema_version'] = 1
+        snapshot['opensync'] = snapshot.pop('synchronizer')
+        encoded = yaml.safe_dump(snapshot).encode('utf-8')
+        self.path.write_bytes(encoded)
+
+        with self.assertRaisesRegex(ProjectError, 'schema version'):
+            load_experiment(self.path, self.roots)
+        self.assertEqual(self.path.read_bytes(), encoded)
+
     def test_yaml_exposure_limits_follow_each_camera_profile(self):
         capture = self.document['capture']
         capture.update(mode='single_exposure', repetition_frequency_hz=0.05)
         camera = self.document['cameras'][0]
-        profiles = read_record(SAMPLES / 'opensync.json')['cameraProfiles']
+        profiles = read_record(SAMPLES / 'catalog.json')['cameraProfiles']
         for profile in profiles:
             camera['profile'] = profile
             maximum = profile['maxExposureUs']
@@ -141,7 +185,7 @@ class ExperimentTests(unittest.TestCase):
 
     def test_yaml_omitted_interframe_time_follows_capture_mode(self):
         camera = self.document['cameras'][0]
-        profiles = read_record(SAMPLES / 'opensync.json')['cameraProfiles']
+        profiles = read_record(SAMPLES / 'catalog.json')['cameraProfiles']
         camera['profile'] = profiles[0]
         camera['exposure_us'] = 100
         capture = self.document['capture']
@@ -162,7 +206,7 @@ class ExperimentTests(unittest.TestCase):
         extra = copy.deepcopy(self.document['cameras'][0])
         extra.update(alias='cam0', serial='42')
         self.document['cameras'].append(extra)
-        self.document['opensync']['outputs'][5] = 'camera-0'
+        self.document['synchronizer']['outputs'][5] = 'camera-0'
         cases = (
             ('single_exposure', None, ['single_exposure'], [0], [1], None),
             (
@@ -233,9 +277,12 @@ class ExperimentTests(unittest.TestCase):
                 ('minInterframeUs', 101, 'shutter gap|recovery'),
                 ('maxFrameRateHz', 2499, 'frame rate'),
             ):
+                target = camera['profile']
+                if field != 'blindTimeUs':
+                    target = target['timingByDepth']['Mono8']
                 with (
                     self.subTest(spacing=spacing, limit=field),
-                    patch.dict(camera['profile'], {field: limit}),
+                    patch.dict(target, {field: limit}),
                     self.assertRaisesRegex(ProjectError, diagnostic),
                 ):
                     self.resolve()
@@ -251,12 +298,13 @@ class ExperimentTests(unittest.TestCase):
             interframe_us=150_000,
             trigger_delay_us=10_000,
         )
-        sync = self.document['opensync']
+        sync = self.document['synchronizer']
         sync['trigger'] = ['rising']
         sync['laser_profile']['minFrequencyHz'] = 4
 
         camera = self.document['cameras'][0]
-        camera['profile'].update(triggerDelayUs=25_000, minInterframeUs=25_000)
+        camera['profile']['triggerDelayUs'] = 25_000
+        camera['profile']['timingByDepth']['Mono8']['minInterframeUs'] = 25_000
         camera['exposure_us'] = 100_001
         with self.assertRaisesRegex(ProjectError, 'sample period'):
             self.resolve()
@@ -272,7 +320,7 @@ class ExperimentTests(unittest.TestCase):
 
         for limit in (29, 55, 29.97):
             with self.subTest(limit=limit):
-                profile['maxFrameRateHz'] = limit
+                profile['timingByDepth']['Mono8']['maxFrameRateHz'] = limit
                 capture['repetition_frequency_hz'] = limit
                 plan = self.resolve().as_dict()
                 self.assertEqual(plan['cameras'][0]['expected_frames'], 2)
@@ -287,11 +335,11 @@ class ExperimentTests(unittest.TestCase):
     def test_hardware_timing_requires_a_feasible_sample_rate(self):
         capture = self.document['capture']
         capture.update(mode='single_exposure', timing='hardware', samples=2)
-        self.document['opensync']['trigger'] = ['rising']
-        laser = self.document['opensync']['laser_profile']
+        self.document['synchronizer']['trigger'] = ['rising']
+        laser = self.document['synchronizer']['laser_profile']
         laser['minFrequencyHz'] = 20
         camera = self.document['cameras'][0]['profile']
-        camera['maxFrameRateHz'] = 10
+        camera['timingByDepth']['Mono8']['maxFrameRateHz'] = 10
 
         with self.assertRaises(ProjectError):
             self.resolve()
@@ -301,13 +349,13 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual(plan['cameras'][0]['expected_frames'], 1)
 
         capture['samples'] = 2
-        camera['maxFrameRateHz'] = 20
+        camera['timingByDepth']['Mono8']['maxFrameRateHz'] = 20
         plan = self.resolve().as_dict()
         self.assertEqual(plan['cameras'][0]['expected_frames'], 2)
         self.assertIsNone(plan['capture']['repetition_frequency_hz'])
 
         laser['minFrequencyHz'] = None
-        rate_limits = ((camera, 'maxFrameRateHz'), (laser, 'maxFrequencyHz'))
+        rate_limits = ((camera['timingByDepth']['Mono8'], 'maxFrameRateHz'), (laser, 'maxFrequencyHz'))
         for profile, field in rate_limits:
             with (
                 self.subTest(field=field),
@@ -319,16 +367,16 @@ class ExperimentTests(unittest.TestCase):
     def test_hardware_cadence_accounts_for_b_to_next_a(self):
         capture = self.document['capture']
         capture.update(timing='hardware', interframe_us=600, samples=2)
-        self.document['opensync']['trigger'] = ['falling']
-        laser = self.document['opensync']['laser_profile']
+        self.document['synchronizer']['trigger'] = ['falling']
+        laser = self.document['synchronizer']['laser_profile']
         laser['minFrequencyHz'] = 1000
         camera = self.document['cameras'][0]['profile']
-        camera['minInterframeUs'] = 201
+        camera['timingByDepth']['Mono8']['minInterframeUs'] = 201
 
         with self.assertRaises(ProjectError):
             self.resolve()
 
-        camera['minInterframeUs'] = 200
+        camera['timingByDepth']['Mono8']['minInterframeUs'] = 200
         plan = self.resolve().as_dict()
         self.assertEqual(plan['sequence']['frame_roles'], ['A', 'B'])
         self.assertEqual(plan['cameras'][0]['expected_frames'], 4)
@@ -342,7 +390,7 @@ class ExperimentTests(unittest.TestCase):
         )
         camera = self.document['cameras'][0]
         camera['exposure_us'] = 100
-        camera['profile']['maxFrameRateHz'] = 1500
+        camera['profile']['timingByDepth']['Mono8']['maxFrameRateHz'] = 1500
 
         plan = self.resolve().as_dict()
         self.assertEqual(plan['cameras'][0]['expected_frames'], 2)
@@ -351,7 +399,7 @@ class ExperimentTests(unittest.TestCase):
         with self.assertRaisesRegex(ProjectError, 'Camera frame rate'):
             self.resolve()
 
-        camera['profile']['maxFrameRateHz'] = 2000
+        camera['profile']['timingByDepth']['Mono8']['maxFrameRateHz'] = 2000
         plan = self.resolve().as_dict()
         self.assertEqual(plan['cameras'][0]['expected_frames'], 4)
 
@@ -360,10 +408,10 @@ class ExperimentTests(unittest.TestCase):
         capture.update(repetition_frequency_hz=1000, interframe_us=850)
         camera = self.document['cameras'][0]
         camera['exposure_us'] = 400
-        laser = self.document['opensync']['laser_profile']
+        laser = self.document['synchronizer']['laser_profile']
 
         for profile, field in (
-            (camera['profile'], 'minInterframeUs'),
+            (camera['profile']['timingByDepth']['Mono8'], 'minInterframeUs'),
             (laser, 'minSeparationUs'),
         ):
             with self.subTest(field=field):
@@ -380,7 +428,7 @@ class ExperimentTests(unittest.TestCase):
     def test_autocorrelation_requires_two_complete_distinct_light_pulses(self):
         capture = self.document['capture']
         capture.update(mode='autocorrelation', interframe_us=60)
-        laser = self.document['opensync']['laser_profile']
+        laser = self.document['synchronizer']['laser_profile']
         for duration in (60, 80):
             with self.subTest(duration=duration):
                 laser['minDurationUs'] = duration
@@ -404,7 +452,7 @@ class ExperimentTests(unittest.TestCase):
         second.update(alias='cam1', serial='42')
         second['profile']['triggerDelayUs'] = 10
         self.document['cameras'].append(second)
-        self.document['opensync']['outputs'][3] = 'camera-1'
+        self.document['synchronizer']['outputs'][3] = 'camera-1'
 
         plan = self.resolve().as_dict()
         events = plan['sequence']['events_per_sample']
@@ -430,7 +478,7 @@ class ExperimentTests(unittest.TestCase):
         end = start + pulse['illumination_duration_us']
         self.assertLessEqual(end, 20_300)
 
-        self.document['opensync']['laser_profile']['minDurationUs'] = 5
+        self.document['synchronizer']['laser_profile']['minDurationUs'] = 5
         camera['exposure_us'] = 4
         with self.assertRaisesRegex(ProjectError, 'fit in every camera exposure'):
             self.resolve()
@@ -454,7 +502,7 @@ class ExperimentTests(unittest.TestCase):
             timing='hardware',
             interframe_us=60,
         )
-        self.document['opensync']['trigger'] = ['rising']
+        self.document['synchronizer']['trigger'] = ['rising']
         profile = self.document['cameras'][0]['profile']
 
         for delay in (100.25, 100.2, 100.3, 250.1):
@@ -494,7 +542,7 @@ class ExperimentTests(unittest.TestCase):
             mode='single_exposure',
             timing='hardware',
         )
-        self.document['opensync']['trigger'] = ['rising']
+        self.document['synchronizer']['trigger'] = ['rising']
         camera = self.document['cameras'][0]
         camera['exposure_us'] = 3
         profile = camera['profile']
@@ -526,17 +574,16 @@ class ExperimentTests(unittest.TestCase):
             timing='hardware',
             interframe_us=60,
         )
-        self.document['opensync']['trigger'] = ['rising']
+        self.document['synchronizer']['trigger'] = ['rising']
 
-        catalog = self.root / 'opensync.json'
-        catalog.write_bytes((SAMPLES / catalog.name).read_bytes())
         project = read_record(SAMPLES / 'project.json')
         self.document['image_layout'] = project['imageLayout']
         project.update(
             setupVersion=2,
             setupRecords={
+                **project['setupRecords'],
                 'cameraProfiles': [profile],
-                'laserProfiles': [self.document['opensync']['laser_profile']],
+                'laserProfiles': [self.document['synchronizer']['laser_profile']],
             },
             acquisition={
                 **ACQUISITION_DEFAULTS,
@@ -547,10 +594,13 @@ class ExperimentTests(unittest.TestCase):
             },
         )
         project['cameras'][0]['slot'] = 'cam7'
+        self.write_camera_file(project['cameras'][0])
+        profile['triggerInput'] = 1
+        self.document['cameras'][0]['device_id'] = project['cameras'][0]['deviceId']
         project['synchronizer'].update(
             trigger='rising',
             laserProfileId='test-diode',
-            outputs=self.document['opensync']['outputs'],
+            outputs=self.document['synchronizer']['outputs'],
         )
 
         manifest = self.root / 'project.json'
@@ -560,7 +610,7 @@ class ExperimentTests(unittest.TestCase):
             for setting in (whole, float(whole)):
                 with self.subTest(whole=whole, spelling=type(setting)):
                     profile.update(
-                        maxExposureUs=setting,
+                        maxExposureUs=whole,
                         triggerDelayUs=setting,
                     )
                     manifest.write_text(json.dumps(project), encoding='utf-8')
@@ -604,7 +654,7 @@ class ExperimentTests(unittest.TestCase):
 
         # This window admits fractional starts only.
         camera['exposure_us'] = 61
-        self.document['opensync']['laser_profile']['minDurationUs'] = 0.99
+        self.document['synchronizer']['laser_profile']['minDurationUs'] = 0.99
         events = self.resolve().as_dict()['sequence']['events_per_sample']
         first, second = [
             Fraction(str(event['offset_us']))
@@ -616,7 +666,7 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual(second - first, 60)
         self.assertLessEqual(second + Fraction('0.99'), opening + 61)
 
-        self.document['opensync']['laser_profile']['minDurationUs'] = 1
+        self.document['synchronizer']['laser_profile']['minDurationUs'] = 1
         with self.assertRaises(ProjectError):
             self.resolve()
 
@@ -631,14 +681,14 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual(last_pulse['offset_us'], 160.2)
         self.assertEqual(last_pulse['illumination_duration_us'], 1)
 
-        laser = self.document['opensync']['laser_profile']
+        laser = self.document['synchronizer']['laser_profile']
         laser['minDurationUs'] = 1.000000000000001
         with self.assertRaises(ProjectError):
             self.resolve()
 
     def test_each_active_flashlamp_needs_a_distinct_pulse_per_sample(self):
-        opensync = self.document['opensync']
-        laser = read_record(SAMPLES / 'opensync.json')['laserProfiles'][0]
+        opensync = self.document['synchronizer']
+        laser = read_record(SAMPLES / 'catalog.json')['laserProfiles'][0]
         opensync['laser_profile'] = laser
         opensync['outputs'] = [
             'flashlamp-1',
@@ -675,7 +725,7 @@ class ExperimentTests(unittest.TestCase):
     def test_start_policy_is_independent_of_sample_timing(self):
         for timing in ('free_run', 'hardware'):
             trigger = 'rising' if timing == 'hardware' else 'disabled'
-            self.document['opensync']['trigger'] = [trigger]
+            self.document['synchronizer']['trigger'] = [trigger]
             for start in ('physical', 'software'):
                 with self.subTest(timing=timing, start=start):
                     self.document['capture'].update(
@@ -696,6 +746,8 @@ class ExperimentTests(unittest.TestCase):
             maxGainDb=12,
             sensorBinning=True,
         )
+        timing = camera['profile']['timingByDepth']
+        timing['Mono10'] = timing['Mono8'].copy()
         del camera['pixel_format']
         resolved = self.resolve().as_dict()['cameras'][0]
         self.assertEqual(resolved['pixel_format'], 'Mono8')
@@ -726,7 +778,11 @@ class ExperimentTests(unittest.TestCase):
 
     def test_eight_slots_with_individual_pixel_formats_and_inputs(self):
         prototype = self.document['cameras'][0]
-        formats = ('Mono8', 'Mono10', 'Mono12', 'Mono16')
+        formats = ('Mono8', 'Mono10', 'Mono12')
+        profile = prototype['profile']
+        profile['bitDepths'] = list(formats)
+        timing = profile['timingByDepth']['Mono8']
+        profile['timingByDepth'] = {depth: timing.copy() for depth in formats}
         cameras = []
         outputs = ['diode-1']
         for slot in range(8):
@@ -734,7 +790,7 @@ class ExperimentTests(unittest.TestCase):
             camera.update(
                 alias=f'cam{slot}',
                 serial=str(100 + slot),
-                pixel_format=formats[slot % 4],
+                pixel_format=formats[slot % len(formats)],
                 trigger_input='Line3',
                 trigger_edge='falling',
             )
@@ -742,8 +798,8 @@ class ExperimentTests(unittest.TestCase):
             outputs.append(f'camera-{slot}')
 
         self.document['cameras'] = cameras
-        self.document['opensync']['profile']['outputChannels'] = 9
-        self.document['opensync']['outputs'] = outputs
+        self.document['synchronizer']['profile']['outputChannels'] = 9
+        self.document['synchronizer']['outputs'] = outputs
         sequence = self.resolve().as_dict()['sequence']
         with self.assertRaisesRegex(ProjectError, 'eight outputs'):
             pulse_settings(sequence['clock_params'], sequence['pulse_params'])
@@ -751,14 +807,14 @@ class ExperimentTests(unittest.TestCase):
         # A single Pico needs one of its eight outputs for illumination.
         cameras.pop(0)
         outputs.pop(1)
-        self.document['opensync']['profile']['outputChannels'] = 8
+        self.document['synchronizer']['profile']['outputChannels'] = 8
         plan = self.resolve().as_dict()
         for slot, camera in enumerate(plan['cameras'], start=1):
             self.assertEqual(camera['alias'], f'cam{slot}')
             self.assertEqual(camera['expected_frames'], 6)
             self.assertEqual(camera['opensync_output'], slot + 1)
             self.assertEqual(camera['trigger_input'], 'Line3')
-            self.assertEqual(camera['pixel_format'], formats[slot % 4])
+            self.assertEqual(camera['pixel_format'], formats[slot % len(formats)])
 
         cameras.append(copy.deepcopy(prototype))
         with self.assertRaises(ProjectError):
@@ -766,14 +822,13 @@ class ExperimentTests(unittest.TestCase):
 
     def test_project_snapshots_and_relative_profiles_resolve_identically(self):
         project = read_record(SAMPLES / 'project.json')
-        catalog = read_record(SAMPLES / 'opensync.json')
-        catalog['devices'][0]['serial'] = 'sync01'
+        catalog = read_record(SAMPLES / 'catalog.json')
         saved = {
             'cameraDevices': catalog['cameraDevices'][:1],
             'cameraProfiles': catalog['cameraProfiles'][:1],
             'devices': catalog['devices'][:1],
             'profiles': catalog['profiles'][:1],
-            'laserProfiles': [self.document['opensync']['laser_profile']],
+            'laserProfiles': [self.document['synchronizer']['laser_profile']],
         }
         saved['cameraProfiles'][0].update(
             triggerInput=0,
@@ -781,7 +836,7 @@ class ExperimentTests(unittest.TestCase):
             triggerDelayUs=17.000001,
             maxExposureUs=2**53 + 1,
         )
-        saved['profiles'][0].update(triggerChannels=2, gateChannels=0)
+        saved['profiles'][0].update(externalTrigger=True, externalGate=False)
         self.document['name'] = ' Jet\u00a0A '
         self.document['image_layout'] = project['imageLayout']
         project.update(
@@ -798,13 +853,14 @@ class ExperimentTests(unittest.TestCase):
             },
         )
         project['cameras'][0]['slot'] = 'cam7'
+        self.write_camera_file(project['cameras'][0])
         project['synchronizer'].update(
-            registrations=[{'deviceId': 'sync-main', 'profileId': 'sync-standard'}],
+            registrations=[{'deviceId': 'opensync:SYNC001', 'profileId': 'sync-standard'}],
             laserProfileId='test-diode',
-            outputs=self.document['opensync']['outputs'],
+            outputs=self.document['synchronizer']['outputs'],
             trigger='falling',
-            triggerVoltages=[1.6, 20],
-            gateVoltages=[],
+            triggerVoltages=[1.6],
+            gateVoltages=[3.3],
             outputLevels=['TTL'] + ['LVTTL'] * 7,
             gated=[False, True] + [None] * 6,
         )
@@ -818,20 +874,20 @@ class ExperimentTests(unittest.TestCase):
             trigger_delay_us=10.0,
             trigger_skips=1,
         )
-        opensync = self.document['opensync']
+        opensync = self.document['synchronizer']
         opensync.update(
-            device='opensync:sync01',
-            trigger=['falling', 'disabled'],
+            device='opensync:SYNC001',
+            trigger=['falling'],
             gate=[],
-            trigger_voltages=[1.6, 20],
-            gate_voltages=[],
+            trigger_voltages=[1.6],
             output_levels=['TTL'] + ['LVTTL'] * 7,
             gated=[False, True] + [None] * 6,
         )
-        opensync['profile'].update(triggerChannels=2, gateChannels=0)
+        opensync['profile'].update(externalTrigger=True, externalGate=False)
         profile = self.root / 'camera.json'
         camera = self.document['cameras'][0]
         camera['trigger_input'] = 'Line0'
+        camera['device_id'] = saved['cameraDevices'][0]['id']
         camera['profile'] = saved['cameraProfiles'][0].copy()
         contents = json.dumps({'type': 'camera', **camera['profile']})
         profile.write_text(contents, encoding='utf-8')
@@ -844,6 +900,7 @@ class ExperimentTests(unittest.TestCase):
             self.document['destination'],
             start='physical',
         )
+        self.assertEqual(project_plan.as_dict()['schema_version'], 2)
         self.assertEqual(project_plan, yaml_plan)
         self.assertEqual(hash(project_plan), hash(yaml_plan))
         camera_profile = yaml_plan.as_dict()['cameras'][0]['profile']
@@ -861,7 +918,7 @@ class ExperimentTests(unittest.TestCase):
             trigger_skips=None,
             repetition_frequency_hz=5.0,
         )
-        opensync['trigger'] = ['disabled', 'disabled']
+        opensync['trigger'] = ['disabled']
         free_run = load_project_plan(
             self.root,
             self.roots,
@@ -885,19 +942,25 @@ class ExperimentTests(unittest.TestCase):
         with self.assertRaises(ProjectError):
             self.resolve()
 
+    def write_camera_file(self, camera):
+        directory = self.root / 'devices'
+        directory.mkdir(exist_ok=True)
+        record = {**read_record(SAMPLES / 'devices' / 'cam0.json'), **camera}
+        path = directory / (camera['slot'] + '.json')
+        path.write_text(json.dumps(record), encoding='utf-8')
+
     def write_v2_project(self, saved):
         project = read_record(SAMPLES / 'project.json')
         project.update(
             setupVersion=2,
-            setupRecords=saved,
+            setupRecords={**project['setupRecords'], **saved},
             acquisition={**ACQUISITION_DEFAULTS, 'interframeUs': 100},
         )
         manifest = self.root / 'project.json'
         manifest.write_text(json.dumps(project), encoding='utf-8')
+        self.write_camera_file(project['cameras'][0])
 
     def test_saved_project_requires_a_valid_workspace_header(self):
-        catalog = self.root / 'opensync.json'
-        catalog.write_bytes((SAMPLES / catalog.name).read_bytes())
         self.write_v2_project({})
 
         manifest = self.root / 'project.json'
@@ -961,49 +1024,59 @@ class ExperimentTests(unittest.TestCase):
                 with self.assertRaises(ProjectError):
                     load_project_plan(folder, self.roots, destination)
 
-    def test_zero_channel_profile_requires_disabled_legacy_inputs(self):
-        catalog = read_record(SAMPLES / 'opensync.json')
-        profile = catalog['profiles'][0]
-        profile.update(triggerChannels=0, gateChannels=0)
-        local = self.root / 'opensync.json'
-        local.write_text(json.dumps(catalog), encoding='utf-8')
+    def test_unavailable_inputs_keep_project_selections_out_of_timing(self):
         self.write_v2_project({})
+        path = self.root / 'project.json'
+        project = read_record(path)
+        profile = project['setupRecords']['profiles'][0]
+        project['synchronizer'].update(
+            trigger='disabled', gate='active-low',
+            triggerVoltages=[5], gateVoltages=[3.3], gated=[True] * 8,
+        )
+        path.write_text(json.dumps(project), encoding='utf-8')
+        before = path.read_bytes()
 
-        destination = self.document['destination']
-        plan = load_project_plan(self.root, self.roots, destination).as_dict()
-        self.assertEqual(plan['opensync']['trigger'], [])
-        self.assertEqual(plan['opensync']['gate'], [])
-
-        manifest = self.root / 'project.json'
-        project = read_record(manifest)
-        for kind, active in (('trigger', 'rising'), ('gate', 'active-high')):
-            with self.subTest(kind=kind):
-                with patch.dict(project['synchronizer'], {kind: active}):
-                    contents = json.dumps(project)
-                manifest.write_text(contents, encoding='utf-8')
-
-                with self.assertRaises(ProjectError):
-                    load_project_plan(self.root, self.roots, destination)
+        for trigger in (False, True):
+            for gate in (False, True):
+                with self.subTest(trigger=trigger, gate=gate):
+                    current = {
+                        **profile,
+                        'externalTrigger': trigger,
+                        'externalGate': gate,
+                    }
+                    plan = load_project_plan(
+                        self.root,
+                        self.roots,
+                        self.document['destination'],
+                        synchronizer_profiles=[current],
+                    )
+                    sync = plan.as_dict()['synchronizer']
+                    self.assertEqual(sync['trigger'], ['disabled'] if trigger else [])
+                    self.assertEqual(sync['gate'], ['active-low'] if gate else [])
+                    self.assertEqual(sync.get('trigger_voltages'), [5] if trigger else None)
+                    self.assertEqual(sync.get('gate_voltages'), [3.3] if gate else None)
+                    self.assertEqual(sync.get('gated'), [True] * 8 if gate else None)
+                    self.assertEqual(path.read_bytes(), before)
 
     def test_saved_discovery_ids_must_match_the_selected_equipment(self):
-        catalog = read_record(SAMPLES / 'opensync.json')
-        local = self.root / 'opensync.json'
-        local.write_text(json.dumps(catalog), encoding='utf-8')
+        catalog = read_record(SAMPLES / 'catalog.json')
 
         camera = catalog['cameraDevices'][0]
-        camera['id'] = f'gentl:Basler:{camera["serial"]}'
         sync = catalog['devices'][0]
         sync.update(id='opensync:SYNC001', serial='SYNC001')
 
         project = read_record(SAMPLES / 'project.json')
         project.update(
             setupVersion=2,
-            setupRecords={'cameraDevices': [camera], 'devices': [sync]},
+            setupRecords={**project['setupRecords'], 'cameraDevices': [camera], 'devices': [sync]},
             acquisition={**ACQUISITION_DEFAULTS, 'interframeUs': 100},
         )
         project['cameras'][0]['deviceId'] = camera['id']
         project['synchronizer']['deviceId'] = sync['id']
         project['synchronizer']['registrations'][0]['deviceId'] = sync['id']
+
+        project['synchronizer']['registrations'] = project['synchronizer']['registrations'][:1]
+        self.write_camera_file(project['cameras'][0])
 
         def resolve_saved():
             manifest = self.root / 'project.json'
@@ -1017,7 +1090,7 @@ class ExperimentTests(unittest.TestCase):
 
         plan = resolve_saved()
         self.assertEqual(plan['cameras'][0]['serial'], camera['serial'])
-        self.assertEqual(plan['opensync']['device'], sync['id'])
+        self.assertEqual(plan['synchronizer']['device'], sync['id'])
 
         for device, serial in ((camera, '40192002'), (sync, 'sync001')):
             with (
@@ -1028,13 +1101,11 @@ class ExperimentTests(unittest.TestCase):
                 resolve_saved()
 
         del sync['serial']
-        plan = resolve_saved()
-        self.assertEqual(plan['opensync']['device'], sync['id'])
+        with self.assertRaises(ProjectError):
+            resolve_saved()
 
     def test_saved_project_requires_well_formed_unicode_in_profile_names(self):
-        local = self.root / 'opensync.json'
-        local.write_bytes((SAMPLES / 'opensync.json').read_bytes())
-        profile = read_record(local)['cameraProfiles'][0]
+        profile = read_record(SAMPLES / 'catalog.json')['cameraProfiles'][0]
         destination = self.document['destination']
 
         profile['name'] = 'Camera \U0001f4f7'
@@ -1049,42 +1120,17 @@ class ExperimentTests(unittest.TestCase):
                 with self.assertRaises(ProjectError):
                     load_project_plan(self.root, self.roots, destination)
 
-    def test_catalog_merge_rejects_ambiguous_equipment_in_either_source(self):
-        catalog = read_record(SAMPLES / 'opensync.json')
-        local = self.root / 'opensync.json'
-        destination = self.document['destination']
-        cases = (
-            ('cameraDevices', {'serial': 'changed-serial'}),
-            ('cameraProfiles', {'maxExposureUs': 500}),
-        )
-        for category, change in cases:
-            row = catalog[category][0]
-            override = {**row, **change}
-            with self.subTest(category=category, source='local'):
-                self.write_v2_project({category: []})
-                duplicate = {**catalog, category: [*catalog[category], override]}
-                local.write_text(json.dumps(duplicate), encoding='utf-8')
-                with self.assertRaises(ProjectError):
-                    load_project_plan(self.root, self.roots, destination)
-
-            local.write_text(json.dumps(catalog), encoding='utf-8')
-            with self.subTest(category=category, source='snapshot'):
-                self.write_v2_project({category: [row, override]})
-                with self.assertRaises(ProjectError):
-                    load_project_plan(self.root, self.roots, destination)
-
-        overrides = {
-            category: [{**catalog[category][0], **change}]
-            for category, change in cases
-        }
-        self.write_v2_project(overrides)
-        plan = load_project_plan(self.root, self.roots, destination).as_dict()
-        camera = plan['cameras'][0]
-        self.assertEqual(camera['serial'], 'changed-serial')
-        self.assertEqual(camera['profile']['maxExposureUs'], 500)
+    def test_project_rejects_duplicate_equipment_ids(self):
+        catalog = read_record(SAMPLES / 'catalog.json')
+        for category in ('cameraDevices', 'cameraProfiles'):
+            with self.subTest(category=category):
+                row = catalog[category][0]
+                self.write_v2_project({category: [row, row.copy()]})
+                with self.assertRaisesRegex(ProjectError, 'duplicate'):
+                    load_project_plan(self.root, self.roots, self.document['destination'])
 
     def test_embedded_project_under_a_linked_installation(self):
-        catalog = read_record(SAMPLES / 'opensync.json')
+        catalog = read_record(SAMPLES / 'catalog.json')
         categories = (
             'devices',
             'profiles',
@@ -1119,9 +1165,8 @@ class ExperimentTests(unittest.TestCase):
                 linked_plan = load_project_plan(self.root, self.roots, destination)
             self.assertEqual(linked_plan, plan)
 
-    def test_legacy_project_with_both_flashlamp_oscillators(self):
-        for filename in ('project.json', 'opensync.json'):
-            (self.root / filename).write_bytes((SAMPLES / filename).read_bytes())
+    def test_project_with_both_flashlamp_oscillators(self):
+        self.write_v2_project({})
         destination = self.document['destination']
         manifest = self.root / 'project.json'
         project = read_record(manifest)
@@ -1174,8 +1219,8 @@ class ExperimentTests(unittest.TestCase):
             'profile': f'profiles/{alternate.name}',
         }
         self.document['cameras'].extend([second, third])
-        self.document['opensync']['outputs'][5] = 'camera-6'
-        self.document['opensync']['outputs'][6] = 'camera-5'
+        self.document['synchronizer']['outputs'][5] = 'camera-6'
+        self.document['synchronizer']['outputs'][6] = 'camera-5'
 
         read_input = experiment._read_input_bytes
         read_paths = []
@@ -1214,7 +1259,7 @@ class ExperimentTests(unittest.TestCase):
             'profile': 'Camera.yaml',
         }
         self.document['cameras'].append(second)
-        self.document['opensync']['outputs'][5] = 'camera-6'
+        self.document['synchronizer']['outputs'][5] = 'camera-6'
 
         # Model the two volume lookup rules using real files and inodes.
         entries = {'camera.yaml': original, 'Camera.yaml': original}
@@ -1306,16 +1351,15 @@ class ExperimentTests(unittest.TestCase):
     def test_plan_inputs_are_read_from_the_selected_regular_file(self):
         self.resolve()
         manifest = self.root / 'project.json'
-        catalog = self.root / 'opensync.json'
-        for path in (manifest, catalog):
-            path.write_bytes((SAMPLES / path.name).read_bytes())
+        self.write_v2_project({})
+        camera = self.root / 'devices' / 'cam0.json'
 
         original_fstat = os.fstat
         other_file = self.root / 'other.json'
         other_file.write_bytes(b'{}')
         other = other_file.stat()
         destination = self.document['destination']
-        for path in (self.path, manifest, catalog):
+        for path in (self.path, manifest, camera):
             selected = path.stat()
 
             def opened_stat(descriptor):
@@ -1697,7 +1741,7 @@ class ExperimentTests(unittest.TestCase):
                 link.symlink_to(outside, target_is_directory=True)
 
             profile = Path(outside) / 'sync.yaml'
-            contents = yaml.safe_dump(self.document['opensync']['profile'])
+            contents = yaml.safe_dump(self.document['synchronizer']['profile'])
             profile.write_text(contents, encoding='utf-8')
             with self.assertRaises((OSError, ProjectError)):
                 with experiment._open_input(link / profile.name):
@@ -1707,6 +1751,6 @@ class ExperimentTests(unittest.TestCase):
             with self.assertRaises(ProjectError):
                 self.resolve()
             self.document['destination']['folder'] = 'runs'
-            self.document['opensync']['profile'] = 'external/sync.yaml'
+            self.document['synchronizer']['profile'] = 'external/sync.yaml'
             with self.assertRaises(ProjectError):
                 self.resolve()

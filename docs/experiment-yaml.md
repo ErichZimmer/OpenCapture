@@ -1,4 +1,4 @@
-# Experiment YAML v1
+# Experiment YAML v2
 
 Run `opencapture validate experiment.yaml` on the capture host to print the
 resolved acquisition plan as JSON. Validation reads the experiment and its
@@ -8,12 +8,10 @@ contacting a device. A validation error exits with status 2.
 The following experiment requests three A/B pairs from one Basler camera.
 OpenSync output 2 drives camera input Line1. Output 1 drives the diode.
 For a different synchronizer, use the device ID from discovery and the
-registry ID of its adapter in the profile. The v1 reader accepts both
-`synchronizer` and the original `opensync` key. V1 effective snapshots
-retain the original key.
+registry ID of its adapter in the profile. Use `synchronizer` for this configuration.
 
 ```yaml
-schema_version: 1
+schema_version: 2
 name: Jet experiment
 destination: {root: projects, folder: ""}
 capture:
@@ -55,8 +53,8 @@ synchronizer:
     name: OpenSync
     adapter: opensync
     outputChannels: 8
-    triggerChannels: 1
-    gateChannels: 1
+    externalTrigger: true
+    externalGate: true
   laser_profile: {id: demo-diode, name: Simulated diode, kind: diode}
   outputs:
     - diode-1
@@ -206,8 +204,7 @@ a2A Mono12 profile allows 12,370 µs of exposure in a 12,500 µs period.
 - Flashlamp profiles accept a whole `pulse_energy_percent` from 0 to 100,
   with a default of 25. Omit the percentage for a diode. The workspace
   shows the duration field for diodes and Send
-  shows the programmed duration. Older effective YAML with a recorded
-  diode waveform can be replayed when that waveform matches the plan.
+  shows the programmed duration.
 - PIV Images defaults to 1 Hz Free Run, zero warm-up triggers, zero skips
   and a 0.0 µs external trigger delay. Fractional delays such as 0.001 µs
   are supported. `warm_up_triggers` is optional. Both trigger counts use the
@@ -236,13 +233,13 @@ are outside the displayed sequence.
 ## Equipment and routing
 
 Assign one to eight unique slots `cam0` through `cam7` and quote each
-camera serial as text. Each camera's `profile.adapter` selects its
-installed driver. To replay an exact discovery selection, include its
+camera serial as text. Camera and synchronizer profiles select their
+installed driver by its lowercase adapter ID, such as `genicam` or
+`opensync`. To replay an exact camera discovery selection, include its
 native `device_id` alongside the serial. When one driver handles two
 cameras with the same serial, give each its own `device_id`.
 
-Choose an unpacked format declared in the camera profile. Older YAML
-profiles without a format list also allow Mono16.
+Choose an unpacked format declared in the camera profile.
 Each camera has a numbered input such as Line1 and a `rising` or
 `falling` activation edge. Give the corresponding `camera-0` through
 `camera-7` function exactly one position in the OpenSync outputs list.
@@ -277,7 +274,9 @@ PyYAML's SafeLoader reads one UTF-8 document of up to 256 KiB per file.
 Experiments and referenced profiles may omit the YAML version directive or
 declare `%YAML 1.1`. Write decimal counts without leading zeros. Under the
 loader's YAML 1.1 integer rules, `010` means eight. The separate
-`schema_version: 1` field identifies the OpenCapture experiment schema.
+`schema_version: 2` field identifies the current OpenCapture experiment
+format. Dataset readers can use this field to distinguish version 2's
+`synchronizer` section from version 1's `opensync` section.
 The schema permits ordinary mappings, lists and scalar values. Field
 names must be unique strings. Tags, anchors, aliases, merge keys, more
 than 32 nesting levels, more than 8,192 nodes, and scalars longer than
@@ -309,17 +308,14 @@ The project resolver checks the workspace project ID, positive integer
 revision, boolean `sampleFrames` field and all required workspace settings
 in `project.json` before using the saved equipment. Both entry points use
 the workspace name rules, including support for Unicode names with internal
-nonbreaking spaces. Definitions in `setupRecords` take precedence over
-those in the local `opensync.json` catalog. Within each source, an
-equipment ID must be unique in its category. V2 projects can supply all
-assigned equipment in `setupRecords` alone. Existing projects supply
+nonbreaking spaces. The project keeps its assigned devices and profiles in
+`setupRecords`. IDs must be unique in each category. The project supplies
 the exposure, sample timing, slot and output assignments. The browser
 plan uses a rising edge. The browser uses the current shared camera
 profile, falling back to the saved profile if it has been removed.
 The assigned Camera Profile's
 **Trigger input** (0–7) selects the camera line. For example, 0 freezes
-as `trigger_input: Line0`. Simulation uses Line1 for older profiles
-without a selection. Physical browser capture requires an explicit input.
+as `trigger_input: Line0`. Set the trigger input before resolving a project.
 
 **Trigger TTL width (µs)** (`triggerTtlWidthUs`) sets how long the
 assigned camera output stays high in PIV, Sharpness and synchronized
@@ -387,8 +383,7 @@ See Basler's [pixel format](https://docs.baslerweb.com/pixel-format),
 
 In **Camera Parameters**, choose **Bit Depth**, **Gain (dB)** and optional
 **Sensor Binning**. Each Reset changes only its own draft value.
-Defaults are Mono8, 0 dB (unity) and binning off. An older device
-file without a format inherits any explicit legacy profile selection.
+Defaults are Mono8, 0 dB (unity) and binning off.
 If a profile no longer supports a saved value, select a supported
 value or reset that field before saving or using the camera.
 
@@ -411,15 +406,12 @@ the device across slot changes and survive edits to the profile default.
 Single shutter, adjustable PIV shutter, Sharpness and calibration use the saved value. In YAML, set
 `cameras[].exposure_us` independently for each camera.
 
-Older profiles without a default use 300 µs. A missing camera exposure
-uses the assigned profile default. Opening a project leaves its files
-unchanged and ignores any old shared acquisition exposure.
+Each assigned slot requires a complete camera settings file.
 
 Under **Region of interest**, X and Y start at zero in the top-left
 corner. X end and Y end are exclusive. Enter four nonnegative integers
 or clear all four to request the full frame. The same optional `roi`
 in a YAML camera entry uses `xStart`, `yStart`, `xEnd` and `yEnd`.
-Older assignments without a camera file use the full frame.
 
 **Reset** beside the ROI heading clears only the coordinates.
 **Cancel** discards the draft. **Save** checks the current profile and
@@ -443,23 +435,20 @@ in that application before using OpenCapture.
 The PIV simulator uses a 2 × 2 test pattern with a minimum binned size
 of 1 × 1. Calibration uses a 640 × 384 fixture before binning.
 
-Legacy scalar trigger and gate assignments select the first available
-input. Additional inputs default to disabled. When the profile has zero
-inputs of that kind, only a disabled scalar or an empty list is valid.
+A synchronizer profile declares its output count and two independent
+capabilities, `externalTrigger` and `externalGate`. The assignment window
+disables the corresponding function and voltage controls when an input is
+unavailable. Disabling the gate also disables each output’s **Gated**
+checkbox. The project retains the edge, polarity, voltages and per-output
+gate choices. In experiment YAML each
+supported input has a one-element list. An unavailable input has an empty
+list and no voltage setting.
 
 Managed GenTL discovery IDs pin the vendor folder, producer, interface,
 device, manufacturer and serial. Use the ID from Devices in `device_id`.
-Earlier `gentl:<vendor>:<serial>` assignments and serial-only YAML
-require a unique match among the managed producers.
-
-For a selected device with a discovery ID (GenTL or
-`opensync:<serial>`), the saved identity must agree with the ID. Serial
-numbers are case-sensitive. An `opensync:` selector requires a nonempty
-serial after the prefix. Older projects with opaque IDs use the saved
-serial. OpenSync registrations without a saved serial use the serial in
-the discovery ID or, for an opaque ID, the saved port. In the physical
-browser workflow, refresh and save the identified device to pin its serial
-before applying settings, starting a run, or using Sharpness. The caller can
+For serial-only YAML the adapter requires a unique match among managed
+producers. OpenSync uses the stable `opensync:<serial>` ID from discovery.
+Serial numbers are case-sensitive. The caller can
 select `start` and `on_overtrigger` when resolving a project.
 
 OpenCapture supplies the requested clock and pulse dictionaries to the
@@ -468,13 +457,9 @@ the timing. The capture report also
 records each camera’s frame counts, reported events and available device
 metadata.
 
-Older A/B YAML files may identify a camera family without specifying
-its timing. Set `triggerDelayUs` and `minInterframeUs` in each camera's
-`profile` for the actual model, or reference a complete profile file.
-Simulation requires the same fields. The bundled `experiment.yaml`
-uses 17 µs and 65 µs for the a2A1920-160umBAS.
-
-Review older A/B settings before use. A separation of 60 µs is shorter
+For A/B capture, supply the trigger delay and timing row for each
+selected format. The bundled example uses a 17 µs delay and a 65 µs
+shutter gap for the a2A1920-160umBAS at Mono8. A separation of 60 µs is shorter
 than either shipped shutter gap. Very long separations can also place
 light outside the exposures. Choose Δt for the selected gap, exposure
 and optical duration, then inspect the requested TTL edges.
@@ -526,9 +511,6 @@ capture. Physical capture with OpenSync requires the `opensync:<serial>` ID from
 `opencapture devices` so a replay selects the same Pico after a port change.
 A native assignment is resolved on the current port and checked against
 the complete identification reply when the serial connection is opened.
-For a legacy assignment with only a port, reconnect the original Pico at
-its saved port, refresh **Assign Synchronizers**, check its identity, and
-save. Subsequent captures can then follow the serial across port changes.
 The hardware and simulator both accept the effective `experiment.yaml`
 from an earlier run. Supply the authorized projects root for this replay.
 The planner reconstructs the sequence, counts, and destination path from
@@ -541,7 +523,13 @@ It uses the host acquisition lock and the workspace's indexed discovery
 adapters. On a fresh host it uses built-in discovery without initializing
 app data. Built-in discovery enumerates GenTL information with cameras
 closed and sends OpenSync only identification and its associated error query.
+If multiple cameras or multiple synchronizers report the same device ID,
+discovery lists the ID as ambiguous. A new assignment requires the same
+device identity at selection and at Save. Both device types match on ID,
+adapter and serial. Cameras also match on manufacturer. If a device is
+replaced before Save, reopen the assignment and select the replacement.
+If discovery reports a conflict with an already saved identity, the saved
+device appears offline and you can still edit and reopen its project routing.
 
 `opencapture serve --port 5107` starts the existing workspace.
-`python -m opencapture --port 5107` and the other existing workspace flags
-continue to work.
+`opencapture` or `python -m opencapture` opens the workspace on the default port.

@@ -33,7 +33,7 @@ class DatasetTests(unittest.TestCase):
         camera = copy.deepcopy(self.document['cameras'][0])
         camera.update(alias='cam2', serial='2')
         self.document['cameras'].append(camera)
-        self.document['opensync']['outputs'][5] = 'camera-2'
+        self.document['synchronizer']['outputs'][5] = 'camera-2'
 
     def plan(self):
         source = self.root / 'experiment.yaml'
@@ -50,8 +50,13 @@ class DatasetTests(unittest.TestCase):
             ('Mono8', np.uint8, 255),
             ('Mono10', np.uint16, 1023),
             ('Mono12', np.uint16, 4095),
-            ('Mono16', np.uint16, 65535),
         )
+        for camera in self.document['cameras']:
+            profile = camera['profile']
+            profile['bitDepths'] = [name for name, _, _ in formats]
+            timing = profile['timingByDepth']['Mono8']
+            profile['timingByDepth'] = {name: timing.copy() for name in profile['bitDepths']}
+
         for pixel_format, dtype, peak in formats:
             with self.subTest(pixel_format=pixel_format):
                 self.document['cameras'][0]['pixel_format'] = pixel_format
@@ -405,14 +410,16 @@ class DatasetTests(unittest.TestCase):
         self.assertTrue((previous / 'run_test').is_dir())
         self.assertEqual(list(self.destination.iterdir()), [])
 
-    def test_frame_write_rejects_a_replaced_run_directory(self):
+    def test_frame_write_rejects_a_different_run_directory(self):
         dataset = RunDataset(self.plan(), self.roots)
         self.addCleanup(dataset.close)
-        previous = self.destination / 'previous_run'
-        dataset.folder.rename(previous)
-        dataset.folder.mkdir()
+        replacement = self.root / 'other' / dataset.folder.name
+        replacement.mkdir(parents=True)
 
-        with self.assertRaises(ProjectError):
+        with (
+            patch.object(dataset, 'folder', replacement),
+            self.assertRaisesRegex(ProjectError, 'changed after validation'),
+        ):
             dataset.save_frame(
                 np.zeros((2, 3), dtype=np.uint8),
                 camera_slot='cam7',
@@ -421,10 +428,9 @@ class DatasetTests(unittest.TestCase):
                 exposure_role='A',
             )
 
-        self.assertEqual(list(dataset.folder.iterdir()), [])
-        self.assertEqual(list(previous.rglob('*.tif')), [])
-        with (previous / 'frames.csv').open(newline='') as index:
-            self.assertEqual(list(csv.DictReader(index)), [])
+        self.assertEqual(list(replacement.iterdir()), [])
+        self.assertEqual(list(dataset.folder.rglob('*.tif')), [])
+        self.assertEqual(self.rows(dataset), [])
 
     def test_closed_dataset_preserves_the_saved_frame(self):
         dataset = RunDataset(self.plan(), self.roots)

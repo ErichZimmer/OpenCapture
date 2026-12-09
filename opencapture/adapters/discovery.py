@@ -11,9 +11,8 @@ from filelock import FileLock, Timeout
 
 from ..host import start_device_operation
 from ..projects.folders import app_data_root
-from ..validation import ProjectError
+from ..validation import ProjectError, camera_identity
 from .cti import camera_route, open_producer, producer_paths
-from .opensync import scan_opensync as scan_opensync
 from .registry import AdapterRegistry, camera_class, synchronizer_class
 
 DISCOVERY_TIMEOUT = 5.0
@@ -21,9 +20,6 @@ HOST_BUSY = (
     'The capture host is busy. '
     'Stop the camera utility before refreshing devices.'
 )
-
-
-basler_producers = producer_paths
 
 
 def scan_genicam(producers=None):
@@ -155,28 +151,40 @@ class DeviceInventory:
             except Exception as error:
                 result['issues'].append(f'{name}: {error}')
 
-        by_id = {}
-        ambiguous = set()
-        for device in result['devices']:
-            identifier = device['id']
-            if identifier in by_id:
-                ambiguous.add(identifier)
-            by_id[identifier] = device
+        for key, kind in (('devices', 'synchronizers'), ('cameraDevices', 'cameras')):
+            by_id = {}
+            ambiguous = set()
+            for device in result[key]:
+                identifier = device['id']
+                if identifier in by_id:
+                    ambiguous.add(identifier)
+                by_id[identifier] = device
 
-        for identifier in sorted(ambiguous):
-            del by_id[identifier]
-            result['issues'].append(f'Multiple synchronizers reported device ID {identifier!r}.')
+            for identifier in sorted(ambiguous):
+                del by_id[identifier]
+                message = f'Multiple {kind} reported device ID {identifier!r}.'
+                result['issues'].append(message)
 
-        result['devices'] = list(by_id.values())
+            result[key] = list(by_id.values())
 
     @staticmethod
     def _collect(result, key, name, scan, adapter_id):
         try:
             records, issues = scan()
             for record in records:
-                if not isinstance(record.get('id'), str) or not record['id'].strip():
+                identifier = record.get('id')
+                if not isinstance(identifier, str) or not identifier.strip():
                     kind = 'camera' if key == 'cameraDevices' else 'synchronizer'
                     raise ValueError(f'A {kind} must report a stable device ID.')
+
+                if key == 'cameraDevices':
+                    try:
+                        camera_identity(record)
+                    except ProjectError as error:
+                        result['issues'].append(
+                            f'{name}, camera {identifier!r}: {error}'
+                        )
+                        continue
 
                 result[key].append({**record, 'adapter': adapter_id})
 

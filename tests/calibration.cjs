@@ -37,7 +37,7 @@ test('calibration preview, timed and triggered groups, review, removal and confi
 
     const projectUrl = host.url + '/api/projects/jet-experiment';
     const current = (await (await page.request.get(projectUrl)).json()).project;
-    const cameras = [...current.cameras, {deviceId: 'camera-device-02', profileId: 'camera-a2a1920-160umbas', slot: 'cam1'}];
+    const cameras = [...current.cameras, {deviceId: 'gentl-cti:demo:fixture.cti:USB3:40192002:Basler:40192002', profileId: 'camera-a2a1920-160umbas', slot: 'cam1'}];
     const updated = await page.request.put(projectUrl + '/cameras', {data: {revision: current.revision, cameras}});
     assert.ok(updated.ok());
     const workspace = await updated.json();
@@ -48,7 +48,7 @@ test('calibration preview, timed and triggered groups, review, removal and confi
                 revision: workspace.project.revision,
                 roi: {
                     slot: 'cam1',
-                    deviceId: 'camera-device-02',
+                    deviceId: 'gentl-cti:demo:fixture.cti:USB3:40192002:Basler:40192002',
                     bounds: null,
                     exposureUs: 550
                 }

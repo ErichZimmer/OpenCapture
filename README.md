@@ -10,6 +10,11 @@ more cameras.
 Each project keeps equipment assignments, acquisition settings, and
 images together. A shared library of camera, synchronizer, and laser
 profiles lets you reuse the same equipment settings across projects.
+Projects use `setupVersion: 2` and keep settings for each assigned camera
+in `devices/<slot>.json`. Opening an incompatible project or profile
+reports an error and preserves the saved files. The
+[experiment YAML guide](./docs/experiment-yaml.md) describes the format
+used by the CLI and exported captures.
 
 OpenCapture records single exposures, double-exposure image pairs, and
 autocorrelation frames. You can also collect
@@ -47,6 +52,9 @@ both USB3 and GigE producers.
 opencapture install-cti basler path/to/ProducerU3V.cti path/to/ProducerGEV.cti
 opencapture devices
 ```
+
+Run `opencapture` to open the workspace. Run `opencapture serve --demo`
+to work with simulated equipment.
 
 The GenICam adapter uses Harvester 1.4.3 for acquisition. OpenCapture
 verifies the bundles under `~/.opencapture/adapters/cti/<vendor>/`.

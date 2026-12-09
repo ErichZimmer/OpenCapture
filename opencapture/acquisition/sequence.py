@@ -447,6 +447,9 @@ def plan_sequence(capture, cameras, opensync):
 
 def camera_only_plan(cameras, outputs, mode, rate, max_width, level, profile):
     timed = mode == 'timed'
+    if not timed and not profile['externalTrigger']:
+        raise ProjectError('The synchronizer has no external trigger input.')
+
     channels = list(dict.fromkeys(row['opensync_output'] for row in cameras))
     events = _sample_events({0: 'single_exposure'}, channels, [], [], [])
     capture = {
@@ -463,13 +466,13 @@ def camera_only_plan(cameras, outputs, mode, rate, max_width, level, profile):
     return {
         'capture': capture,
         'cameras': cameras,
-        'opensync': {
+        'synchronizer': {
             'profile': profile,
             'laser_profile': None,
             'outputs': outputs,
-            'trigger': ['disabled' if timed else 'rising'],
-            'gate': ['disabled'],
-            'output_level': level,
+            'trigger': ['disabled' if timed else 'rising'] if profile['externalTrigger'] else [],
+            'gate': ['disabled'] if profile['externalGate'] else [],
+            'output_levels': [level] * len(outputs),
         },
         'sequence': {
             'events_per_sample': events,
@@ -486,7 +489,7 @@ class FiniteWaveform:
 
 
 def finite_waveform(plan):
-    sync = plan['opensync']
+    sync = plan['synchronizer']
     laser = sync['laser_profile']
     sequence = plan['sequence']
     events = sequence['events_per_sample']
@@ -593,7 +596,7 @@ def _check_opensync_camera_period(channel, edges, period_s):
 
 def synchronizer_config(plan):
     capture = plan['capture']
-    sync = plan['opensync']
+    sync = plan['synchronizer']
     waveform = finite_waveform(plan)
     frequency = capture['repetition_frequency_hz']
 
@@ -642,9 +645,7 @@ def synchronizer_config(plan):
         for role, override in zip(functions, overrides, strict=True)
     ]
     channel_gate = bool(gate and any(gated))
-    levels = sync.get('output_levels')
-    if levels is None:
-        levels = [sync.get('output_level', 'LVT')] * len(functions)
+    levels = sync.get('output_levels', ['LVTTL'] * len(functions))
 
     clock = {
         'state': False,
@@ -662,11 +663,6 @@ def synchronizer_config(plan):
         voltage_key = f'{kind}_voltages'
         if voltage_key in sync:
             clock[voltage_key] = list(sync[voltage_key])
-
-        inputs = sync[kind]
-        active = [i for i, value in enumerate(inputs, 1) if value != 'disabled']
-        if active and active != [1]:
-            clock[f'{kind}_inputs'] = list(inputs)
 
     pulses = {}
     for channel in range(1, len(sync['outputs']) + 1):

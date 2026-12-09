@@ -56,7 +56,7 @@ function registeredProfile(draft, deviceId) {
     );
 }
 
-function addDeviceSelection(parent, draft, catalog, showProfile) {
+function addDeviceSelection(parent, draft, catalog, selectedIdentities, showProfile) {
     const columns = element('div', 'oc-two-columns oc-device-columns');
     const availablePanel = region('Unregistered Devices');
     const registeredPanel = region('Registered Devices');
@@ -70,7 +70,7 @@ function addDeviceSelection(parent, draft, catalog, showProfile) {
         return profile.id === draft.profileId;
     }) ? draft.profileId : shared[0]?.id;
     const newProfile = select(shared, registrationProfile, 'Registration profile');
-    let availableId;
+    let availableDevice;
 
     function chooseDevice(deviceId, profileId) {
         draft.deviceId = deviceId;
@@ -88,6 +88,7 @@ function addDeviceSelection(parent, draft, catalog, showProfile) {
             newProfile.value = profileId;
         }
 
+        selectedIdentities.delete(device.id);
         draft.registrations = draft.registrations.filter(
             function keepRegistration(registration) {
                 return registration.deviceId !== device.id;
@@ -104,20 +105,20 @@ function addDeviceSelection(parent, draft, catalog, showProfile) {
 
     function drawDevices(preferredAvailableId) {
         const groups = splitDevices(catalog.devices, draft.registrations);
-        availableId = groups.available.some(function matches(device) {
+        availableDevice = groups.available.find(function matches(device) {
             return device.id === preferredAvailableId;
-        }) ? preferredAvailableId : groups.available[0]?.id ?? null;
+        }) ?? groups.available[0];
 
         availableList.replaceChildren();
         for (const device of groups.available) {
             const row = deviceRow(
                 device,
                 'available-device',
-                availableId,
+                availableDevice?.id,
                 device.port,
                 device.identity ?? device.name,
                 function selectAvailable() {
-                    availableId = device.id;
+                    availableDevice = device;
                 }
             );
             availableList.append(row);
@@ -128,8 +129,8 @@ function addDeviceSelection(parent, draft, catalog, showProfile) {
             availableList.append(element('p', 'oc-empty', empty));
         }
 
-        register.disabled = !availableId || !newProfile.value;
-        newProfile.disabled = !availableId || !catalog.profiles.length;
+        register.disabled = !availableDevice || !newProfile.value;
+        newProfile.disabled = !availableDevice || !catalog.profiles.length;
 
         registeredList.replaceChildren();
 
@@ -168,13 +169,14 @@ function addDeviceSelection(parent, draft, catalog, showProfile) {
     const register = button(
         'Register',
         function registerDevice() {
+            selectedIdentities.set(availableDevice.id, availableDevice.selectionIdentity);
             draft.registrations.push(
                 {
-                    deviceId: availableId,
+                    deviceId: availableDevice.id,
                     profileId: newProfile.value
                 }
             );
-            chooseDevice(availableId, newProfile.value);
+            chooseDevice(availableDevice.id, newProfile.value);
 
             drawDevices();
             registeredList.querySelector('input:checked')?.focus();
@@ -201,7 +203,7 @@ function addDeviceSelection(parent, draft, catalog, showProfile) {
             return {...device, connected: false};
         })];
 
-        drawDevices(availableId);
+        drawDevices(availableDevice?.id);
     };
 }
 
@@ -246,10 +248,10 @@ function channelControl(functions, values, index, label) {
     return control;
 }
 
-function showOutputs(rows, channels, count, functions) {
+function showOutputs(rows, channels, profile, functions) {
     rows.replaceChildren();
 
-    for (let index = 0; index < count; index++) {
+    for (let index = 0; index < profile.outputChannels; index++) {
         const row = rows.insertRow();
         const label = `Channel ${index + 1}`;
         const th = element('th', '', String(index + 1));
@@ -260,6 +262,7 @@ function showOutputs(rows, channels, count, functions) {
         const mode = channelControl(outputModes, channels.outputLevels, index, `${label} output mode`);
         const gated = document.createElement('input');
         gated.type = 'checkbox';
+        gated.disabled = !profile.externalGate;
         gated.setAttribute('aria-label', `${label} gated`);
 
         function showGated() {
@@ -280,34 +283,32 @@ function showOutputs(rows, channels, count, functions) {
     }
 }
 
-function addInputs(grid, type, values, voltages, count, functions) {
-    if (!count) {
-        return;
-    }
+function addInput(grid, channels, kind, supported, functions) {
+    const title = kind === 'trigger' ? 'Trigger' : 'Gate';
+    const control = select(functions, channels[kind], title + ' input');
+    control.disabled = !supported;
+    control.addEventListener('change', function setFunction() {
+        channels[kind] = control.value;
+    });
+
+    const voltages = channels[kind + 'Voltages'];
+    const voltage = document.createElement('input');
+    voltage.type = 'number';
+    voltage.required = true;
+    voltage.min = '1.6';
+    voltage.max = '20';
+    voltage.step = 'any';
+    voltage.disabled = !supported;
+    voltage.setAttribute('list', 'oc-sync-input-voltages');
+    voltage.setAttribute('aria-label', title + ' input voltage (V)');
+    voltage.value = Number.isInteger(voltages[0]) ? voltages[0].toFixed(1) : voltages[0];
+    voltage.addEventListener('input', function setVoltage() {
+        voltages[0] = voltage.valueAsNumber;
+    });
 
     const column = element('div', 'oc-input-column');
+    column.append(field(title + ' input', control), field('Input voltage (V)', voltage));
     grid.append(column);
-
-    for (let index = 0; index < count; index++) {
-        const label = `${type} channel ${index + 1}`;
-        const control = channelControl(functions, values, index, label);
-        const voltage = document.createElement('input');
-        voltage.type = 'number';
-        voltage.required = true;
-        voltage.min = '1.6';
-        voltage.max = '20';
-        voltage.step = 'any';
-        voltage.setAttribute('list', 'oc-sync-input-voltages');
-
-        const savedVoltage = voltages[index];
-        voltage.value = Number.isInteger(savedVoltage) ? savedVoltage.toFixed(1) : savedVoltage;
-        voltage.setAttribute('aria-label', `${type} input voltage ${index + 1} (V)`);
-        voltage.addEventListener('input', function setVoltage() {
-            voltages[index] = voltage.valueAsNumber;
-        });
-
-        column.append(field(label, control), field('Input voltage (V)', voltage));
-    }
 }
 
 export async function showSynchronizer(snapshot, save, trigger, refresh) {
@@ -321,9 +322,13 @@ export async function showSynchronizer(snapshot, save, trigger, refresh) {
         profiles.set(profile.id, profile);
     }
 
-    const emptyProfile = {outputChannels: 0, triggerChannels: 0, gateChannels: 0};
+    const emptyProfile = {
+        outputChannels: 0,
+        externalTrigger: false,
+        externalGate: false
+    };
     let profile = profiles.get(draft.profileId) ?? emptyProfile;
-    const channels = channelDraft(draft, profile);
+    const channels = channelDraft(draft);
 
     const outputs = region('Output assignments');
     const rows = outputRows(outputs);
@@ -342,32 +347,21 @@ export async function showSynchronizer(snapshot, save, trigger, refresh) {
         profile = profiles.get(draft.profileId) ?? emptyProfile;
         includeProfileChannels(channels, profile, catalog);
 
-        showOutputs(rows, channels, profile.outputChannels, catalog.outputFunctions);
+        showOutputs(rows, channels, profile, catalog.outputFunctions);
 
         inputGrid.replaceChildren();
-        if (profile.triggerChannels || profile.gateChannels) {
-            addInputs(
-                inputGrid,
-                'Trigger',
-                channels.trigger,
-                channels.triggerVoltages,
-                profile.triggerChannels,
-                catalog.triggerFunctions
-            );
-            addInputs(
-                inputGrid,
-                'Gate',
-                channels.gate,
-                channels.gateVoltages,
-                profile.gateChannels,
-                catalog.gateFunctions
-            );
-        } else {
-            inputGrid.append(element('p', 'oc-empty', 'This profile has no input channels.'));
-        }
+        addInput(inputGrid, channels, 'trigger', profile.externalTrigger, catalog.triggerFunctions);
+        addInput(inputGrid, channels, 'gate', profile.externalGate, catalog.gateFunctions);
     }
 
-    const refreshSelection = addDeviceSelection(dialog.body, draft, catalog, showProfile);
+    const selectedIdentities = new Map();
+    const refreshSelection = addDeviceSelection(
+        dialog.body,
+        draft,
+        catalog,
+        selectedIdentities,
+        showProfile
+    );
     discoveryToolbar(dialog, snapshot, refresh, function displayInventory(latest) {
         refreshSelection(latest.opensync.devices);
         return latest.opensync.devices.filter(function connected(device) {
@@ -408,7 +402,8 @@ export async function showSynchronizer(snapshot, save, trigger, refresh) {
                     {
                         deviceId: draft.deviceId,
                         registrations: draft.registrations
-                    }
+                    },
+                    Object.fromEntries(selectedIdentities)
                 );
                 return;
             }
@@ -419,7 +414,8 @@ export async function showSynchronizer(snapshot, save, trigger, refresh) {
                     ...draft,
                     ...routing,
                     laserProfileId: laser.value || null
-                }
+                },
+                Object.fromEntries(selectedIdentities)
             );
         },
         'Assignment could not be saved'
@@ -446,6 +442,7 @@ export async function showCameras(snapshot, save, trigger, refresh) {
     const rows = table.createTBody();
     const slots = cameraSlots();
 
+    const selectedIdentities = new Map();
     const drafts = new Map();
     for (const assignment of snapshot.project.cameras) {
         drafts.set(assignment.deviceId, {...assignment});
@@ -500,6 +497,11 @@ export async function showCameras(snapshot, save, trigger, refresh) {
             });
             slot.addEventListener('change', function chooseSlot() {
                 draft.slot = slot.value;
+                if (draft.slot) {
+                    selectedIdentities.set(device.id, device.selectionIdentity);
+                } else {
+                    selectedIdentities.delete(device.id);
+                }
             });
 
             row.insertCell().append(profile);
@@ -522,7 +524,7 @@ export async function showCameras(snapshot, save, trigger, refresh) {
                 }
             }
 
-            await save('cameras', cameras);
+            await save('cameras', cameras, Object.fromEntries(selectedIdentities));
         },
         'Camera assignments could not be saved'
     );

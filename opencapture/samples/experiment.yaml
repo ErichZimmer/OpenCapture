@@ -1,4 +1,4 @@
-schema_version: 1
+schema_version: 2
 name: Jet experiment
 destination: {root: projects, folder: ""}
 capture:
@@ -36,7 +36,7 @@ cameras:
       timingByDepth:
         Mono8: {minInterframeUs: 65, maxFrameRateHz: 160}
         Mono12: {minInterframeUs: 130, maxFrameRateHz: 80}
-opensync:
+synchronizer:
   device: "opensync:SYNC001"
   sequence_profile: piv-v1
   profile:
@@ -44,8 +44,8 @@ opensync:
     name: OpenSync
     adapter: opensync
     outputChannels: 8
-    triggerChannels: 1
-    gateChannels: 1
+    externalTrigger: true
+    externalGate: true
   laser_profile: {id: demo-diode, name: Simulated diode, kind: diode}
   outputs:
     - diode-1

@@ -1,0 +1,10 @@
+{
+  "deviceId": "gentl-cti:demo:fixture.cti:USB3:40192001:Basler:40192001",
+  "profileId": "camera-a2a1920-160umbas",
+  "slot": "cam0",
+  "roi": null,
+  "exposureUs": 300,
+  "bitDepth": "Mono8",
+  "gainDb": 0,
+  "sensorBinning": false
+}
