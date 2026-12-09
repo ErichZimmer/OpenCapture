@@ -37,7 +37,7 @@ class SynchronizerContractTests(unittest.TestCase):
 
         self.enterContext(patch.object(OpenSyncAdapter, 'scan', return_value=([], [])))
         camera = {
-            'id': 'gentl:Basler:21',
+            'id': 'gentl-cti:bench:fixture.cti:USB3:21:Basler:21',
             'serial': '21',
             'name': 'Basler acA2500-60um',
             'model': 'acA2500-60um',
@@ -68,7 +68,7 @@ class SynchronizerContractTests(unittest.TestCase):
         profiles = self.response(self.client.get('/api/profiles'))
         sync = {
             'name': 'Bench timer', 'adapter': 'bench',
-            'outputChannels': 10, 'triggerChannels': 1, 'gateChannels': 0,
+            'outputChannels': 10, 'externalTrigger': True, 'externalGate': False,
         }
         light = {'name': 'Bench diode', 'kind': 'diode', 'minDurationUs': 1}
         camera_profile = {
@@ -76,6 +76,8 @@ class SynchronizerContractTests(unittest.TestCase):
             'adapter': 'genicam',
             'triggerInput': 1,
             'triggerTtlWidthUs': 100,
+            'bitDepths': ['Mono8'],
+            'timingByDepth': {'Mono8': {'minInterframeUs': 10, 'maxFrameRateHz': 100}},
         }
         for category, identifier, data in (
             ('cameraProfiles', 'bench-camera', camera_profile),
@@ -91,17 +93,17 @@ class SynchronizerContractTests(unittest.TestCase):
         url = '/api/projects/' + workspace['project']['id']
         camera = {
             'slot': 'cam0', 'profileId': 'bench-camera',
-            'deviceId': 'gentl:Basler:21',
+            'deviceId': 'gentl-cti:bench:fixture.cti:USB3:21:Basler:21',
         }
         registration = {'deviceId': 'bench-unit-A', 'profileId': 'bench-timer'}
         assignment = {
             **registration,
             'laserProfileId': 'bench-diode',
             'outputs': ['diode-1'] + ['unassigned'] * 8 + ['camera-0'],
-            'trigger': 'disabled', 'gate': [],
+            'trigger': 'disabled', 'gate': 'disabled',
             'outputLevels': ['LVTTL'] * 9 + ['TTL'],
             'triggerVoltages': [5.0],
-            'gateVoltages': [],
+            'gateVoltages': [3.3],
             'registrations': [registration],
         }
         acquisition = {
@@ -149,7 +151,7 @@ class SynchronizerContractTests(unittest.TestCase):
         self.assertEqual(len(timing['pulse_params']['channel_10']['data']), 2)
         self.assertEqual(timing['pulse_params']['channel_10']['output_level'], 'TTL')
         self.assertEqual(timing['clock_params']['trigger_voltages'], [5.0])
-        self.assertEqual(timing['clock_params']['gate_voltages'], [])
+        self.assertNotIn('gate_voltages', timing['clock_params'])
         self.assertEqual(self.vendor.events, [
             ('connect', 'bench-unit-A'),
             ('load', timing['clock_params'], timing['pulse_params']),
@@ -184,6 +186,8 @@ class SynchronizerContractTests(unittest.TestCase):
                     'triggerInput': 1,
                     'triggerDelayUs': 2.25,
                     'triggerTtlWidthUs': 75.5,
+                    'bitDepths': ['Mono8'],
+                    'timingByDepth': {'Mono8': {'minInterframeUs': 10, 'maxFrameRateHz': 100}},
                 },
             },
         ))
@@ -250,7 +254,7 @@ class SynchronizerContractTests(unittest.TestCase):
             return_value=PatternCamera,
         ))
         url, workspace = self.create_project()
-        laser = read_record(SAMPLES / 'opensync.json')['laserProfiles'][0]
+        laser = read_record(SAMPLES / 'catalog.json')['laserProfiles'][0]
         identifier = laser.pop('id')
         laser['oscillators'][1].update(
             lowPowerDelayUs=350.4,
@@ -347,7 +351,6 @@ class SynchronizerContractTests(unittest.TestCase):
 
         folder = Path(workspace['projectPath'])
         document = project_experiment(folder, {'root': 'projects', 'folder': 'images'})
-        document['synchronizer'] = document.pop('opensync')
         experiment = self.root / 'bench.yaml'
         experiment.write_text(yaml.safe_dump(document), encoding='utf-8')
 

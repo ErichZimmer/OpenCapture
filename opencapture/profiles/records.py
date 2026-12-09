@@ -11,24 +11,21 @@ class CameraProfile:
     id: str
     name: str
     adapter: str
+    bit_depths: tuple[str, ...]
+    timing_by_depth: dict
     trigger_input: int | None = None
     trigger_delay_us: TimingValue = None
     trigger_jitter_us: TimingValue = None
     exposure_jitter_us: TimingValue = None
     blind_time_us: TimingValue = None
-    min_interframe_us: TimingValue = None
     min_exposure_us: TimingValue = None
     max_exposure_us: TimingValue = None
-    max_frame_rate_hz: TimingValue = None
-    bit_depth: str | None = None
-    bit_depths: tuple[str, ...] | None = None
     min_gain_db: float = 0
     max_gain_db: float = 0
     sensor_binning: bool = False
     default_exposure_us: int = DEFAULT_EXPOSURE_US
     trigger_ttl_width_us: TimingValue = None
 
-    timing_by_depth: dict | None = None
     piv_shutter: bool = False
     fixed_exposures: bool = False
     piv_exposure: dict | None = None
@@ -41,13 +38,7 @@ class CameraProfile:
         }
 
     def timing(self, depth):
-        if self.timing_by_depth is not None:
-            return self.timing_by_depth[depth]
-
-        return {
-            'minInterframeUs': self.min_interframe_us,
-            'maxFrameRateHz': self.max_frame_rate_hz,
-        }
+        return self.timing_by_depth[depth]
 
     def as_record(self):
         record = {
@@ -62,29 +53,19 @@ class CameraProfile:
             'maxExposureUs': self.max_exposure_us,
             'defaultExposureUs': self.default_exposure_us,
         }
-        if self.timing_by_depth is None:
-            record.update(
-                minInterframeUs=self.min_interframe_us,
-                maxFrameRateHz=self.max_frame_rate_hz,
-                **self.measured_margins(),
-            )
-        else:
-            for key, value in self.measured_margins().items():
-                if value is not None:
-                    record[key] = value
-            record['timingByDepth'] = {
-                depth: timing.copy() for depth, timing in self.timing_by_depth.items()
-            }
-            record['pivShutter'] = self.piv_shutter
-            if self.piv_shutter:
-                record['fixedExposures'] = self.fixed_exposures
-            if self.piv_exposure is not None:
-                record['pivExposure'] = self.piv_exposure.copy()
+        for key, value in self.measured_margins().items():
+            if value is not None:
+                record[key] = value
+        record['timingByDepth'] = {
+            depth: timing.copy() for depth, timing in self.timing_by_depth.items()
+        }
+        record['pivShutter'] = self.piv_shutter
+        if self.piv_shutter:
+            record['fixedExposures'] = self.fixed_exposures
+        if self.piv_exposure is not None:
+            record['pivExposure'] = self.piv_exposure.copy()
 
-        if self.bit_depths is not None:
-            record['bitDepths'] = list(self.bit_depths)
-        if self.bit_depth is not None:
-            record['bitDepth'] = self.bit_depth
+        record['bitDepths'] = list(self.bit_depths)
         if self.trigger_input is not None:
             record['triggerInput'] = self.trigger_input
         if self.trigger_ttl_width_us is not None:
@@ -99,8 +80,8 @@ class SynchronizerProfile:
     name: str
     adapter: str
     output_channels: int
-    trigger_channels: int
-    gate_channels: int
+    external_trigger: bool
+    external_gate: bool
     min_internal_rate_hz: TimingValue = None
     max_internal_rate_hz: TimingValue = None
     min_external_rate_hz: TimingValue = None
@@ -112,8 +93,8 @@ class SynchronizerProfile:
             'name': self.name,
             'adapter': self.adapter,
             'outputChannels': self.output_channels,
-            'triggerChannels': self.trigger_channels,
-            'gateChannels': self.gate_channels,
+            'externalTrigger': self.external_trigger,
+            'externalGate': self.external_gate,
             'minInternalRateHz': self.min_internal_rate_hz,
             'maxInternalRateHz': self.max_internal_rate_hz,
             'minExternalRateHz': self.min_external_rate_hz,

@@ -1,3 +1,4 @@
+import copy
 import unittest
 
 from opencapture.acquisition.simulated import SimulatedDevices
@@ -11,12 +12,12 @@ from tests.test_experiment import experiment_document
 
 class PairTimingTests(unittest.TestCase):
     def setUp(self):
-        self.catalog = read_record(SAMPLES / 'opensync.json')
+        self.catalog = read_record(SAMPLES / 'catalog.json')
         self.document = experiment_document()
         self.camera = self.document['cameras'][0]
         self.camera.update(alias='cam0', exposure_us=100)
-        self.camera['profile'].update(
-            triggerDelayUs=20,
+        self.camera['profile']['triggerDelayUs'] = 20
+        self.camera['profile']['timingByDepth']['Mono8'].update(
             minInterframeUs=60,
             maxFrameRateHz=60,
         )
@@ -27,7 +28,7 @@ class PairTimingTests(unittest.TestCase):
             diode_pulse_duration_us=20,
             repetition_frequency_hz=5,
         )
-        sync = self.document['opensync']
+        sync = self.document['synchronizer']
         sync['laser_profile'].update(
             minDurationUs=10,
             maxDurationUs=25,
@@ -94,7 +95,7 @@ class PairTimingTests(unittest.TestCase):
         )
         self.assertEqual(falling[2], [0, 12.25e-6, 395e-6, 407.25e-6])
 
-        self.document['opensync']['trigger'] = ['rising']
+        self.document['synchronizer']['trigger'] = ['rising']
         self.document['capture'].update(
             timing='hardware',
             repetition_frequency_hz=None,
@@ -254,13 +255,12 @@ class PairTimingTests(unittest.TestCase):
 
     def test_native_pair_simulation_and_mode_changes(self):
         profile = self.camera['profile']
-        del profile['minInterframeUs']
-        del profile['maxFrameRateHz']
         timing = {'minInterframeUs': 60, 'maxFrameRateHz': 8, 'maxPivRateHz': 5}
         profile.update(
             bitDepths=['Mono8'],
             timingByDepth={'Mono8': timing},
             pivShutter=True,
+            defaultExposureUs=100,
             minExposureUs=90,
             maxExposureUs=110,
         )
@@ -317,7 +317,12 @@ class PairTimingTests(unittest.TestCase):
         profile = self.camera['profile']
         for field in ('triggerDelayUs', 'minInterframeUs'):
             for value, error in ((None, 'cam1'), (21, 'identical')):
-                self.peer['profile'] = {**profile, field: value}
+                peer = copy.deepcopy(profile)
+                target = peer if field == 'triggerDelayUs' else peer['timingByDepth']['Mono8']
+                target[field] = value
+                if field == 'minInterframeUs' and value is None:
+                    error = field
+                self.peer['profile'] = peer
                 with self.assertRaisesRegex(ProjectError, error):
                     self.plan()
 
@@ -351,7 +356,7 @@ class PairTimingTests(unittest.TestCase):
         capture = self.document['capture']
         capture['interframe_us'] = 60
         del capture['diode_pulse_duration_us']
-        sync = self.document['opensync']
+        sync = self.document['synchronizer']
         sync['laser_profile'] = self.catalog['laserProfiles'][0]
         first, second = sync['laser_profile']['oscillators']
         first.update(qSwitchToLightDelayUs=1.25, qSwitchWidthUs=110.5)

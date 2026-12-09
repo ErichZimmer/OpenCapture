@@ -43,7 +43,12 @@ class CalibrationTests(unittest.TestCase):
         self.url = self.prefix + str(uuid4())
         self.addCleanup(lambda: self.client.post(self.url + "/close", json={}))
         record = json.loads((self.folder / "project.json").read_text())
-        self.cameras = record["cameras"] + [{"slot": "cam1", "deviceId": "camera-device-02", "profileId": "camera-a2a1920-160umbas"}]
+        second = {
+            'slot': 'cam1',
+            'deviceId': 'gentl-cti:demo:fixture.cti:USB3:40192002:Basler:40192002',
+            'profileId': 'camera-a2a1920-160umbas',
+        }
+        self.cameras = [*record['cameras'], second]
         res = self.client.put("/api/projects/jet-experiment/cameras", json={"revision": record["revision"], "cameras": self.cameras})
         self.assertEqual(res.status_code, 200, res.json)
 
@@ -169,7 +174,7 @@ class CalibrationTests(unittest.TestCase):
         exposures = [frame['exposureUs'] for frame in group['frames']]
         self.assertEqual(exposures, [1_000_000, 300])
 
-    def test_single_shutter_utilities_resolve_missing_camera_exposure(self):
+    def test_single_shutter_utilities_use_saved_camera_exposure(self):
         self.enterContext(patch.object(Path, 'home', return_value=self.root))
         library = self.client.get('/api/profiles').json
         identifier = self.cameras[0]['profileId']
@@ -199,15 +204,14 @@ class CalibrationTests(unittest.TestCase):
 
         path = self.folder / 'devices' / 'cam0.json'
         record = json.loads(path.read_bytes())
-        del record['exposureUs']
-        path.write_text(json.dumps(record), encoding='utf-8')
+        self.assertEqual(record['exposureUs'], 300)
         saved_path = self.folder / 'devices' / 'cam1.json'
         saved = json.loads(saved_path.read_bytes())
         saved['exposureUs'] = 350
         saved_path.write_text(json.dumps(saved), encoding='utf-8')
 
         project = self.client.get('/api/projects/jet-experiment').json
-        self.assertEqual(project['cameraFiles']['cam0']['exposureUs'], 100)
+        self.assertEqual(project['cameraFiles']['cam0']['exposureUs'], 300)
         with self.subTest(utility='Sharpness'):
             plan = focus_plan(
                 self.folder,
@@ -228,7 +232,7 @@ class CalibrationTests(unittest.TestCase):
             self.good('start', {'mode': 'timed', 'rate': 5})
             self.good('stop')
 
-        self.assertNotIn('exposureUs', json.loads(path.read_bytes()))
+        self.assertEqual(json.loads(path.read_bytes()), record)
 
     def test_timed_capture_uses_project_only_camera_profile(self):
         library = self.client.get('/api/profiles').json
@@ -308,6 +312,25 @@ class CalibrationTests(unittest.TestCase):
             self.good('start', {'mode': 'timed', 'rate': rate})
             self.good('stop')
         self.good('start', {'mode': 'triggered', 'rate': 99})
+        self.good('stop')
+
+    def test_triggered_calibration_requires_external_trigger(self):
+        self.good('')
+        library = self.client.get('/api/profiles').json
+        profile = library['profiles'][0]
+        identifier = profile.pop('id')
+        profile.update(externalTrigger=False, externalGate=False)
+        response = self.client.put(
+            f'/api/profiles/profiles/{identifier}',
+            json={'revision': library['revision'], 'profile': profile},
+        )
+        self.assertEqual(response.status_code, 200)
+
+        rejected = self.post('start', {'mode': 'triggered', 'rate': 1})
+        self.assertEqual(rejected.status_code, 422)
+        self.assertIn('external trigger', rejected.json['error'])
+        self.assertIsNone(self.rig.mode)
+        self.good('start', {'mode': 'timed', 'rate': 1})
         self.good('stop')
 
     def test_calibration_excludes_cli_run_until_close(self):
@@ -563,7 +586,7 @@ class CalibrationTests(unittest.TestCase):
             packet = original()
             if packet:
                 trigger, frames = packet
-                frames.pop("camera-device-02")
+                frames.pop("gentl-cti:demo:fixture.cti:USB3:40192002:Basler:40192002")
                 return trigger, frames
         with patch.object(self.rig, "next_group", missed):
             self.rig.external_trigger()
@@ -767,8 +790,8 @@ class CalibrationTests(unittest.TestCase):
             'cameras': {serial: {'output': channel}},
         }
         catalog = {
-            'devices': [{'id': assignment['deviceId'], 'serial': 'S123'}],
-            'profiles': [{'id': assignment['profileId'], 'adapter': 'opensync'}],
+            'devices': [{'id': assignment['deviceId'], 'serial': 'SYNC001', 'adapter': 'opensync'}],
+            'profiles': [{**workspace['opensync']['profiles'][0], 'id': assignment['profileId']}],
         }
 
         sync = CalibrationSynchronizer(wiring, catalog)
@@ -793,11 +816,13 @@ class CalibrationTests(unittest.TestCase):
         self.client, basler, _ = self.pico_client()
         camera_id = self.cameras[0]['deviceId']
         readback, stale, returned = [SerialFixture() for _ in range(3)]
+        for port in (readback, stale, returned):
+            port.values['*IDN'] = 'OpenPIV,OpenSync,SYNC001,F1'
         connect = Mock(side_effect=[readback, stale, returned])
         self.enterContext(patch('opencapture.adapters.opensync.Serial', connect))
         device = {
-            'id': 'opensync:S123',
-            'serial': 'S123',
+            'id': 'opensync:SYNC001',
+            'serial': 'SYNC001',
             'identity': stale.values['*IDN'],
             'port': 'COM5',
         }
@@ -852,9 +877,11 @@ class CalibrationTests(unittest.TestCase):
             with self.subTest(returns_on_stop=returns_on_stop):
                 first, returned = SerialFixture(), SerialFixture()
                 returned.values.update({':DEV:STAT': 'RUNNING', ':PULS0:STAT': '1'})
+                for port in (first, returned):
+                    port.values['*IDN'] = 'OpenPIV,OpenSync,SYNC001,F1'
                 initial = {
-                    'id': 'opensync:S123',
-                    'serial': 'S123',
+                    'id': 'opensync:SYNC001',
+                    'serial': 'SYNC001',
                     'identity': first.values['*IDN'],
                     'port': 'COM5',
                 }
@@ -867,6 +894,7 @@ class CalibrationTests(unittest.TestCase):
                 }
                 scan.return_value = ([initial], [])
                 readback = SerialFixture()
+                readback.values['*IDN'] = first.values['*IDN']
                 connect = Mock(side_effect=[readback, first, returned])
                 self.enterContext(patch('opencapture.adapters.opensync.Serial', connect))
                 client, basler, sync = self.pico_client()
@@ -929,7 +957,10 @@ class CalibrationTests(unittest.TestCase):
         workspace = self.client.get("/api/projects/jet-experiment").json
         basler, sync = Mock(), Mock()
         rig = HardwareCaptureRig(workspace, basler, sync)
-        original = {"camera-device-01": 115.0, "camera-device-02": 275.0}
+        original = {
+            self.cameras[0]['deviceId']: 115.0,
+            self.cameras[1]['deviceId']: 275.0,
+        }
         changed = dict.fromkeys(original, 300.0)
         current = original.copy()
         basler.exposures.side_effect = current.copy

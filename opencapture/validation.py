@@ -135,21 +135,18 @@ def check_internal_rate(profile, rate):
 
 
 def acquisition_settings(value, profile=None):
-    optional = {'start', 'onOvertrigger', 'keepIncompleteCapture', 'diodePulseDurationUs'}
-    required = ACQUISITION_DEFAULTS.keys() - optional
-    allowed = ACQUISITION_DEFAULTS.keys() | {'bufferInRam'}
-    object_fields(value, allowed, required)
+    object_fields(value, ACQUISITION_DEFAULTS, ACQUISITION_DEFAULTS)
 
     mode = value['mode']
     if mode not in ('single_exposure', 'double_exposure_ab', 'autocorrelation'):
         raise ProjectError('Choose a supported acquisition mode.')
-    if value.get('start', 'software') not in ('software', 'physical'):
+    if value['start'] not in ('software', 'physical'):
         raise ProjectError('Choose Software or Physical button for Start.')
     if value['triggerMode'] not in ('free', 'triggered'):
         raise ProjectError('Choose Free Run or Triggered.')
-    if value.get('onOvertrigger', 'stop') not in ('stop', 'continue'):
+    if value['onOvertrigger'] not in ('stop', 'continue'):
         raise ProjectError('Choose stop or continue for frame count faults.')
-    if type(value.get('keepIncompleteCapture', False)) is not bool:
+    if type(value['keepIncompleteCapture']) is not bool:
         message = 'Choose whether to keep images from incomplete captures.'
         raise ProjectError(message)
 
@@ -200,131 +197,15 @@ def acquisition_settings(value, profile=None):
     return value
 
 
-def saved_acquisition_settings(record):
-    if isinstance(record, dict) and 'exposureUs' in record:
-        record = record.copy()
-        del record['exposureUs']
-
-    return acquisition_settings(record)
-
-
 def read_acquisition_settings(record):
-    record = saved_acquisition_settings(record)
+    record = acquisition_settings(record)
     return AcquisitionSettings.from_record(record)
-
-
-def catalog_index(definitions):
-    schema = definitions.get('schemaVersion') if isinstance(definitions, dict) else None
-    if type(schema) is not int or schema != 1:
-        raise ProjectError('Unsupported device catalog schema.', 409)
-
-    ids = {}
-    for category in CATALOGS:
-        records = definitions.get(category)
-        if not isinstance(records, list):
-            message = f'Missing {category} in the device catalog.'
-            raise ProjectError(message, 409)
-
-        values = {}
-        for record in records:
-            if not isinstance(record, dict) or not isinstance(record.get('name'), str):
-                message = f'Invalid {category} record in the device catalog.'
-                raise ProjectError(message, 409)
-
-            identifier = record.get('id')
-            if not isinstance(identifier, str) or not identifier or identifier in values:
-                message = f'Invalid or duplicate {category} ID in the device catalog.'
-                raise ProjectError(message, 409)
-            values[identifier] = record
-
-        ids[category] = values
-
-    for profile in definitions['profiles']:
-        check_trigger_limits(profile)
-        channels = ('outputChannels', 'triggerChannels', 'gateChannels')
-        counts = [profile.get(key) for key in channels]
-
-        if any(type(count) is not int or count < 0 for count in counts) or counts[0] == 0:
-            message = 'Invalid synchronizer profile channel counts in the device catalog.'
-            raise ProjectError(message, 409)
-
-        if any(count > MAX_PROFILE_CHANNELS for count in counts):
-            message = (
-                f'The prototype editor supports up to {MAX_PROFILE_CHANNELS} channels per kind.'
-            )
-            raise ProjectError(message, 409)
-
-    for profile in definitions['laserProfiles']:
-        if profile.get('kind') not in ('flashlamp', 'diode'):
-            raise ProjectError('Unknown laser profile type in the device catalog.', 409)
-
-        if profile['kind'] == 'flashlamp':
-            oscillators = profile.get('oscillators')
-            if (
-                not isinstance(oscillators, list)
-                or not oscillators
-                or not all(isinstance(item, dict) for item in oscillators)
-            ):
-                message = 'Missing flashlamp oscillator definitions in the device catalog.'
-                raise ProjectError(message, 409)
-
-    for profile in definitions['cameraProfiles']:
-        camera_capabilities(profile)
-
-    for camera in definitions['cameraDevices']:
-        for key in ('vendor', 'model'):
-            if camera.get(key) is not None and not isinstance(camera[key], str):
-                message = f'The camera {key} must be text in the device catalog.'
-                raise ProjectError(message, 409)
-
-        default = camera.get('defaultProfileId')
-        if default is not None and (
-            not isinstance(default, str) or default not in ids['cameraProfiles']
-        ):
-            raise ProjectError('Unknown default camera profile in the device catalog.', 409)
-
-    return ids
 
 
 def existing_id(value, choices, label):
     if not isinstance(value, str) or value not in choices:
         message = f'Choose an existing {label}.'
         raise ProjectError(message)
-
-
-def validate_input_channels(value, count, functions, label, allow_legacy):
-    # V1 files stored one scalar per input kind, regardless of profile size.
-    input_label = f'{label} input'
-    if count == 1 or (allow_legacy and isinstance(value, str)):
-        existing_id(value, functions, input_label)
-        return
-
-    if not isinstance(value, list) or len(value) != count:
-        message = f'Set {count} {label} input assignments for the selected profile.'
-        raise ProjectError(message)
-
-    for function in value:
-        existing_id(function, functions, input_label)
-
-
-def is_out_of_range_camera_output(identifier):
-    """
-    Identify a numeric camera route outside the v2 slot range.
-
-    Parameters
-    ----------
-    identifier : str
-        Output function ID from a validated catalog.
-
-    Returns
-    -------
-    bool
-        True for numbered camera routes other than camera-0 through
-        camera-7. Non-camera function IDs return False.
-    """
-    camera_route = re.fullmatch(r'camera-[0-9]+', identifier)
-
-    return camera_route is not None and identifier not in CAMERA_OUTPUT_FUNCTIONS
 
 
 SIGNAL_FIELDS = {
@@ -344,6 +225,8 @@ def validate_signal_settings(settings, outputs, triggers, gates):
     }
     for field, values in settings.items():
         label = field.replace('_', ' ')
+        if field in ('trigger_voltages', 'gate_voltages') and not counts[field]:
+            raise ProjectError(f'{label} requires a supported input.')
         if not isinstance(values, list) or len(values) != counts[field]:
             raise ProjectError(f'Set {label} for every profile channel.')
 
@@ -360,7 +243,7 @@ def validate_signal_settings(settings, outputs, triggers, gates):
             raise ProjectError(f'Set {label} between 1.6 and 20 V.')
 
 
-def validate_synchronizer(value, ids, *, allow_legacy_inputs=False):
+def validate_synchronizer(value, ids):
     fields = (
         'deviceId',
         'profileId',
@@ -397,9 +280,10 @@ def validate_synchronizer(value, ids, *, allow_legacy_inputs=False):
         existing_id(registered_device, ids['devices'], 'synchronizer')
         existing_id(registered_profile, ids['profiles'], 'synchronizer profile')
 
-        adapter = ids['devices'][registered_device].get('adapter')
-        if adapter and adapter != ids['profiles'][registered_profile]['adapter']:
-            raise ProjectError('Choose a profile using the adapter that identified this device.')
+        saved_synchronizer_selector(
+            ids['devices'][registered_device],
+            ids['profiles'][registered_profile]['adapter'],
+        )
 
         if registered_device in profiles_by_device:
             raise ProjectError('A synchronizer can be registered only once.')
@@ -416,35 +300,38 @@ def validate_synchronizer(value, ids, *, allow_legacy_inputs=False):
     validate_signal_settings(
         signals,
         profile.get('outputChannels', 0),
-        profile.get('triggerChannels', 0),
-        profile.get('gateChannels', 0),
+        1,
+        1,
     )
 
     outputs = value['outputs']
-    if profile_id is None:
-        if any(value[key] != [] for key in ('outputs', 'trigger', 'gate')):
-            raise ProjectError('Choose a synchronizer profile before assigning channels.')
-        return
-
-    channel_count = profile['outputChannels']
+    channel_count = profile.get('outputChannels', 0)
     if not isinstance(outputs, list) or len(outputs) != channel_count:
         message = f'Set a function for each of the {channel_count} output channels.'
         raise ProjectError(message)
 
     for output in outputs:
         existing_id(output, ids['outputFunctions'], 'output function')
-        if is_out_of_range_camera_output(output):
-            message = 'Choose a camera output from cam0 through cam7.'
-            raise ProjectError(message)
 
     for kind in ('trigger', 'gate'):
-        validate_input_channels(
-            value[kind],
-            profile[f'{kind}Channels'],
-            ids[f'{kind}Functions'],
-            kind,
-            allow_legacy_inputs,
-        )
+        existing_id(value[kind], ids[f'{kind}Functions'], f'{kind} input')
+
+
+def saved_synchronizer_selector(device, adapter):
+    if device.get('adapter') != adapter:
+        raise ProjectError('The selected profile uses a different device adapter.')
+
+    identifier = device['id']
+    if adapter == 'opensync':
+        serial = device.get('serial')
+        if (
+            not isinstance(serial, str)
+            or not serial.strip()
+            or identifier != f'opensync:{serial}'
+        ):
+            raise ProjectError('The OpenSync ID conflicts with the saved serial number.')
+
+    return identifier
 
 
 def gentl_identity(identifier):
@@ -455,23 +342,20 @@ def gentl_identity(identifier):
         return unquote(parts[-2]), unquote(parts[-1])
 
     if identifier.startswith('gentl:'):
-        vendor, _, serial = identifier[6:].partition(':')
-        if not vendor or not serial:
-            raise ProjectError('Invalid GenTL camera ID.')
-        return vendor, serial
+        raise ProjectError('Use a managed GenTL camera ID.')
 
     return None
 
 
 def camera_identity(device):
-    # V1 sample records carry the manufacturer in the display name. Native GenTL IDs qualify the serial.
+    if 'nativeId' in device:
+        raise ProjectError('Use the discovery ID as the camera device ID.')
+
     vendor = device.get('vendor') or ''
     identifier = device['id']
     identity = gentl_identity(identifier)
     if not vendor and identity:
         vendor = identity[0]
-    if not vendor and device.get('name', '').casefold().startswith('basler '):
-        vendor = 'Basler'
     manufacturer = vendor.strip().casefold()
     serial = str(device.get('serial') or '').strip()
 
@@ -516,28 +400,17 @@ def gain_value(value, label):
     return value
 
 
-def camera_capabilities(payload, *, writing=False):
-    depth = payload.get('bitDepth')
-    if 'bitDepth' in payload and depth not in CAMERA_FORMATS:
-        raise ProjectError('Choose Mono8, Mono10 or Mono12 for Bit depth.')
+def camera_capabilities(payload):
+    choices = payload.get('bitDepths')
+    if (
+        not isinstance(choices, list)
+        or 'Mono8' not in choices
+        or any(item not in CAMERA_FORMATS for item in choices)
+        or len(set(choices)) != len(choices)
+    ):
+        raise ProjectError('Select Mono8 and optionally Mono10 and Mono12.')
 
-    formats = None
-    if 'bitDepths' in payload:
-        choices = payload['bitDepths']
-        if (
-            not isinstance(choices, list)
-            or 'Mono8' not in choices
-            or any(item not in CAMERA_FORMATS for item in choices)
-            or len(set(choices)) != len(choices)
-        ):
-            message = 'Select Mono8 and optionally Mono10 and Mono12.'
-            raise ProjectError(message)
-
-        formats = tuple(item for item in CAMERA_FORMATS if item in choices)
-    elif writing:
-        formats = ('Mono8',)
-        if depth and depth != 'Mono8':
-            formats += (depth,)
+    formats = tuple(item for item in CAMERA_FORMATS if item in choices)
 
     if ('minGainDb' in payload) != ('maxGainDb' in payload):
         raise ProjectError('Specify both gain limits in dB.')
@@ -560,7 +433,6 @@ def camera_capabilities(payload, *, writing=False):
 
     return {
         'trigger_ttl_width_us': width,
-        'bit_depth': depth,
         'bit_depths': formats,
         'min_gain_db': low,
         'max_gain_db': high,
@@ -568,15 +440,11 @@ def camera_capabilities(payload, *, writing=False):
     }
 
 
-def saved_camera_output(record, profile):
-    return {
-        'bitDepth': record.get('bitDepth', profile.get('bitDepth', 'Mono8')),
-        'gainDb': record.get('gainDb', 0),
-        'sensorBinning': record.get('sensorBinning', False),
-    }
+def saved_camera_output(record):
+    return {key: record[key] for key in OUTPUT_FIELDS}
 
 
-def check_camera_output(slot, output, profile=None, *, legacy_yaml=False):
+def check_camera_output(slot, output, profile=None):
     depth = output['bitDepth']
     if not isinstance(depth, str):
         raise ProjectError(f'{slot}: Bit Depth must be a format name.')
@@ -587,14 +455,7 @@ def check_camera_output(slot, output, profile=None, *, legacy_yaml=False):
     if profile is None:
         return
 
-    formats = profile.get('bitDepths')
-    if formats is None:
-        # Older YAML specified the output independently of the profile.
-        formats = ('Mono8', profile.get('bitDepth', 'Mono8'))
-        if legacy_yaml:
-            formats = (*CAMERA_FORMATS, 'Mono16')
-
-    if depth not in formats:
+    if depth not in profile['bitDepths']:
         message = f'{slot}: unsupported Bit Depth {depth!r} in this profile.'
         raise ProjectError(message)
 
@@ -613,15 +474,6 @@ def check_sensor_binning(slot, enabled, profile):
     if profile.get('sensorBinning') is not True:
         message = f'{slot}: profile does not support Sensor Binning.'
         raise ProjectError(message)
-
-
-def saved_camera_exposure(record, profile, mode='single_exposure'):
-    limits = exposure_profile(profile, mode)
-    default = limits.get(
-        'defaultExposureUs',
-        profile.get('defaultExposureUs', DEFAULT_EXPOSURE_US),
-    )
-    return record.get('exposureUs', default)
 
 
 def camera_roi(value, slot):
@@ -652,7 +504,7 @@ def camera_roi(value, slot):
     return value
 
 
-def validate_cameras(value, ids, *, reading=False):
+def validate_cameras(value, ids):
     if not isinstance(value, list) or len(value) > len(CAMERA_SLOTS):
         raise ProjectError('Assign up to eight project cameras.')
 
@@ -678,8 +530,7 @@ def validate_cameras(value, ids, *, reading=False):
         vendor, serial = camera_identity(ids['cameraDevices'][device_id])
         vendors = manufacturers.setdefault(serial, set())
         if (
-            not reading
-            and serial
+            serial
             and vendors
             and (not vendor or '' in vendors or vendor in vendors)
         ):

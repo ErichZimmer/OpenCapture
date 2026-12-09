@@ -115,19 +115,14 @@ class GenICamAdapter(CameraAdapter):
     def _resolve(self, assignment, paths):
         serial = assignment['serial']
         identifier = assignment.get('device_id')
-        identity = gentl_identity(identifier) if identifier else None
-        if identifier and (identity is None or identity[1] != serial):
-            raise ProjectError('The GenTL ID conflicts with the saved camera identity.')
-        if identifier and identifier.startswith('gentl-cti:'):
+        if identifier is not None:
+            identity = gentl_identity(identifier)
+            if identity is None or identity[1] != serial:
+                raise ProjectError('The GenTL ID conflicts with the saved camera identity.')
             return identifier
 
         records, issues = self.scan(paths)
-        matches = [
-            row['id'] for row in records
-            if row['serial'] == serial and (
-                identity is None or row['vendor'].casefold() == identity[0].casefold()
-            )
-        ]
+        matches = [row['id'] for row in records if row['serial'] == serial]
         if len(matches) != 1:
             name = identifier or serial
             problem = 'ambiguous' if matches else 'unavailable'

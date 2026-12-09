@@ -33,7 +33,7 @@ class DatasetTests(unittest.TestCase):
         camera = copy.deepcopy(self.document['cameras'][0])
         camera.update(alias='cam2', serial='2')
         self.document['cameras'].append(camera)
-        self.document['opensync']['outputs'][5] = 'camera-2'
+        self.document['synchronizer']['outputs'][5] = 'camera-2'
 
     def plan(self):
         source = self.root / 'experiment.yaml'
@@ -50,8 +50,13 @@ class DatasetTests(unittest.TestCase):
             ('Mono8', np.uint8, 255),
             ('Mono10', np.uint16, 1023),
             ('Mono12', np.uint16, 4095),
-            ('Mono16', np.uint16, 65535),
         )
+        for camera in self.document['cameras']:
+            profile = camera['profile']
+            profile['bitDepths'] = [name for name, _, _ in formats]
+            timing = profile['timingByDepth']['Mono8']
+            profile['timingByDepth'] = {name: timing.copy() for name in profile['bitDepths']}
+
         for pixel_format, dtype, peak in formats:
             with self.subTest(pixel_format=pixel_format):
                 self.document['cameras'][0]['pixel_format'] = pixel_format

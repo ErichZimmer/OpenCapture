@@ -12,7 +12,6 @@ from opencapture.adapters.cti import install_cti
 from opencapture.adapters.discovery import scan_genicam
 from opencapture.adapters.registry import AdapterRegistry, selected_camera
 from opencapture.experiment import camera_assignment, resolve_acquisition
-from opencapture.projects.assignments import reconcile_camera_ids
 from opencapture.user_state import UserState
 from opencapture.validation import ProjectError
 from tests.fixtures.gentl_buffer import ImageBuffer
@@ -382,7 +381,14 @@ class GenTLStreamTests(GenTLCameraFixture):
 
         document = experiment_document()
         row = document['cameras'][0]
-        row.update(camera_assignment('cam7', record, row['profile'], {}))
+        settings = {
+            'roi': None,
+            'exposureUs': 300,
+            'bitDepth': 'Mono8',
+            'gainDb': 0,
+            'sensorBinning': False,
+        }
+        row.update(camera_assignment('cam7', record, row['profile'], {'cam7': settings}))
         assignment = resolve_acquisition(document)['cameras'][0]
         self.assertEqual(assignment['device_id'], record['id'])
 
@@ -394,23 +400,10 @@ class GenTLStreamTests(GenTLCameraFixture):
         adapter, assignment = self.camera('A')
         native = assignment['device_id']
         legacy = 'gentl:Fixture:A'
-        row = {'id': native, 'serial': 'A', 'vendor': 'Fixture', 'adapter': 'genicam'}
         assignment['device_id'] = legacy
-        with patch.object(adapter, 'scan', return_value=([row], [])):
+        with self.assertRaisesRegex(ProjectError, 'managed GenTL'):
             with adapter.open(assignment):
-                self.assertIs(adapter.acquirer, self.devices['A'])
-        other = {**row, 'id': native.replace('custom.cti', 'second.cti')}
-        with patch.object(adapter, 'scan', return_value=([other, row], [])):
-            with self.assertRaisesRegex(ProjectError, 'ambiguous'):
-                with adapter.open(assignment):
-                    self.fail('Opened ambiguous serial')
-
-        discovered = {native: row.copy()}
-        reconcile_camera_ids(discovered, [{**row, 'id': legacy}], {legacy})
-        self.assertEqual(discovered[legacy]['nativeId'], native)
-        replaced = {other['id']: other}
-        reconcile_camera_ids(replaced, [discovered[legacy]], {legacy})
-        self.assertNotIn(legacy, replaced)
+                self.fail('Opened obsolete GenTL ID')
 
         assignment['device_id'] = native
         self.infos.pop(0)

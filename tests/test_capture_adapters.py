@@ -60,14 +60,14 @@ class AdapterTests(unittest.TestCase):
         wiring = {"syncIdentity": "OpenPIV,OpenSync,S123,F1", "outputLevel": "LVTTL", "pulseWidthUs": 8,
                   "cameras": {"111": {"input": "Line1", "output": 5}, "222": {"input": "Line3", "output": 5}}}
         catalog = {
-            'devices': [{'id': 'sync', 'port': 'COM5'}],
-            'profiles': [{'id': 'sync', 'adapter': 'opensync'}],
+            'devices': [{'id': 'opensync:S123', 'serial': 'S123', 'adapter': 'opensync', 'port': 'COM5'}],
+            'profiles': [{'id': 'sync', 'adapter': 'opensync', 'externalTrigger': True, 'externalGate': True}],
         }
         adapter = CalibrationSynchronizer(wiring, catalog)
         self.enterContext(patch('opencapture.adapters.opensync.Serial', return_value=transport))
         self.addCleanup(adapter.close)
         outputs = ["flashlamp-1", "q-switch-1", "flashlamp-2", "q-switch-2", "camera-0", "unassigned"]
-        adapter.open({"deviceId": "sync", "profileId": "sync", "outputs": outputs})
+        adapter.open({"deviceId": "opensync:S123", "profileId": "sync", "outputs": outputs})
         cameras = [{"serial": "111", "slot": "cam0"}, {"serial": "222", "slot": "cam1"}]
         self.assertFalse(adapter.supports_trigger)
         with self.assertRaisesRegex(RuntimeError, "software trigger"):
@@ -95,7 +95,7 @@ class AdapterTests(unittest.TestCase):
         adapter.close()
         wiring['softwareTriggerBuilds'] = [['F1', 'C1']]
         transport.is_open = True
-        adapter.open({'deviceId': 'sync', 'profileId': 'sync', 'outputs': outputs})
+        adapter.open({'deviceId': 'opensync:S123', 'profileId': 'sync', 'outputs': outputs})
         adapter.prepare_camera_triggers(cameras, "triggered", 1)
         self.assertEqual(transport.values[":PULS0:TRIG:MOD"], "TRIG")
         adapter.start()
@@ -119,7 +119,7 @@ class AdapterTests(unittest.TestCase):
         }
         session = CalibrationSynchronizer(
             wiring,
-            {'devices': [], 'profiles': [{'id': 'sync', 'adapter': 'opensync'}]},
+            {'devices': [], 'profiles': [{'id': 'sync', 'adapter': 'opensync', 'externalTrigger': True, 'externalGate': True}]},
             assignments=assignments,
         )
         session.assignment = {
@@ -197,6 +197,7 @@ class AdapterTests(unittest.TestCase):
 
     def test_known_opensync_triggers_time_out_even_if_no_camera_saw_an_edge(self):
         workspace = {
+            'cameraFiles': {'cam0': {'exposureUs': 300}},
             'project': {
                 'cameras': [{'slot': 'cam0', 'deviceId': 'left', 'profileId': 'p'}],
                 'synchronizer': {'deviceId': 'timer'},

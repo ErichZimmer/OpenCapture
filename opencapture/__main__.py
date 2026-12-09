@@ -62,8 +62,7 @@ def main(argv=None):
     _serve_options(serve)
 
     arguments = list(sys.argv[1:] if argv is None else argv)
-    first = arguments[0] if arguments else ''
-    if not first or (first.startswith('-') and first not in ('-h', '--help')):
+    if not arguments:
         arguments.insert(0, 'serve')
     args = parser.parse_args(arguments)
 
@@ -95,7 +94,7 @@ def main(argv=None):
 def _run_capture(plan, roots, simulate):
     devices = SimulatedDevices
     if not simulate:
-        sync = plan.as_dict()['opensync']
+        sync = plan.as_dict()['synchronizer']
         adapter = selected_synchronizer(sync['profile']['adapter'])
         adapter.validate_selector(sync['device'])
         devices = partial(HardwareDevices, adapter_class=adapter)

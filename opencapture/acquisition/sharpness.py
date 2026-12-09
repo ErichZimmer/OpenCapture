@@ -36,7 +36,7 @@ def focus_plan(
     if len(cameras) != 1:
         raise ProjectError('Choose an assigned camera for Sharpness.')
 
-    sync = document['opensync']
+    sync = document['synchronizer']
     laser = parse_profile_record('laserProfiles', sync['laser_profile'])
     light = (
         {'diode-1'} if laser.kind == 'diode' else {'flashlamp-1', 'q-switch-1'}

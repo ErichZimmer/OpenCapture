@@ -46,14 +46,6 @@ def project_payload():
     return request.get_json()
 
 
-def workspace_response(workspace):
-    project = workspace['project']
-    # Older files may surround the layout with whitespace the browser does not recognize.
-    display_project = {**project, 'imageLayout': project['imageLayout'].strip()}
-
-    return jsonify({**workspace, 'project': display_project})
-
-
 def create_app(
     project_root=None,
     *,
@@ -240,17 +232,17 @@ def create_app(
         if not demo:
             inventory.snapshot(refresh=True)
 
-        return workspace_response(projects.load(identifier))
+        return jsonify(projects.load(identifier))
 
     @app.post('/api/projects/open')
     def open_project_directory():
         body = project_payload()
         object_fields(body, ('path',), ('path',))
-        return workspace_response(projects.open_directory(body['path']))
+        return jsonify(projects.open_directory(body['path']))
 
     @app.get('/api/projects/<identifier>')
     def load_project(identifier):
-        return workspace_response(projects.load(identifier))
+        return jsonify(projects.load(identifier))
 
     @app.get('/api/projects/<identifier>/files')
     def list_files(identifier):
@@ -363,14 +355,14 @@ def create_app(
         workspace, created = projects.create(body)
         status = 201 if created else 200
 
-        return workspace_response(workspace), status
+        return jsonify(workspace), status
 
     @app.put('/api/projects/<identifier>/<section>')
     def update_project(identifier, section):
         body = project_payload()
         workspace = projects.update(identifier, section, body)
 
-        return workspace_response(workspace)
+        return jsonify(workspace)
 
     @app.after_request
     def set_response_headers(response):

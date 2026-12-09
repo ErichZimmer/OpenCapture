@@ -136,12 +136,11 @@ class ParentFolderTests(unittest.TestCase):
                 self.assertIn(str(self.lab), response.get_json()["error"])
                 self.assertFalse((self.root / ".project-locations.json").exists())
 
-    def test_open_portable_legacy_project_with_an_unknown_camera_model(self):
-        for name in ("project.json", "opensync.json"):
-            shutil.copyfile(SAMPLES / name, self.lab / name)
-        catalog = self.lab / "opensync.json"
-        records = json.loads(catalog.read_text(encoding="utf-8"))
-        camera = records["cameraDevices"][0]
+    def test_open_portable_project_with_an_unknown_camera_model(self):
+        shutil.copytree(SAMPLES / 'devices', self.lab / 'devices')
+        catalog = self.lab / 'project.json'
+        records = json.loads((SAMPLES / 'project.json').read_bytes())
+        camera = records['setupRecords']['cameraDevices'][0]
         camera.update(model=None, defaultProfileId=None)
         write_record(catalog, records)
         response = self.client.post("/api/projects/open", json={"path": str(self.lab)})

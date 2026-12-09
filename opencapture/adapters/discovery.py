@@ -13,7 +13,6 @@ from ..host import start_device_operation
 from ..projects.folders import app_data_root
 from ..validation import ProjectError
 from .cti import camera_route, open_producer, producer_paths
-from .opensync import scan_opensync as scan_opensync
 from .registry import AdapterRegistry, camera_class, synchronizer_class
 
 DISCOVERY_TIMEOUT = 5.0
@@ -21,9 +20,6 @@ HOST_BUSY = (
     'The capture host is busy. '
     'Stop the camera utility before refreshing devices.'
 )
-
-
-basler_producers = producer_paths
 
 
 def scan_genicam(producers=None):

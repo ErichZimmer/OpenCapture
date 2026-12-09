@@ -25,11 +25,6 @@ CAMERA_VALUES = (
     'exposureJitterUs',
     'blindTimeUs',
 )
-LEGACY_CAMERA_TIMING = (
-    'minInterframeUs',
-    'maxFrameRateHz',
-)
-CHANNEL_COUNTS = ('outputChannels', 'triggerChannels', 'gateChannels')
 TRIGGER_RATES = (
     'minInternalRateHz',
     'maxInternalRateHz',
@@ -57,7 +52,7 @@ def parse_profile_record(category, record):
         raise ProjectError('Invalid profile ID.', 409)
 
     fields = {key: value for key, value in record.items() if key != 'id'}
-    return parse_profile(category, fields, record['id'], reading=True)
+    return parse_profile(category, fields, record['id'])
 
 
 def check_profile_record(category, record):
@@ -87,7 +82,7 @@ def _check_limits(source, low, high):
         raise ProjectError(f'{low} cannot exceed {high}.')
 
 
-def parse_profile(category, payload, identifier, *, reading=False):
+def parse_profile(category, payload, identifier):
     if category not in PROFILE_TYPES:
         raise ProjectError('Unknown profile type.', 404)
     if not isinstance(payload, dict):
@@ -109,32 +104,35 @@ def parse_profile(category, payload, identifier, *, reading=False):
     if category == 'profiles':
         return _synchronizer_profile(payload, identifier, name, adapter_id)
 
-    return _camera_profile(payload, identifier, name, adapter_id, reading)
+    return _camera_profile(payload, identifier, name, adapter_id)
 
 
-def current_trigger_profile(saved, profiles):
-    # Refresh rate policy without replacing project-owned hardware routing.
+def current_synchronizer_profile(saved, profiles):
+    # Refresh input capabilities and rates. Output routing belongs to the project.
     for profile in profiles:
         if profile['id'] == saved['id']:
-            rates = {key: profile.get(key) for key in TRIGGER_RATES}
-            return {**saved, 'name': profile['name'], **rates}
+            return {
+                **saved,
+                'name': profile['name'],
+                'externalTrigger': profile['externalTrigger'],
+                'externalGate': profile['externalGate'],
+                **{key: profile.get(key) for key in TRIGGER_RATES},
+            }
 
     return saved
 
 
 def _synchronizer_profile(payload, identifier, name, adapter):
-    required = ('adapter', *CHANNEL_COUNTS)
+    required = ('adapter', 'outputChannels', 'externalTrigger', 'externalGate')
     object_fields(payload, ('name', *required, *TRIGGER_RATES), required)
 
-    for key in CHANNEL_COUNTS:
-        low = 1 if key == 'outputChannels' else 0
-        count = payload[key]
-        if type(count) is not int or not low <= count <= MAX_PROFILE_CHANNELS:
-            message = (
-                f'{key} must be an integer from {low} to '
-                f'{MAX_PROFILE_CHANNELS}.'
-            )
-            raise ProjectError(message)
+    count = payload['outputChannels']
+    if type(count) is not int or not 1 <= count <= MAX_PROFILE_CHANNELS:
+        raise ProjectError(f'Set 1 to {MAX_PROFILE_CHANNELS} output channels.')
+
+    for key in ('externalTrigger', 'externalGate'):
+        if type(payload[key]) is not bool:
+            raise ProjectError(f'{key} must be true or false.')
 
     check_trigger_limits(payload)
 
@@ -143,8 +141,8 @@ def _synchronizer_profile(payload, identifier, name, adapter):
         name=name,
         adapter=adapter,
         output_channels=payload['outputChannels'],
-        trigger_channels=payload['triggerChannels'],
-        gate_channels=payload['gateChannels'],
+        external_trigger=payload['externalTrigger'],
+        external_gate=payload['externalGate'],
         min_internal_rate_hz=payload.get('minInternalRateHz'),
         max_internal_rate_hz=payload.get('maxInternalRateHz'),
         min_external_rate_hz=payload.get('minExternalRateHz'),
@@ -160,9 +158,6 @@ def _shutter_settings(payload, depths):
     fixed = native and payload.get('fixedExposures', False)
     if type(fixed) is not bool:
         raise ProjectError('Fixed Exposures must be checked or unchecked.')
-
-    if 'timingByDepth' not in payload and not native:
-        return {}
 
     table = payload.get('timingByDepth')
     if not depths or not isinstance(table, dict) or set(table) != set(depths):
@@ -201,13 +196,12 @@ def _shutter_settings(payload, depths):
     }
 
 
-def _camera_profile(payload, identifier, name, adapter, reading):
+def _camera_profile(payload, identifier, name, adapter):
     fields = (
         'name',
         'adapter',
         'triggerInput',
         'triggerTtlWidthUs',
-        'bitDepth',
         'bitDepths',
         'pivShutter',
         'fixedExposures',
@@ -218,30 +212,23 @@ def _camera_profile(payload, identifier, name, adapter, reading):
         'sensorBinning',
         *CAMERA_VALUES,
     )
-    if 'timingByDepth' not in payload:
-        fields += LEGACY_CAMERA_TIMING
-    if reading:
-        fields += ('pixelBinning',)
-    object_fields(payload, fields, ('adapter',))
-    _check_numbers(payload, (*CAMERA_VALUES, *LEGACY_CAMERA_TIMING))
+    required = ('adapter', 'bitDepths', 'timingByDepth')
+    object_fields(payload, fields, required)
+    _check_numbers(payload, CAMERA_VALUES)
     _check_limits(payload, 'minExposureUs', 'maxExposureUs')
 
-    if not reading:
-        for key in ('minExposureUs', 'maxExposureUs'):
-            limit = payload.get(key)
-            if limit is not None and (type(limit) is not int or limit < 1):
-                message = f'{key} must be positive whole µs or blank.'
-                raise ProjectError(message)
+    for key in ('minExposureUs', 'maxExposureUs'):
+        limit = payload.get(key)
+        if limit is not None and (type(limit) is not int or limit < 1):
+            raise ProjectError(f'{key} must be positive whole µs or blank.')
 
-    # A legacy range may exclude 300. Check the actual camera setting
-    # against that range without invalidating an independent YAML exposure.
     default = camera_exposure(
         payload.get('defaultExposureUs', DEFAULT_EXPOSURE_US),
         'Default exposure',
-        None if reading else payload,
+        payload,
     )
 
-    capabilities = camera_capabilities(payload, writing=not reading)
+    capabilities = camera_capabilities(payload)
     pin = payload.get('triggerInput')
     if 'triggerInput' in payload and (
         type(pin) is not int or not 0 <= pin <= 7
@@ -259,11 +246,9 @@ def _camera_profile(payload, identifier, name, adapter, reading):
         trigger_jitter_us=payload.get('triggerJitterUs'),
         exposure_jitter_us=payload.get('exposureJitterUs'),
         blind_time_us=payload.get('blindTimeUs'),
-        min_interframe_us=payload.get('minInterframeUs'),
         min_exposure_us=payload.get('minExposureUs'),
         max_exposure_us=payload.get('maxExposureUs'),
         default_exposure_us=default,
-        max_frame_rate_hz=payload.get('maxFrameRateHz'),
     )
 
 

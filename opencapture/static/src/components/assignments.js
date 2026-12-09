@@ -246,10 +246,10 @@ function channelControl(functions, values, index, label) {
     return control;
 }
 
-function showOutputs(rows, channels, count, functions) {
+function showOutputs(rows, channels, profile, functions) {
     rows.replaceChildren();
 
-    for (let index = 0; index < count; index++) {
+    for (let index = 0; index < profile.outputChannels; index++) {
         const row = rows.insertRow();
         const label = `Channel ${index + 1}`;
         const th = element('th', '', String(index + 1));
@@ -260,6 +260,7 @@ function showOutputs(rows, channels, count, functions) {
         const mode = channelControl(outputModes, channels.outputLevels, index, `${label} output mode`);
         const gated = document.createElement('input');
         gated.type = 'checkbox';
+        gated.disabled = !profile.externalGate;
         gated.setAttribute('aria-label', `${label} gated`);
 
         function showGated() {
@@ -280,34 +281,32 @@ function showOutputs(rows, channels, count, functions) {
     }
 }
 
-function addInputs(grid, type, values, voltages, count, functions) {
-    if (!count) {
-        return;
-    }
+function addInput(grid, channels, kind, supported, functions) {
+    const title = kind === 'trigger' ? 'Trigger' : 'Gate';
+    const control = select(functions, channels[kind], title + ' input');
+    control.disabled = !supported;
+    control.addEventListener('change', function setFunction() {
+        channels[kind] = control.value;
+    });
+
+    const voltages = channels[kind + 'Voltages'];
+    const voltage = document.createElement('input');
+    voltage.type = 'number';
+    voltage.required = true;
+    voltage.min = '1.6';
+    voltage.max = '20';
+    voltage.step = 'any';
+    voltage.disabled = !supported;
+    voltage.setAttribute('list', 'oc-sync-input-voltages');
+    voltage.setAttribute('aria-label', title + ' input voltage (V)');
+    voltage.value = Number.isInteger(voltages[0]) ? voltages[0].toFixed(1) : voltages[0];
+    voltage.addEventListener('input', function setVoltage() {
+        voltages[0] = voltage.valueAsNumber;
+    });
 
     const column = element('div', 'oc-input-column');
+    column.append(field(title + ' input', control), field('Input voltage (V)', voltage));
     grid.append(column);
-
-    for (let index = 0; index < count; index++) {
-        const label = `${type} channel ${index + 1}`;
-        const control = channelControl(functions, values, index, label);
-        const voltage = document.createElement('input');
-        voltage.type = 'number';
-        voltage.required = true;
-        voltage.min = '1.6';
-        voltage.max = '20';
-        voltage.step = 'any';
-        voltage.setAttribute('list', 'oc-sync-input-voltages');
-
-        const savedVoltage = voltages[index];
-        voltage.value = Number.isInteger(savedVoltage) ? savedVoltage.toFixed(1) : savedVoltage;
-        voltage.setAttribute('aria-label', `${type} input voltage ${index + 1} (V)`);
-        voltage.addEventListener('input', function setVoltage() {
-            voltages[index] = voltage.valueAsNumber;
-        });
-
-        column.append(field(label, control), field('Input voltage (V)', voltage));
-    }
 }
 
 export async function showSynchronizer(snapshot, save, trigger, refresh) {
@@ -321,9 +320,13 @@ export async function showSynchronizer(snapshot, save, trigger, refresh) {
         profiles.set(profile.id, profile);
     }
 
-    const emptyProfile = {outputChannels: 0, triggerChannels: 0, gateChannels: 0};
+    const emptyProfile = {
+        outputChannels: 0,
+        externalTrigger: false,
+        externalGate: false
+    };
     let profile = profiles.get(draft.profileId) ?? emptyProfile;
-    const channels = channelDraft(draft, profile);
+    const channels = channelDraft(draft);
 
     const outputs = region('Output assignments');
     const rows = outputRows(outputs);
@@ -342,29 +345,11 @@ export async function showSynchronizer(snapshot, save, trigger, refresh) {
         profile = profiles.get(draft.profileId) ?? emptyProfile;
         includeProfileChannels(channels, profile, catalog);
 
-        showOutputs(rows, channels, profile.outputChannels, catalog.outputFunctions);
+        showOutputs(rows, channels, profile, catalog.outputFunctions);
 
         inputGrid.replaceChildren();
-        if (profile.triggerChannels || profile.gateChannels) {
-            addInputs(
-                inputGrid,
-                'Trigger',
-                channels.trigger,
-                channels.triggerVoltages,
-                profile.triggerChannels,
-                catalog.triggerFunctions
-            );
-            addInputs(
-                inputGrid,
-                'Gate',
-                channels.gate,
-                channels.gateVoltages,
-                profile.gateChannels,
-                catalog.gateFunctions
-            );
-        } else {
-            inputGrid.append(element('p', 'oc-empty', 'This profile has no input channels.'));
-        }
+        addInput(inputGrid, channels, 'trigger', profile.externalTrigger, catalog.triggerFunctions);
+        addInput(inputGrid, channels, 'gate', profile.externalGate, catalog.gateFunctions);
     }
 
     const refreshSelection = addDeviceSelection(dialog.body, draft, catalog, showProfile);

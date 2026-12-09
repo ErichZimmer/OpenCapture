@@ -13,7 +13,6 @@ from pathlib import Path
 
 from filelock import Timeout
 
-from ..profiles.definitions import PROFILE_TYPES
 from ..validation import (
     ACQUISITION_DEFAULTS,
     OUTPUT_FIELDS,
@@ -24,22 +23,19 @@ from ..validation import (
     exposure_profile,
     check_camera_output,
     camera_roi,
-    catalog_index,
     object_fields,
-    saved_acquisition_settings,
-    saved_camera_exposure,
     saved_camera_output,
     settings_changes,
 )
 from .assignments import (
-    DEVICE_TYPES,
+    catalog_index,
     SynchronizerAssignment,
     device_ids,
     project_record,
     read_camera_assignments,
     read_synchronizer_assignment,
     remember_assignment,
-    with_saved_records,
+    project_catalog,
     workspace_catalog,
 )
 from .folders import (
@@ -75,6 +71,37 @@ def contained_path(parent, name):
         raise ProjectError('The selected entry is outside the managed project folder.', 403)
 
     return path
+
+
+def check_project_manifest(project, folder, identifier=None):
+    message = 'Unsupported or inconsistent project.json.'
+    if not isinstance(project, dict):
+        raise ProjectError(message, 409)
+
+    project_id = project.get('id')
+    schema = project.get('schemaVersion')
+    revision = project.get('revision')
+    if (
+        type(schema) is not int
+        or schema != 1
+        or type(project.get('setupVersion')) is not int
+        or project['setupVersion'] != 2
+        or not isinstance(project_id, str)
+        or not valid_folder_id(project_id)
+        or (identifier is not None and project_id != identifier)
+        or type(revision) is not int
+        or revision < 1
+        or type(project.get('sampleFrames')) is not bool
+    ):
+        raise ProjectError(message, 409)
+
+    if contained_path(folder, 'opensync.json').exists():
+        raise ProjectError('Projects with a separate routing catalog are unsupported.', 409)
+
+    values = {key: project.get(key) for key in SETTINGS}
+    settings = settings_changes(values)
+    if values['imageLayout'] != settings['imageLayout']:
+        raise ProjectError('Choose a supported image layout.', 409)
 
 
 def project_lock(root):
@@ -182,10 +209,8 @@ def camera_files(folder, cameras, reader=read_record):
     for camera in cameras:
         slot = camera.slot
         path = contained_path(directory, f'{slot}.json')
-        if not path.exists():
-            continue
         if not path.is_file():
-            raise ProjectError(f'{slot}.json must be a regular file.', 409)
+            raise ProjectError(f'{slot}.json is missing or is not a regular file.', 409)
 
         record = reader(path)
         identity = camera.as_record()
@@ -195,12 +220,11 @@ def camera_files(folder, cameras, reader=read_record):
             message = f'{slot}.json does not match the assigned camera.'
             raise ProjectError(message, 409)
 
-        allowed = (*identity, 'roi', 'exposureUs', 'pixelBinning', *OUTPUT_FIELDS)
-        object_fields(record, allowed, ('roi',))
-        if 'exposureUs' in record:
-            camera_exposure(record['exposureUs'], f'{slot} exposure')
+        fields = (*identity, 'roi', 'exposureUs', *OUTPUT_FIELDS)
+        object_fields(record, fields, fields)
+        camera_exposure(record['exposureUs'], f'{slot} exposure')
         camera_roi(record['roi'], slot)
-        check_camera_output(slot, saved_camera_output(record, {}))
+        check_camera_output(slot, record)
         records[slot] = record
 
     return records
@@ -231,31 +255,21 @@ def write_camera_files(folder, before, after, rollback):
             rollback.callback(path.unlink)
 
 
-def _camera_file(camera, profile, record, mode):
+def _new_camera_file(camera, profile, mode):
+    limits = exposure_profile(profile, mode)
+    default = limits.get('defaultExposureUs', profile['defaultExposureUs'])
     return {
         **camera,
-        **saved_camera_output(record, profile),
-        'roi': record.get('roi'),
-        'exposureUs': saved_camera_exposure(record, profile, mode),
+        'roi': None,
+        'bitDepth': 'Mono8',
+        'gainDb': 0,
+        'sensorBinning': False,
+        'exposureUs': camera_exposure(default, 'Default exposure', limits),
     }
 
 
-def _workspace_record(workspace, exposure_mode=None):
-    project = project_record(workspace['project'])
-    profiles = {
-        row['id']: row for row in workspace['opensync']['cameraProfiles']
-    }
-    if exposure_mode is None:
-        exposure_mode = project.get('acquisition', ACQUISITION_DEFAULTS)['mode']
-
-    files = {}
-    for camera in project['cameras']:
-        slot = camera['slot']
-        profile = profiles[camera['profileId']]
-        record = workspace['cameraFiles'].get(slot, {})
-        files[slot] = _camera_file(camera, profile, record, exposure_mode)
-
-    return {**workspace, 'project': project, 'cameraFiles': files}
+def _workspace_record(workspace):
+    return {**workspace, 'project': project_record(workspace['project'])}
 
 
 class ProjectStore:
@@ -269,12 +283,7 @@ class ProjectStore:
         self.root.mkdir(parents=True, exist_ok=True)
         self.lock = project_lock(self.root)
 
-        self.default_definitions = read_record(SAMPLES / 'opensync.json')
-        if not demo:
-            # Live projects keep their own assignment records and share only the default routing choices.
-            for category in DEVICE_TYPES + PROFILE_TYPES:
-                self.default_definitions[category] = []
-
+        self.default_definitions = read_record(SAMPLES / 'catalog.json')
         with self.lock:
             if not demo:
                 return
@@ -400,64 +409,22 @@ class ProjectStore:
             'demo': self.demo,
         }
 
-    def _definitions(self, folder, project):
-        legacy = contained_path(folder, 'opensync.json')
-        if project.get('setupVersion') != 2 or legacy.exists():
-            if legacy.exists() and not legacy.is_file():
-                raise ProjectError("The project's opensync.json must be a regular file.", 409)
-            return read_record(legacy)
-
-        return deepcopy(self.default_definitions)
-
     def _project_data(self, identifier, folder):
         manifest = contained_path(folder, 'project.json')
         if not manifest.is_file():
             raise ProjectError('The project directory must contain a project.json file.', 409)
 
         project = read_record(manifest)
-        message = 'Unsupported or inconsistent project.json.'
-        if not isinstance(project, dict):
-            raise ProjectError(message, 409)
-
-        project_id = project.get('id')
-        schema = project.get('schemaVersion')
-        revision = project.get('revision')
-        if (
-            type(schema) is not int
-            or schema != 1
-            or not isinstance(project_id, str)
-            or not valid_folder_id(project_id)
-            or (identifier is not None and project_id != identifier)
-            or type(revision) is not int
-            or revision < 1
-            or type(project.get('sampleFrames')) is not bool
-        ):
-            raise ProjectError(message, 409)
-
-        definitions = self._definitions(folder, project)
         try:
-            # Ignore retired capabilities in memory, including snapshots
-            # that may later be saved back to project.json.
-            for catalog in (definitions, project.get('setupRecords', {})):
-                for profile in catalog.get('cameraProfiles', []):
-                    profile.pop('pixelBinning', None)
-
-            stored = with_saved_records(definitions, project)
+            check_project_manifest(project, folder, identifier)
+            stored = project_catalog(deepcopy(self.default_definitions), project)
             ids = catalog_index(stored)
-            settings = {key: project[key] for key in SETTINGS}
-            settings_changes(settings)
 
-            if 'acquisition' in project:
-                project['acquisition'] = saved_acquisition_settings(
-                    project['acquisition'],
-                )
-
+            acquisition_settings(project['acquisition'])
             project['synchronizer'] = read_synchronizer_assignment(
-                project['synchronizer'], ids, allow_legacy_inputs=True,
+                project['synchronizer'], ids,
             )
-            project['cameras'] = read_camera_assignments(
-                project['cameras'], ids, reading=True,
-            )
+            project['cameras'] = read_camera_assignments(project['cameras'], ids)
         except (ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
             message = f'Invalid project.json: {error}'
             raise ProjectError(message, 409) from error
@@ -477,8 +444,10 @@ class ProjectStore:
             raise ProjectError(message, error.status) from error
 
         library = self.library.read()
-        if inventory is None:
-            inventory = {'issues': []} if self.demo else self.inventory.snapshot()
+        if self.demo:
+            inventory = {**self.default_definitions, 'issues': []}
+        elif inventory is None:
+            inventory = self.inventory.snapshot()
 
         catalog = workspace_catalog(stored, project, library, inventory, self.demo)
         laser_id = project['synchronizer'].laser_profile_id
@@ -507,7 +476,7 @@ class ProjectStore:
 
         return {'devices': [], 'cameraDevices': [], 'issues': []}
 
-    def load(self, identifier, *, discover=False, exposure_mode=None):
+    def load(self, identifier, *, discover=False):
         with self.lock, self._locked_folder(identifier) as folder:
             inventory = None if discover else self._cached_inventory()
             workspace, _ = self._records(
@@ -516,7 +485,7 @@ class ProjectStore:
                 inventory=inventory,
             )
 
-        return _workspace_record(workspace, exposure_mode)
+        return _workspace_record(workspace)
 
     def parent(self, value):
         folder = project_parent(self.root, value)
@@ -625,7 +594,7 @@ class ProjectStore:
         )
 
         if not sample_frames:
-            project['setupVersion'] = 2
+            project['setupRecords'] = {}
             project['cameras'] = []
             project['synchronizer'] = SynchronizerAssignment().as_record()
             self.library.read()
@@ -642,14 +611,10 @@ class ProjectStore:
             write_record(stage / 'project.json', project)
 
             if sample_frames:
-                write_record(stage / 'opensync.json', self.default_definitions)
                 (stage / 'devices').mkdir()
-                profiles = catalog_index(self.default_definitions)['cameraProfiles']
                 for camera in project['cameras']:
                     path = stage / 'devices' / (camera['slot'] + '.json')
-                    profile = profiles[camera['profileId']]
-                    mode = project['acquisition']['mode']
-                    write_record(path, _camera_file(camera, profile, {}, mode))
+                    write_record(path, read_record(SAMPLES / 'devices' / path.name))
 
             self._publish(stage, destination, identifier)
 
@@ -751,7 +716,7 @@ class ProjectStore:
                 requested_layout = settings.pop('imageLayout', None)
                 if (
                     requested_layout is not None
-                    and requested_layout != project['imageLayout'].strip()
+                    and requested_layout != project['imageLayout']
                 ):
                     raise ProjectError('Image layout can only be set when creating a project.')
                 project.update(settings)
@@ -760,7 +725,6 @@ class ProjectStore:
                 profile = ids['profiles'].get(profile_id)
                 acquisition = acquisition_settings(changes, profile)
                 project['acquisition'] = {
-                    **project.get('acquisition', {}),
                     **acquisition,
                     'sendLive': False,
                 }
@@ -776,19 +740,18 @@ class ProjectStore:
                     raise ProjectError('The camera assignment changed.', 409)
 
                 profile = ids['cameraProfiles'][camera.profile_id]
-                mode = project.get('acquisition', ACQUISITION_DEFAULTS)['mode']
+                mode = project['acquisition']['mode']
                 exposure = camera_exposure(
                     changes['exposureUs'],
                     f'{camera.slot} exposure',
                     exposure_profile(profile, mode),
                 )
-                record = {**before.get(camera.slot, {}), **changes}
-                output = saved_camera_output(record, profile)
+                output = saved_camera_output({**before[camera.slot], **changes})
                 check_camera_output(camera.slot, output, profile)
 
                 # Keep the profile used to validate this choice available
                 # when exporting or reopening without the shared library.
-                saved = project.setdefault('setupRecords', {})
+                saved = project['setupRecords']
                 profiles = saved.setdefault('cameraProfiles', [])
                 snapshot = dict(profile)
                 snapshot.pop('archived', None)
@@ -807,37 +770,23 @@ class ProjectStore:
                 previous = {}
                 if section == 'cameras':
                     for camera in project['cameras']:
-                        old = ids['cameraProfiles'][camera.profile_id]
-                        record = before.get(camera.slot, {})
-                        previous[camera.device_id] = {
-                            **record,
-                            **saved_camera_output(record, old),
-                        }
+                        previous[camera.device_id] = before[camera.slot]
 
                 self._update_assignment(identifier, folder, section, workspace, ids, body)
                 if section == 'cameras':
                     after = {}
-                    mode = project.get('acquisition', ACQUISITION_DEFAULTS)['mode']
+                    mode = project['acquisition']['mode']
                     for camera in project['cameras']:
-                        record = previous.get(
-                            camera.device_id,
-                            {'bitDepth': 'Mono8'},
-                        )
-                        profile = ids['cameraProfiles'][camera.profile_id]
-                        assigned = _camera_file(
-                            camera.as_record(),
-                            profile,
-                            record,
-                            mode,
-                        )
-                        if 'exposureUs' not in record:
-                            camera_exposure(
-                                assigned['exposureUs'],
-                                'Default exposure',
-                                exposure_profile(profile, mode),
+                        if camera.device_id in previous:
+                            after[camera.slot] = {
+                                **previous[camera.device_id],
+                                **camera.as_record(),
+                            }
+                        else:
+                            profile = ids['cameraProfiles'][camera.profile_id]
+                            after[camera.slot] = _new_camera_file(
+                                camera.as_record(), profile, mode,
                             )
-
-                        after[camera.slot] = assigned
 
             project['revision'] += 1
             path = contained_path(folder, 'project.json')
@@ -857,7 +806,7 @@ class ProjectStore:
         registration_only = False
 
         if section == 'synchronizer':
-            changes, registration_only = self._synchronizer_changes(folder, project, changes, ids)
+            changes, registration_only = self._synchronizer_changes(project, changes, ids)
             category = 'devices'
             profile_kind = 'profiles'
             assigned = changes.registrations
@@ -898,16 +847,15 @@ class ProjectStore:
                 raise ProjectError('Choose a current shared profile for a new assignment.')
 
         project[section] = changes
-        if not self.demo or project.get('setupVersion') == 2 or workspace['profileRevision'] > 1:
-            catalog = {**workspace['opensync'], 'profiles': list(ids['profiles'].values())}
-            remember_assignment(
-                project,
-                section,
-                catalog,
-                registration_only=registration_only,
-            )
+        catalog = {**workspace['opensync'], 'profiles': list(ids['profiles'].values())}
+        remember_assignment(
+            project,
+            section,
+            catalog,
+            registration_only=registration_only,
+        )
 
-    def _synchronizer_changes(self, folder, project, changes, ids):
+    def _synchronizer_changes(self, project, changes, ids):
         registration_only = isinstance(changes, dict) and changes.keys() == {
             'deviceId',
             'registrations',
@@ -921,13 +869,10 @@ class ProjectStore:
 
             changes = {**current.as_record(), **changes}
 
-            stored = self._definitions(folder, project)
-            frozen = with_saved_records(stored, project)
-            for profile in frozen['profiles']:
+            frozen = project['setupRecords']
+            for profile in frozen.get('profiles', []):
                 if profile['id'] == changes['profileId']:
                     ids['profiles'][profile['id']] = profile
 
-        assignment = read_synchronizer_assignment(
-            changes, ids, allow_legacy_inputs=registration_only,
-        )
+        assignment = read_synchronizer_assignment(changes, ids)
         return assignment, registration_only

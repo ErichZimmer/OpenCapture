@@ -8,7 +8,8 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from opencapture.adapters.cti import install_cti
-from opencapture.adapters.discovery import DeviceInventory, basler_producers
+from opencapture.adapters.cti import producer_paths
+from opencapture.adapters.discovery import DeviceInventory
 from opencapture.adapters.registry import AdapterRegistry
 from opencapture.app import create_app
 from opencapture.profiles.library import ProfileLibrary
@@ -43,7 +44,7 @@ class UserStateTests(unittest.TestCase):
         self.assertNotIn("manifest.json", manifest["files"])
         self.assertFalse((self.root / "profiles" / "catalog.json").exists())
 
-    def test_deployed_camera_profile_without_default_is_read_only(self):
+    def test_obsolete_camera_profile_is_rejected_without_rewriting(self):
         state = UserState(self.root)
         manifest = state.manifest()
         files = manifest['profiles']['camera']
@@ -68,15 +69,10 @@ class UserStateTests(unittest.TestCase):
             manifest['files'][file] = digest
         write_record(self.root / 'manifest.json', manifest)
 
-        library = ProfileLibrary(state=UserState(self.root)).read()
-        for profile in library['cameraProfiles']:
-            self.assertEqual(profile['defaultExposureUs'], 300)
-            self.assertEqual(profile['bitDepth'], 'Mono10')
-            self.assertEqual(profile['maxGainDb'], 0)
-            self.assertFalse(profile['sensorBinning'])
-            self.assertNotIn('pixelBinning', profile)
-            self.assertNotIn('triggerTtlWidthUs', profile)
-            self.file_for(manifest, files[profile['id']])
+        with self.assertRaises(ProjectError):
+            ProfileLibrary(state=UserState(self.root)).read()
+        for file in files.values():
+            self.file_for(manifest, file)
         self.assertEqual(state.manifest(), manifest)
 
     def test_bootstrap_indexes_other_app_data_already_in_the_tree(self):
@@ -438,10 +434,10 @@ class UserStateTests(unittest.TestCase):
         }
         with patch.dict(os.environ, ambient):
             expected = [basler / producer.name, second / producer.name]
-            self.assertEqual(basler_producers(state), expected)
+            self.assertEqual(producer_paths(state), expected)
             (basler / dependency.name).write_bytes(b'changed')
             with self.assertRaisesRegex(ProjectError, 'SHA-256 mismatch'):
-                basler_producers(state)
+                producer_paths(state)
 
     def test_cti_import_rolls_back_if_manifest_cannot_be_saved(self):
         state = UserState(self.root)

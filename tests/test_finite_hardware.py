@@ -71,7 +71,7 @@ class FiniteHardwareTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.document = experiment_document()
         self.document['destination'] = {'root': 'projects', 'folder': ''}
-        self.document['opensync']['device'] = 'opensync:XYZ'
+        self.document['synchronizer']['device'] = 'opensync:XYZ'
         self.document['capture'].update(samples=2, repetition_frequency_hz=5)
         self.devices = [{
             'id': 'opensync:XYZ',
@@ -133,7 +133,7 @@ class FiniteHardwareTests(unittest.TestCase):
                 self.assertFalse(port.is_open)
 
     def test_gate_controls_only_selected_outputs(self):
-        sync = self.document['opensync']
+        sync = self.document['synchronizer']
         sync.update(
             trigger_voltages=[5.0],
             gate_voltages=[3.3],
@@ -181,7 +181,7 @@ class FiniteHardwareTests(unittest.TestCase):
                 ))
 
     def test_only_undefined_output_level_is_optional(self):
-        command = ':PULS1:OUTP:LEV LVT'
+        command = ':PULS1:OUTP:LEV LVTTL'
         log = []
         port = FirmwarePort({command: b'-113,"Undefined header"\r\n'})
         self.apply(port, log)
@@ -321,7 +321,6 @@ class FiniteHardwareTests(unittest.TestCase):
         replacement = FirmwarePort()
         registry = Mock()
         scan = registry.scan
-        self.devices[0].update(id='vendor-device-3', serial='XYZ')
         scan.return_value = (self.devices, [])
 
         ports = [stale, foreign, replacement]
@@ -329,7 +328,7 @@ class FiniteHardwareTests(unittest.TestCase):
             class BenchAdapter(OpenSyncAdapter):
                 scan = registry.scan
 
-            devices = HardwareDevices('COM17', adapter_class=BenchAdapter)
+            devices = HardwareDevices('opensync:XYZ', adapter_class=BenchAdapter)
             devices.program(self.plan())
             devices.arm_sequence()
             stale.overrides[':DEV:STAT?'] = b''
@@ -365,9 +364,9 @@ class FiniteHardwareTests(unittest.TestCase):
         capture.update(timing='hardware', trigger_delay_us=100, interframe_us=700)
         self.document['cameras'][0]['trigger_edge'] = 'falling'
 
-        sync = self.document['opensync']
+        sync = self.document['synchronizer']
         sync['trigger'] = ['rising']
-        sync['laser_profile'] = read_record(SAMPLES / 'opensync.json')['laserProfiles'][0]
+        sync['laser_profile'] = read_record(SAMPLES / 'catalog.json')['laserProfiles'][0]
         sync['outputs'] = [
             'flashlamp-1',
             'q-switch-1',
@@ -398,8 +397,8 @@ class FiniteHardwareTests(unittest.TestCase):
 
     def test_simulated_stop_before_flashlamp_lead_finishes(self):
         self.document['capture']['interframe_us'] = 700
-        sync = self.document['opensync']
-        sync['laser_profile'] = read_record(SAMPLES / 'opensync.json')['laserProfiles'][0]
+        sync = self.document['synchronizer']
+        sync['laser_profile'] = read_record(SAMPLES / 'catalog.json')['laserProfiles'][0]
         sync['outputs'] = [
             'flashlamp-1',
             'q-switch-1',
@@ -464,8 +463,9 @@ class FiniteHardwareTests(unittest.TestCase):
         self.assertFalse(controller.host.is_locked)
 
     def test_physical_cli_rejects_a_port_only_plan_before_discovery(self):
-        self.document['opensync']['device'] = 'COM17'
-        self.plan()
+        self.document['synchronizer']['device'] = 'COM17'
+        path = self.root / 'plan.yaml'
+        path.write_text(yaml.safe_dump(self.document), encoding='utf-8')
         with redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit):
             main(['run', str(self.root / 'plan.yaml'), '--projects', str(self.root)])
 
@@ -555,7 +555,7 @@ class FiniteHardwareTests(unittest.TestCase):
 
         frozen = report_path.with_name('experiment.yaml')
         plan = yaml.safe_load(frozen.read_bytes())
-        self.assertEqual(plan['opensync']['device'], 'opensync:XYZ')
+        self.assertEqual(plan['synchronizer']['device'], 'opensync:XYZ')
 
         self.scan.side_effect = None
         self.scan.return_value = [foreign, move], []
@@ -583,19 +583,15 @@ class FiniteHardwareTests(unittest.TestCase):
 
         self.scan.assert_not_called()
 
-    def test_legacy_diode_snapshot_replays_the_frozen_waveform(self):
+    def test_old_diode_energy_snapshot_is_rejected(self):
         plan = self.plan()
         plan['capture']['pulse_energy_percent'] = 25
         path = self.root / 'experiment.yaml'
         path.write_text(yaml.safe_dump(plan), encoding='utf-8')
-        loaded = load_experiment(path, {'projects': self.root}).as_dict()
-        self.assertEqual(loaded['sequence'], plan['sequence'])
-        self.assertNotIn('pulse_energy_percent', loaded['capture'])
-
-        plan['sequence']['events_per_sample'][1]['illumination_duration_us'] = 5
-        path.write_text(yaml.safe_dump(plan), encoding='utf-8')
-        with self.assertRaisesRegex(ProjectError, 'recorded diode waveform'):
+        before = path.read_bytes()
+        with self.assertRaisesRegex(ProjectError, 'pulse duration'):
             load_experiment(path, {'projects': self.root})
+        self.assertEqual(path.read_bytes(), before)
 
     def test_rejected_or_missing_acknowledgement_prevents_start(self):
         command = ':PULS0:PER 200000US'
@@ -633,10 +629,14 @@ class FiniteHardwareTests(unittest.TestCase):
         url = '/api/projects/jet-experiment'
         workspace = demo.get(url).get_json()
         folder = Path(workspace['projectPath'])
-        catalog = folder / 'opensync.json'
-        definitions = json.loads(catalog.read_bytes())
-        definitions['devices'][0]['serial'] = 'XYZ'
-        catalog.write_text(json.dumps(definitions), encoding='utf-8')
+        catalog = folder / 'project.json'
+        project = json.loads(catalog.read_bytes())
+        definitions = project['setupRecords']
+        definitions['devices'][0].update(id='opensync:XYZ', serial='XYZ')
+        sync = project['synchronizer']
+        sync['deviceId'] = 'opensync:XYZ'
+        sync['registrations'][0]['deviceId'] = 'opensync:XYZ'
+        catalog.write_text(json.dumps(project), encoding='utf-8')
 
         settings = workspace['project']['acquisition']
         settings.update(mode='single_exposure', sampleCount=2)
@@ -777,7 +777,7 @@ class FiniteHardwareTests(unittest.TestCase):
         scanner = registry.synchronizer.return_value
         scanner.scan.return_value = ([pico], [])
         camera = {
-            'id': 'gentl:Basler:S123',
+            'id': 'gentl-cti:bench:fixture.cti:USB3:S123:Basler:S123',
             'vendor': 'Basler',
             'model': 'ace',
             'name': 'Basler ace',
@@ -869,7 +869,9 @@ class FiniteHardwareTests(unittest.TestCase):
     def test_stop_during_discovery_keeps_ownership_until_late_session_closes(self):
         client, url, body, catalog, definitions, registry = self.hardware_project()
         definitions['cameraProfiles'][0]['triggerInput'] = 3
-        catalog.write_text(json.dumps(definitions), encoding='utf-8')
+        project = json.loads(catalog.read_bytes())
+        project['setupRecords'] = definitions
+        catalog.write_text(json.dumps(project), encoding='utf-8')
         entered = threading.Event()
         release = threading.Event()
 
@@ -913,7 +915,9 @@ class FiniteHardwareTests(unittest.TestCase):
     def test_single_camera_external_samples_can_be_programmed(self):
         client, url, body, catalog, definitions, _ = self.hardware_project()
         definitions['cameraProfiles'][0]['triggerInput'] = 1
-        catalog.write_text(json.dumps(definitions), encoding='utf-8')
+        project = json.loads(catalog.read_bytes())
+        project['setupRecords'] = definitions
+        catalog.write_text(json.dumps(project), encoding='utf-8')
         path = catalog.with_name('project.json')
         project = json.loads(path.read_bytes())
         project['synchronizer']['trigger'] = 'rising'
@@ -939,38 +943,15 @@ class FiniteHardwareTests(unittest.TestCase):
             self.assertIn(':PULS0:TRIG:MOD TRIG', port.history)
             self.assertFalse(port.is_open)
 
-    def test_saving_an_identified_legacy_port_pins_the_project_serial(self):
-        client, url, body, catalog, definitions, registry = self.hardware_project()
-        saved = definitions['devices'][0]
-        del saved['serial']
-        saved['port'] = 'COM17'
-        catalog.write_text(json.dumps(definitions), encoding='utf-8')
-        record = self.devices[0] | {'serial': 'XYZ', 'name': 'OpenSync', 'connected': True}
-
-        registry.scan.return_value = ([record], [])
-        result = client.get(url + '/devices').get_json()
-        assignment = result['project']['synchronizer']
-        payload = {**body, 'synchronizer': assignment}
-        response = client.put(url + '/synchronizer', json=payload)
-        self.assertEqual(response.status_code, 200, response.data)
-        persisted = response.get_json()['project']['setupRecords']['devices']
-        selected = next(row for row in persisted if row['id'] == assignment['deviceId'])
-        self.assertEqual(selected['serial'], 'XYZ')
-
-        record['port'] = 'COM24'
-        refreshed = client.get(url + '/devices').get_json()
-        devices = refreshed['opensync']['devices']
-        current = next(row for row in devices if row['id'] == selected['id'])
-        self.assertTrue(current['connected'])
-        self.assertEqual(current['port'], 'COM24')
-
     def test_apply_and_start_require_saved_identity_across_port_swap(self):
         client, url, body, catalog, definitions, registry = self.hardware_project()
         device = definitions['devices'][0]
         device.pop('serial')
         device['port'] = 'COM17'
         definitions['cameraProfiles'][0]['triggerInput'] = 3
-        catalog.write_text(json.dumps(definitions), encoding='utf-8')
+        project = json.loads(catalog.read_bytes())
+        project['setupRecords'] = definitions
+        catalog.write_text(json.dumps(project), encoding='utf-8')
 
         scan = registry.scan
         pico = self.devices[0] | {'serial': 'XYZ'}
@@ -983,16 +964,18 @@ class FiniteHardwareTests(unittest.TestCase):
         scan.return_value = ([pico, other], [])
         with patch('opencapture.adapters.opensync.Serial') as connect:
             reply = client.post(url + '/capture/apply', json=body)
-            self.assertEqual(reply.status_code, 422)
-            self.assertIn('save the identified OpenSync', reply.get_json()['error'])
+            self.assertEqual(reply.status_code, 409)
+            self.assertIn('serial number', reply.get_json()['error'])
             pico['port'], other['port'] = other['port'], pico['port']
             run = url + '/capture/' + str(uuid4())
             reply = client.post(run, json=body)
-            self.assertEqual(reply.status_code, 422)
+            self.assertEqual(reply.status_code, 409)
             connect.assert_not_called()
 
         device['serial'] = 'XYZ'
-        catalog.write_text(json.dumps(definitions), encoding='utf-8')
+        project = json.loads(catalog.read_bytes())
+        project['setupRecords'] = definitions
+        catalog.write_text(json.dumps(project), encoding='utf-8')
         with patch('opencapture.adapters.opensync.Serial', return_value=FirmwarePort()) as connect:
             reply = client.post(url + '/capture/apply', json=body)
             self.assertTrue(reply.get_json()['ready'], reply.data)
@@ -1019,7 +1002,9 @@ class FiniteHardwareTests(unittest.TestCase):
     def test_apply_deadline_closes_late_connection_before_releasing_host(self):
         client, url, body, catalog, definitions, registry = self.hardware_project()
         definitions['cameraProfiles'][0]['triggerInput'] = 3
-        catalog.write_text(json.dumps(definitions), encoding='utf-8')
+        project = json.loads(catalog.read_bytes())
+        project['setupRecords'] = definitions
+        catalog.write_text(json.dumps(project), encoding='utf-8')
         capture = url + '/capture'
         resume = threading.Event()
         port = FirmwarePort()
@@ -1107,7 +1092,7 @@ class FiniteHardwareTests(unittest.TestCase):
                 lock.acquire()
 
             registry.scan.return_value = (
-                [self.devices[0] | {'id': 'relocated', 'serial': 'XYZ', 'port': 'COM24'}],
+                [self.devices[0] | {'port': 'COM24'}],
                 [],
             )
             cleanup = reconnected.post(url + '/capture/apply/cleanup', json={})

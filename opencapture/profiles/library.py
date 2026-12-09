@@ -1,5 +1,4 @@
 import re
-from dataclasses import replace
 
 from ..adapters.registry import AdapterRegistry
 from ..projects.folders import app_data_root
@@ -93,21 +92,11 @@ class ProfileLibrary:
                 if (
                     isinstance(previous, CameraProfile)
                     and isinstance(payload, dict)
-                    and 'timingByDepth' in payload
                 ):
                     # The depth editor has no controls for measured margins.
                     payload = {**previous.measured_margins(), **payload}
 
                 updated = parse_profile(category, payload, identifier)
-
-            # Older device files inherit the former explicit profile choice.
-            if (
-                isinstance(previous, CameraProfile)
-                and updated is not None
-                and previous.bit_depth is not None
-                and updated.bit_depth is None
-            ):
-                updated = replace(updated, bit_depth=previous.bit_depth)
 
             if isinstance(updated, (CameraProfile, SynchronizerProfile)):
                 if updated.adapter not in self._adapter_ids(manifest):

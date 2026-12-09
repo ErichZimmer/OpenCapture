@@ -53,7 +53,7 @@ export async function showRegion(workspace, slot, save, trigger) {
         }
     );
     let limits = profile;
-    const mode = workspace.project.acquisition?.mode ?? 'double_exposure_ab';
+    const mode = workspace.project.acquisition.mode;
     if (mode === 'double_exposure_ab' && profile.pivShutter) {
         limits = profile.pivExposure ?? {};
     }
@@ -71,8 +71,8 @@ export async function showRegion(workspace, slot, save, trigger) {
     exposure.required = true;
 
     const depth = element('select');
-    const formats = profile.bitDepths ?? ['Mono8', profile.bitDepth ?? 'Mono8'];
-    for (const format of new Set(formats)) {
+    const formats = profile.bitDepths;
+    for (const format of formats) {
         depth.add(new Option(format, format));
     }
 
