@@ -11,7 +11,7 @@ from filelock import FileLock, Timeout
 
 from ..host import start_device_operation
 from ..projects.folders import app_data_root
-from ..validation import ProjectError
+from ..validation import ProjectError, camera_identity
 from .cti import camera_route, open_producer, producer_paths
 from .registry import AdapterRegistry, camera_class, synchronizer_class
 
@@ -172,9 +172,19 @@ class DeviceInventory:
         try:
             records, issues = scan()
             for record in records:
-                if not isinstance(record.get('id'), str) or not record['id'].strip():
+                identifier = record.get('id')
+                if not isinstance(identifier, str) or not identifier.strip():
                     kind = 'camera' if key == 'cameraDevices' else 'synchronizer'
                     raise ValueError(f'A {kind} must report a stable device ID.')
+
+                if key == 'cameraDevices':
+                    try:
+                        camera_identity(record)
+                    except ProjectError as error:
+                        result['issues'].append(
+                            f'{name}, camera {identifier!r}: {error}'
+                        )
+                        continue
 
                 result[key].append({**record, 'adapter': adapter_id})
 

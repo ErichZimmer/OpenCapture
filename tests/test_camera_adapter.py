@@ -204,6 +204,88 @@ class CameraAdapterTests(unittest.TestCase):
         path = log.getvalue().split('Output directory: ')[-1].strip()
         self.check_images(Path(path))
 
+    def discover_obsolete_camera(self):
+        driver = self.drivers['north']
+        cameras, issues = driver.scan()
+        obsolete_id = 'gentl:Fixture:A'
+        obsolete = {**cameras[0], 'id': obsolete_id}
+        self.enterContext(patch.object(
+            driver, 'scan', return_value=([obsolete, *cameras], issues),
+        ))
+        return obsolete_id
+
+    def test_create_and_retry_with_obsolete_camera_in_discovery(self):
+        obsolete_id = self.discover_obsolete_camera()
+        intent = {'name': 'Patterns', 'creationId': str(uuid4())}
+        created = self.client.post('/api/projects', json=intent)
+        self.assertEqual(created.status_code, 201, created.get_json())
+        workspace = created.get_json()
+        project = workspace['project']
+        self.assertEqual(project['revision'], 1)
+        self.assertTrue(any(
+            obsolete_id in issue for issue in workspace['inventoryIssues']
+        ))
+        self.assertCountEqual(
+            [row['id'] for row in workspace['opensync']['cameraDevices']],
+            ['North:123', 'South:123'],
+        )
+
+        manifest = Path(workspace['projectPath']) / 'project.json'
+        saved = manifest.read_bytes()
+        self.assertEqual(json.loads(saved), project)
+        retry = self.client.post('/api/projects', json=intent)
+        self.assertEqual(retry.status_code, 200, retry.get_json())
+        self.assertEqual(retry.get_json()['project'], project)
+        self.assertEqual(manifest.read_bytes(), saved)
+        self.assertEqual(
+            list(manifest.parent.parent.rglob('project.json')), [manifest],
+        )
+
+    def test_save_and_reopen_after_discovering_obsolete_camera(self):
+        url, workspace = self.project()
+        original = workspace['project']
+        obsolete_id = self.discover_obsolete_camera()
+        self.json(self.client.get('/api/adapters?refresh=1'))
+
+        saved = self.json(self.client.put(url + '/settings', json={
+            'revision': original['revision'],
+            'settings': {'notes': 'updated'},
+        }))
+        expected = {
+            **original,
+            'notes': 'updated',
+            'revision': original['revision'] + 1,
+        }
+        self.assertEqual(saved['project'], expected)
+        self.assertTrue(any(
+            obsolete_id in issue for issue in saved['inventoryIssues']
+        ))
+
+        folder = Path(saved['projectPath'])
+        manifest = folder / 'project.json'
+        content = manifest.read_bytes()
+        self.assertEqual(json.loads(content), expected)
+        reopened = self.json(self.client.post(
+            '/api/projects/open', json={'path': str(folder)},
+        ))
+        self.assertEqual(reopened['project'], expected)
+
+        camera = {
+            'slot': 'cam2',
+            'deviceId': obsolete_id,
+            'profileId': 'north',
+        }
+        rejected = self.client.put(url + '/cameras', json={
+            'revision': expected['revision'],
+            'cameras': [*expected['cameras'], camera],
+            'selectedIdentities': {
+                obsolete_id: [obsolete_id, 'north', 'north', '123'],
+            },
+        })
+        self.assertEqual(rejected.status_code, 409, rejected.get_json())
+        self.assertEqual(manifest.read_bytes(), content)
+        self.assertFalse((folder / 'devices' / 'cam2.json').exists())
+
     def test_new_camera_must_match_the_identity_selected_before_save(self):
         url, workspace = self.project()
         folder = Path(workspace['projectPath'])
