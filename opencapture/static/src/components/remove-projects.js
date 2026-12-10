@@ -82,10 +82,7 @@ export async function showRemoveProjects(trigger, onRemoved) {
     const choice = element('label', 'oc-remove-choice');
     const removeData = input('', 'checkbox');
     choice.append(removeData, 'Remove data');
-    const hint = element('small', '', 'Also delete the selected project folders and their contents.');
-    hint.id = 'remove-data-hint';
-    removeData.setAttribute('aria-describedby', hint.id);
-    option.append(choice, hint);
+    option.append(choice);
 
     const remove = button('Remove', removeSelected, 'oc-button oc-primary');
     remove.disabled = true;
