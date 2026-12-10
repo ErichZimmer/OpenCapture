@@ -103,7 +103,8 @@ class SetupTests(unittest.TestCase):
         self.profile('profiles', 'timer', timer)
         reopened = self.ok(self.application().get('/api/profiles'))
         profiles = {row['id']: row for row in reopened['profiles']}
-        self.assertEqual(profiles['sync-standard']['minInternalRateHz'], 0.0004)
+        self.assertEqual(profiles['sync-standard']['minInternalRateHz'], 0.0625)
+        self.assertIsNone(profiles['sync-standard']['minExternalRateHz'])
         self.assertEqual(profiles['timer']['minInternalRateHz'], 7)
         self.assertEqual(profiles['timer']['maxExternalRateHz'], 4)
         self.assertIsNone(profiles['timer']['maxInternalRateHz'])
@@ -145,6 +146,11 @@ class SetupTests(unittest.TestCase):
             self.assertTrue((state / "profiles" / "camera-a2a1920-160umbas.json").is_file())
             self.assertTrue((state / "adapters" / "genicam.py").is_file())
             self.assertFalse((launch / ".opencapture").exists())
+
+            sync_file = state / 'profiles' / 'sync-standard.json'
+            sync = json.loads(sync_file.read_bytes())
+            self.assertEqual(sync['minInternalRateHz'], 0.0625)
+            self.assertIsNone(sync['minExternalRateHz'])
 
             created = self.ok(client.post("/api/projects", json={"name": "Installed capture"}))
             self.assertEqual(Path(created["projectPath"]), home / "OpenCapture Projects" / "Installed capture")

@@ -167,7 +167,7 @@ class CalibrationTests(unittest.TestCase):
         fast = self.post('start', {'mode': 'timed', 'rate': 1})
         self.assertEqual(fast.status_code, 422)
         self.assertIn('recovery', fast.json['error'])
-        self.good('start', {'mode': 'timed', 'rate': 0.05})
+        self.good('start', {'mode': 'timed', 'rate': 0.0625})
         self.good('stop')
 
         group, = self.acquire([None])
@@ -295,20 +295,20 @@ class CalibrationTests(unittest.TestCase):
         library = self.client.get('/api/profiles').json
         profile = library['profiles'][0]
         identifier = profile.pop('id')
-        profile.update(minInternalRateHz=0.0004, maxInternalRateHz=2)
+        profile['maxInternalRateHz'] = 2
         response = self.client.put(
             f'/api/profiles/profiles/{identifier}',
             json={'revision': library['revision'], 'profile': profile},
         )
         self.assertEqual(response.status_code, 200, response.data)
 
-        for rate in (0.0003, 3):
+        for rate in (0.0624, 3):
             response = self.post('start', {'mode': 'timed', 'rate': rate})
             self.assertEqual(response.status_code, 422)
             self.assertIn('OpenSync', response.json['error'])
             self.assertIsNone(self.rig.mode)
 
-        for rate in (0.0004, 2):
+        for rate in (0.0625, 2):
             self.good('start', {'mode': 'timed', 'rate': rate})
             self.good('stop')
         self.good('start', {'mode': 'triggered', 'rate': 99})
@@ -829,7 +829,7 @@ class CalibrationTests(unittest.TestCase):
         scan.return_value = ([device], [])
         opened = self.good('', {'retain': True})
         minimum, maximum = opened['rateLimits']
-        self.assertLessEqual(minimum, 0.0004)
+        self.assertLessEqual(minimum, 0.0625)
         self.assertGreater(maximum, 100)
         # The configured 8 µs pulse still has to fit.
         self.assertLess(maximum, 1_000_000 / 8)

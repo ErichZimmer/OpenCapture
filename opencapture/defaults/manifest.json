@@ -21,6 +21,6 @@
     "adapters/opensync.py": "0c5a567a21818354e9b036eecffeec539dbb1bcc556a93834662101d4af09305",
     "profiles/camera-a2a1920-160umbas.json": "fc209aeb15ba574e03130d5ece45950b1cf294f8289ca9ed63ff1e8939b5f387",
     "profiles/camera-aca2500-60um.json": "587ae32d5a96f5d7fc0a1ff182f219d860c0fb4cd3dfaf7059d43863804c5e15",
-    "profiles/sync-standard.json": "fd2c325fbf95337f4801c0efab56855d42e27b827893cb4c51894d0fcebc9681"
+    "profiles/sync-standard.json": "6e10b628f849d8955ec3a3d5fb5c93c2d6bdc5fcc21d84e4908d7a0371ac0b7b"
   }
 }
