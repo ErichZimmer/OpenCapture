@@ -219,6 +219,8 @@ class CaptureWorkflowTests(unittest.TestCase):
         with (folder / 'frames.csv').open(newline='') as stream:
             rows = list(csv.DictReader(stream))
         self.assertEqual(len(rows), 4)
+        spacing = str(replay.as_dict()['capture']['interframe_us'])
+        self.assertEqual({row['interframe_us'] for row in rows}, {spacing})
         image_url = self.project + '/file'
         selection = {'path': status['image']}
         for view, media_type in (('1', 'text/html'), ('', 'image/tiff')):
@@ -232,7 +234,7 @@ class CaptureWorkflowTests(unittest.TestCase):
                 with Image.open(BytesIO(response.data)) as image:
                     self.assertEqual(image.getpixel((1, 1)), 255)
                     metadata = json.loads(image.tag_v2[270])
-                    for key in rows[0]:
+                    for key in rows[0].keys() - {'interframe_us'}:
                         value = metadata[key]
                         self.assertEqual('' if value is None else str(value), rows[0][key])
             response.close()
