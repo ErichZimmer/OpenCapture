@@ -16,7 +16,6 @@ from .calibration.api import calibration_routes
 from .calibration.hardware import hardware_rig_factory
 from .calibration.rig import FixtureRig
 from .calibration.service import CalibrationService
-from .dataset import open_dataset_input
 from .host import capture_lock_path
 from .profiles.library import ProfileLibrary
 from .projects.folder_picker import DesktopPicker
@@ -289,20 +288,23 @@ def create_app(
             if not path.is_file() or path.suffix.lower() not in ('.tif', '.tiff'):
                 raise ProjectError('Unknown project image.', 404)
 
-            parent, separator, name = relative.rpartition('/images/')
             selection = {'path': relative}
-            if view and separator and parent.startswith('images/'):
-                directory = projects.data_path(identifier, parent)
-                if (directory / 'frames.csv').is_file():
+            if relative.startswith('images/'):
+                root = projects.data_path(identifier, 'images')
+                canonical = path.resolve().relative_to(root).as_posix()
+                run, separator, name = canonical.rpartition('/images/')
+                directory = root / run
+                if separator and (directory / 'frames.csv').is_file():
+                    # The index publishes a TIFF once its write has closed.
                     _, row = indexed_frame(directory, relative='images/' + name)
                     selection = {
-                        'folder': parent,
+                        'folder': 'images/' + run,
                         'camera': row['camera_slot'],
                         'order': row['acquisition_order'],
                     }
             if view:
                 return render_template('image.html', filename=path.name, selection=selection)
-            stream = open_dataset_input(path)
+            stream = path.open('rb')
         else:
             directory = projects.data_path(identifier, folder)
             slot = request.args.get('camera')
@@ -315,12 +317,12 @@ def create_app(
                 return render_template('image.html', filename=path.name, selection=selection)
 
             try:
-                stream = open_dataset_input(path)
+                stream = path.open('rb')
             except FileNotFoundError:
                 # Confirmation may have replaced the provisional name
                 # between reading its index row and opening the file.
                 path, _ = indexed_frame(directory, slot=slot, order=order)
-                stream = open_dataset_input(path)
+                stream = path.open('rb')
 
         if request.args.get('preview') == '1':
             with stream, Image.open(stream) as image:

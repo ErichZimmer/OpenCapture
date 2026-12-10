@@ -16,6 +16,7 @@ import yaml
 from opencapture import experiment
 from tests.fixtures.projects import CATALOG, JET_PROJECT, open_examples, simulated_app
 from opencapture.adapters.opensync import pulse_settings
+from opencapture.dataset import RunDataset
 from opencapture.experiment import MAX_YAML_BYTES, load_experiment, load_project_plan
 from opencapture.projects import folders as project_folders
 from opencapture.projects.folders import capture_destination
@@ -1384,7 +1385,7 @@ class ExperimentTests(unittest.TestCase):
             with self.assertRaises(ProjectError):
                 load_experiment(self.path, self.roots)
 
-    def test_authorized_destination_must_be_existing_and_writable(self):
+    def test_authorized_destination_must_be_an_existing_directory(self):
         destination = self.document['destination']
         for folder in ('../runs', '.', '/tmp', 'C:/data', 'a\\b', '.opencapture', 'missing', 'CON'):
             with self.subTest(folder=folder):
@@ -1392,10 +1393,12 @@ class ExperimentTests(unittest.TestCase):
                 with self.assertRaises(ProjectError):
                     self.resolve()
 
+        (self.root / 'file').touch()
+        destination['folder'] = 'file'
+        with self.assertRaises(ProjectError):
+            self.resolve()
+
         destination['folder'] = 'runs'
-        with patch('opencapture.projects.folders._allows_run_directory', return_value=False):
-            with self.assertRaises(ProjectError):
-                self.resolve()
         state = self.root / '.opencapture'
         (state / 'runs').mkdir(parents=True)
         with patch.object(Path, 'home', return_value=self.root):
@@ -1649,48 +1652,15 @@ class ExperimentTests(unittest.TestCase):
             selected = capture_destination(roots, 'projects', 'runs')
             self.assertTrue(selected.samefile(self.root / 'runs'))
 
-    @unittest.skipUnless(os.name == 'nt', 'Windows directory creation right')
-    def test_browsable_directory_can_deny_child_creation(self):
-        import ctypes
-        from ctypes import wintypes
+    def test_run_creation_reports_destination_permission_error(self):
+        plan = self.resolve()
+        denied = PermissionError('Run directory creation denied')
+        with patch.object(Path, 'mkdir', side_effect=denied):
+            with self.assertRaises(PermissionError) as raised:
+                RunDataset(plan, self.roots)
 
-        class SecurityAttributes(ctypes.Structure):
-            _fields_ = [
-                ('length', wintypes.DWORD),
-                ('descriptor', ctypes.c_void_p),
-                ('inherit', wintypes.BOOL),
-            ]
-
-        folder = self.root / 'restricted'
-        security = ctypes.WinDLL('advapi32', use_last_error=True)
-        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
-        descriptor = ctypes.c_void_p()
-        # Deny FILE_ADD_SUBDIRECTORY to everyone. Give the owner cleanup rights.
-        dacl = 'D:(D;;0x4;;;WD)(A;;FA;;;OW)(A;;FA;;;SY)'
-        converted = security.ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            dacl,
-            1,
-            ctypes.byref(descriptor),
-            None,
-        )
-        if not converted:
-            raise ctypes.WinError(ctypes.get_last_error())
-
-        try:
-            attributes = SecurityAttributes(
-                ctypes.sizeof(SecurityAttributes),
-                descriptor,
-                False,
-            )
-            if not kernel.CreateDirectoryW(str(folder), ctypes.byref(attributes)):
-                raise ctypes.WinError(ctypes.get_last_error())
-        finally:
-            kernel.LocalFree(descriptor)
-
-        self.assertEqual(list(folder.iterdir()), [])
-        with self.assertRaises(ProjectError):
-            capture_destination(self.roots, 'projects', folder.name)
-        self.assertEqual(list(folder.iterdir()), [])
+        self.assertIs(raised.exception, denied)
+        self.assertEqual(list((self.root / 'runs').iterdir()), [])
 
     def test_destination_and_profile_reject_symlink_escape(self):
         with tempfile.TemporaryDirectory() as outside:

@@ -9,7 +9,7 @@ import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from dataclasses import FrozenInstanceError, replace
 from functools import partial
 from multiprocessing.util import Finalize
@@ -32,7 +32,7 @@ from opencapture.acquisition.controller import (
 from opencapture.acquisition.simulated import SimulatedDevices
 from opencapture.adapters.genicam import GenTLStream
 from opencapture.calibration.service import CalibrationService
-from opencapture.dataset import RunDataset, open_dataset_input, read_frame
+from opencapture.dataset import RunDataset, read_frame
 from opencapture.experiment import load_experiment
 from opencapture.projects.store import read_record
 from opencapture.validation import ProjectError
@@ -61,25 +61,22 @@ class PartialIndexDataset(RunDataset):
         if (identity['camera_slot'], identity['acquisition_order']) != self.failed_identity:
             return super().save_frame(pixels, **identity)
 
-        open_output = self._run.open_output
+        open_file = Path.open
 
-        @contextmanager
         def interrupt_append(path, mode, **options):
-            with open_output(path, mode, **options) as output:
-                if path != 'frames.csv':
-                    yield output
-                    return
+            output = open_file(path, mode, **options)
+            if path == self.folder / 'frames.csv':
+                write = output.write
 
                 def write_prefix(record):
-                    output.write(record[:8])
+                    write(record[:8])
                     raise OSError('partial index append')
 
-                interrupted = Mock(wraps=output)
-                interrupted.write.side_effect = write_prefix
-                interrupted.truncate.side_effect = OSError('volume unavailable')
-                yield interrupted
+                output.write = write_prefix
+                output.truncate = Mock(side_effect=OSError('volume unavailable'))
+            return output
 
-        with patch.object(self._run, 'open_output', interrupt_append):
+        with patch.object(Path, 'open', interrupt_append):
             return super().save_frame(pixels, **identity)
 
 
@@ -105,48 +102,7 @@ class StalledMetadataDataset(InstrumentedDataset):
             self.entered.set()
             self.release.acquire()
 
-        if self.operation in ('failed_open', 'stalled_open'):
-            open_fd = os.open
-
-            def open_run(name, flags, mode=0o777, *, dir_fd=None):
-                if dir_fd is not None and str(name).startswith('run_'):
-                    if self.operation == 'failed_open':
-                        raise OSError('Cannot open newly created directory.')
-                    self.entered.set()
-                    if not self.release.acquire(timeout=10):
-                        raise TimeoutError('The directory open remained blocked.')
-
-                return open_fd(name, flags, mode, dir_fd=dir_fd)
-
-            with patch.object(os, 'open', open_run):
-                super().__init__(*args, **kwargs)
-            return
-
-        if self.operation in ('stat', 'failed_stat'):
-            allocated = False
-            handoff = kwargs['on_allocate']
-            fstat = os.fstat
-
-            def take_handle(dataset):
-                nonlocal allocated
-                handoff(dataset)
-                allocated = True
-
-            def inspect_descriptor(descriptor):
-                if allocated:
-                    if self.operation == 'failed_stat':
-                        raise OSError('Run directory attributes unavailable.')
-                    self.entered.set()
-                    self.release.acquire()
-                return fstat(descriptor)
-
-            with patch.object(os, 'fstat', inspect_descriptor):
-                super().__init__(*args, **{**kwargs, 'on_allocate': take_handle})
-            return
-
         super().__init__(*args, **kwargs)
-        if self.operation == 'allocated':
-            raise OSError('Allocated directory handle could not be transferred.')
 
     def initialize_images(self):
         if self.operation == 'images':
@@ -215,16 +171,16 @@ class SlowIndexDataset(RunDataset):
 
 class SlowAbsentFiles(RunDataset):
     def reconcile_writes(self, outstanding, progress=None):
-        open_output = self._run.open_output
+        open_path = Path.open
 
-        def open_file(relative, mode, **options):
-            if mode == 'rb' and Path(relative).suffix == '.tif':
+        def open_file(path, mode, **options):
+            if mode == 'rb' and path.suffix == '.tif':
                 if self.stall.is_set():
                     self.release.acquire()
                 time.sleep(0.7)
-            return open_output(relative, mode, **options)
+            return open_path(path, mode, **options)
 
-        with patch.object(self._run, 'open_output', open_file):
+        with patch.object(Path, 'open', open_file):
             return super().reconcile_writes(outstanding, progress)
 
 
@@ -269,7 +225,7 @@ class LostReportAcknowledgement(RunDataset):
 
 def bind_test_writer(connection, dataset, dataset_type, settings):
     # Install process-local fault injection in every writer, including one
-    # restarted to reconcile a terminated write. The handle stays picklable.
+    # restarted to reconcile a terminated write.
     acquisition.RunDataset = dataset_type
     for name, value in settings.items():
         setattr(dataset_type, name, staticmethod(value) if callable(value) else value)
@@ -2049,8 +2005,7 @@ class AcquisitionTests(unittest.TestCase):
                 self.assertTrue(entered.wait(8))
                 folder = Path(self.controller.snapshot(self.run_id).output_directory)
                 (staged,) = folder.rglob('*.tmp')
-                with open_dataset_input(staged) as stream:
-                    self.assertEqual(stream.read(), b'partial TIFF')
+                self.assertEqual(staged.read_bytes(), b'partial TIFF')
 
                 unrelated = staged.with_name('operator.tmp')
                 unrelated.write_bytes(b'keep')
@@ -2509,7 +2464,7 @@ class AcquisitionTests(unittest.TestCase):
 
     def test_setup_io_deadlines_release_the_host_before_any_device_opens(self):
         self.controller.write_timeout = 1
-        for operation in ('allocation', 'stat', 'images', 'experiment.yaml', 'run.yaml'):
+        for operation in ('allocation', 'images', 'experiment.yaml', 'run.yaml'):
             with self.subTest(operation=operation):
                 entered = self.processes.Event()
                 release = self.processes.Semaphore(0)
@@ -2522,7 +2477,12 @@ class AcquisitionTests(unittest.TestCase):
                     self.controller.start(operation, self.plan())
                     try:
                         self.assertTrue(entered.wait(8))
-                        self.assertEqual(self.controller.snapshot(operation).state, 'Preparing')
+                        preparing = self.controller.snapshot(operation)
+                        self.assertEqual(preparing.state, 'Preparing')
+                        if operation == 'allocation':
+                            self.assertIsNone(preparing.output_directory)
+                        else:
+                            self.assertTrue(Path(preparing.output_directory).is_dir())
                         with self.controller.condition:
                             finished = self.controller.condition.wait_for(
                                 lambda: self.controller.snapshot(operation).state == 'Finalized',
@@ -2563,68 +2523,9 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(report['outcome'], 'failure')
         self.assertIn('frame index header', ' '.join(report['faults']))
 
-    @unittest.skipUnless(os.name == 'posix', 'mkdir and open are separate on POSIX')
-    def test_created_directory_is_recovered_when_first_open_fails_or_stalls(self):
-        self.controller.write_timeout = 1
-        for operation in ('failed_open', 'stalled_open'):
-            with self.subTest(operation=operation):
-                release = self.processes.Semaphore(0)
-                entered = self.processes.Event()
-                with instrument_writer(
-                    StalledMetadataDataset,
-                    operation=operation,
-                    release=release,
-                    entered=entered,
-                ):
-                    self.controller.start(operation, self.plan())
-                    try:
-                        final = self.controller.wait(operation)
-                    finally:
-                        release.release()
-
-                self.assertEqual(final.outcome, 'failure')
-                self.factory.assert_not_called()
-                self.assertFalse(self.controller.host.is_locked)
-                folder = Path(final.output_directory)
-                report = yaml.safe_load((folder / 'run.yaml').read_bytes())
-                self.assertEqual(report['run_id'], operation)
-                self.assertEqual(report['outcome'], final.outcome)
-                if operation == 'stalled_open':
-                    self.assertTrue(entered.is_set())
-                    self.assertIn('I/O deadline expired', ' '.join(final.faults))
-                else:
-                    self.assertIn('Cannot open newly created directory', ' '.join(final.faults))
-
-    def test_failed_directory_stat_uses_the_created_directory_handle(self):
-        with instrument_writer(StalledMetadataDataset, operation='failed_stat'):
-            self.controller.start(self.run_id, self.plan())
-            final = self.controller.wait(self.run_id)
-
-        self.factory.assert_not_called()
-        self.assertFalse(self.controller.host.is_locked)
-        folder = Path(final.output_directory)
-        report = yaml.safe_load((folder / 'run.yaml').read_bytes())
-        self.assertEqual(report['run_id'], self.run_id)
-        self.assertEqual(report['outcome'], 'failure')
-        self.assertIn('directory attributes unavailable', ' '.join(report['faults']))
-
-    def test_allocation_receipt_pins_failure_report_after_handle_loss(self):
-        with instrument_writer(StalledMetadataDataset, operation='allocated'):
-            self.controller.start(self.run_id, self.plan())
-            final = self.controller.wait(self.run_id)
-
-        self.factory.assert_not_called()
-        self.assertFalse(self.controller.host.is_locked)
-        folder = Path(final.output_directory)
-        self.assertEqual(list((self.root / 'runs').iterdir()), [folder])
-        report = yaml.safe_load((folder / 'run.yaml').read_bytes())
-        self.assertEqual(report['run_id'], self.run_id)
-        self.assertEqual(report['outcome'], 'failure')
-        self.assertIn('handle could not be transferred', ' '.join(report['faults']))
-
-    def test_allocation_report_survives_deferred_writer_exit(self):
+    def test_index_header_failure_report_survives_deferred_writer_exit(self):
         with (
-            instrument_writer(StalledMetadataDataset, operation='allocated'),
+            instrument_writer(StalledMetadataDataset, operation='header'),
             patch.object(
                 acquisition._DatasetWriter,
                 'close',
@@ -2635,7 +2536,7 @@ class AcquisitionTests(unittest.TestCase):
             pending = self.controller.wait(self.run_id)
 
         self.assertTrue(pending.cleanup_required)
-        self.assertIn('handle could not be transferred', ' '.join(pending.faults))
+        self.assertIn('frame index header', ' '.join(pending.faults))
         self.assertIn('writer exit unconfirmed', ' '.join(pending.faults))
         self.controller.retry_cleanup(self.run_id)
 
