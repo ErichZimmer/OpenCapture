@@ -415,6 +415,7 @@ class ProjectStore:
 
             for identifier in selected:
                 entry = locations.get(identifier)
+                folder_deleted = False
                 try:
                     if entry is None:
                         raise ProjectError('This project is no longer registered.')
@@ -430,15 +431,23 @@ class ProjectStore:
 
                     if remove_data:
                         self._delete_directory(identifier, entry, locations)
+                        folder_deleted = True
 
                     remaining = locations.copy()
                     del remaining[identifier]
                     self.state.save_project_locations(remaining)
                 except (OSError, ProjectError) as error:
+                    message = str(error)
+                    if folder_deleted:
+                        message = (
+                            'The folder was deleted, but the project is still '
+                            'registered. To retry, select this project alone '
+                            f'and uncheck Remove data.\n{error}'
+                        )
                     errors.append({
                         'id': identifier,
                         'path': entry['path'] if entry else '',
-                        'message': str(error),
+                        'message': message,
                     })
                 else:
                     locations = remaining

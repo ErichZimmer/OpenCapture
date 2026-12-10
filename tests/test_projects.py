@@ -114,6 +114,31 @@ class ProjectAPITests(unittest.TestCase):
         self.assertIn('project.json', result.json['errors'][0]['message'])
         self.assertEqual(json.loads(path.read_bytes()), changed)
 
+    def test_registry_error_after_deletion_explains_how_to_retry(self):
+        identifier = 'jet-experiment'
+        body = {
+            'ids': [identifier],
+            'removeData': True,
+            'paths': {identifier: str(self.folder)},
+        }
+        with mock.patch.object(
+            UserState,
+            'save_project_locations',
+            side_effect=PermissionError('Registry is read-only'),
+        ):
+            response = self.client.post('/api/projects/remove', json=body)
+
+        error, = response.json['errors']
+        self.assertIn('Registry is read-only', error['message'])
+        self.assertIn('uncheck Remove data', error['message'])
+        self.assertFalse(self.folder.exists())
+        self.assertEqual(response.json['removed'], [])
+
+        retry = self.client.post(
+            '/api/projects/remove', json={'ids': [identifier]},
+        )
+        self.assertEqual(retry.json, {'removed': [identifier], 'errors': []})
+
     def test_busy_capture_host_keeps_the_project_registered(self):
         with capture_host_lock(self.capture_lock):
             response = self.client.post(
