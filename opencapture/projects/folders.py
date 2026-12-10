@@ -65,6 +65,18 @@ def _mount_path(field):
     return Path(os.fsdecode(name))
 
 
+def check_project_mounts(folder):
+    if sys.platform != 'linux':
+        return
+
+    # ismount() alone misses bind mounts on the same filesystem.
+    with open('/proc/self/mountinfo', 'rb') as mounts:
+        for line in mounts:
+            mount_point = _mount_path(line.split(b' ', 5)[4])
+            if mount_point.is_relative_to(folder):
+                raise ProjectError('The project contains a mounted directory.')
+
+
 def _contains_directory(state_root, identities):
     # A share or bind mount can hide a managed directory's ancestors.
     pending = [state_root]

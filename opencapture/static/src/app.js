@@ -6,6 +6,7 @@ import {button, element} from './components/controls.js';
 import {createDialog, showError} from './components/dialog.js';
 import {chooseDirectory} from './components/folders.js';
 import {showProjectEditor} from './components/projects.js';
+import {showRemoveProjects} from './components/remove-projects.js';
 import {showProfiles} from './components/profiles.js';
 import {loadAdapterLibrary, showAdapterLibrary, showDeviceDiscovery} from './components/adapters.js';
 import {showPreviewResult} from './components/preview-result.js';
@@ -37,9 +38,15 @@ function displayProject(workspace, reloadAcquisition = false) {
     snapshot = workspace;
 
     const url = new URL(window.location.href);
-    url.searchParams.set('project', workspace.project.id);
+    if (workspace) {
+        url.searchParams.set('project', workspace.project.id);
+        document.title = `${workspace.project.name} · OpenCapture`;
+    } else {
+        url.searchParams.delete('project');
+        document.title = 'OpenCapture';
+    }
+
     history.replaceState(null, '', url);
-    document.title = `${workspace.project.name} · OpenCapture`;
 }
 
 async function selectProject(id) {
@@ -98,6 +105,15 @@ async function openDialog(name, trigger, summary) {
 
         if (name === 'sample-result') {
             await showPreviewResult(summary, trigger);
+            return;
+        }
+
+        if (name === 'remove-projects') {
+            await showRemoveProjects(trigger, function updateWorkspace(removed) {
+                if (snapshot && removed.includes(snapshot.project.id)) {
+                    displayProject(null);
+                }
+            });
             return;
         }
 

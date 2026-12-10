@@ -104,6 +104,11 @@ which uses simulated equipment.
   including projects in the former `OpenCapture Projects` directory. If
   you move or copy a registered project, loading that folder updates the
   location for the same project ID.
+- **Projects → Remove Projects…** lists registered project names and
+  directories. Select the projects, click **Remove**, and confirm with
+  **OK**. By default their folders are kept and can be loaded again.
+  Select **Remove data** to permanently delete those folders and their
+  contents. **Cancel** returns to the list with your selection intact.
 - Different project IDs need distinct names. OpenCapture compares names
   without regard to case. If a name conflicts, dismiss the error with **OK**.
   During Create, the form keeps your entries so you can change the name
@@ -125,6 +130,7 @@ an explicitly selected, existing destination root. See the
 | Open or cancel the project picker | Browsing leaves the registry and the selected parent directory unchanged. |
 | Create Project | The host stages the new project in a temporary `.create-*` directory under the selected parent, publishes the named project there, then returns it in the workspace. The registry and its SHA-256 manifest are updated during creation. |
 | Load Project | The host reads the selected project and updates the registry and manifest if its location or registered name has changed. |
+| Remove Projects | Confirmation removes the selected registrations and updates the manifest. If **Remove data** is checked, the host also deletes each selected project folder. A deletion error leaves that project registered. |
 
 The project registry lock coordinates OpenCapture processes using the same
 user state. Device access uses a separate host lock, normally

@@ -429,6 +429,12 @@ class CaptureWorkflowTests(unittest.TestCase):
         self.assertEqual(status['outcome'], 'success', status['faults'])
         self.assertTrue(status['review_pending'])
         self.assertEqual(status['buffered_frames'], 4)
+        removal = self.client.post(
+            '/api/projects/remove', json={'ids': ['jet-experiment']},
+        )
+        self.assertEqual(removal.json['removed'], [])
+        self.assertIn('review', removal.json['errors'][0]['message'])
+
         folder = Path(status['output_directory'])
         self.assertEqual(list(folder.rglob('*.tif')), [])
 

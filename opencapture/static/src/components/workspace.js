@@ -588,6 +588,7 @@ export function mountWorkspace(element, actions) {
         element.querySelector('.ws-sample-label').hidden = !next?.demo;
 
         if (!next) {
+            capture.select(null);
             snapshot = null;
             acquisitionProject = undefined;
             folders = undefined;

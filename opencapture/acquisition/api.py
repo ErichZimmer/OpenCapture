@@ -676,4 +676,19 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
 
         return '', 204
 
-    return api
+    def busy_projects():
+        with guard:
+            busy = {project for project, _ in preparing}
+            for (project, token), session_run in sessions.items():
+                snapshot = session_run.controller.snapshot(token)
+                if (
+                    snapshot.state != 'Finalized'
+                    or snapshot.review_pending
+                    or snapshot.report_pending
+                    or snapshot.cleanup_required
+                ):
+                    busy.add(project)
+
+        return busy
+
+    return api, busy_projects
