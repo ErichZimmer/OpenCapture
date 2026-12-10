@@ -1,7 +1,6 @@
 import {request} from '../api.js';
 import {bindCapture, showApply} from './acquisition.js';
 import {showError} from './dialog.js';
-import { sampleCaptureSummary } from '../entities/capture.js';
 import {element as htmlElement, icon} from './controls.js';
 import { bindWorkspaceMenus } from './menus.js';
 
@@ -271,7 +270,7 @@ export function mountWorkspace(element, actions) {
     const saveTiffs = controls.namedItem('save-tiffs');
     const sendLive = controls.namedItem('send-live');
     const sampleCountLabel = form.querySelector('#samples-label');
-    const primary = form.querySelector('#sample-result-button');
+    const primary = form.querySelector('#capture-start-stop');
     const save = form.querySelector('#capture-save');
     const apply = form.querySelector('#capture-apply');
     const startMode = form.querySelector('#capture-start-mode');
@@ -285,7 +284,6 @@ export function mountWorkspace(element, actions) {
             return folders?.images();
         }
     );
-    const resultItem = nav.querySelector('[data-command="sample-result"]');
     const status = element.querySelector('#workspace-status');
     const panelToggle = element.querySelector('.ws-project-toggle');
 
@@ -457,11 +455,11 @@ export function mountWorkspace(element, actions) {
                 const ready = await showApply(saved, draft.start, trigger);
                 status.textContent = ready ? 'Project saved. Settings accepted.' : 'Project saved. Send failed.';
             } else if (trigger === primary) {
-                if (draft.saveTiffs) {
-                    await capture.start(saved, draft.start);
-                } else {
-                    await showSampleResult(trigger);
+                if (!draft.saveTiffs) {
+                    throw new Error('Enable Save TIFFs to run a recorded capture.');
                 }
+
+                await capture.start(saved, draft.start);
             }
         } catch (error) {
             if (!saved) {
@@ -476,18 +474,6 @@ export function mountWorkspace(element, actions) {
         } finally {
             setSavingAcquisition(false);
         }
-    }
-
-    function showSampleResult(trigger) {
-        if (!snapshot?.demo || !snapshot.project.cameras.length || !form.reportValidity()) {
-            return;
-        }
-
-        const samples = acquisitionNumbers.sampleCount.valueAsNumber;
-        const summary = sampleCaptureSummary(mode.value, samples, snapshot.project.cameras);
-        summary.modeLabel = mode.selectedOptions[0].label;
-        summary.countLabel = sampleCountLabel.textContent;
-        return actions.open('sample-result', trigger, summary);
     }
 
     async function activate(command, trigger) {
@@ -505,17 +491,6 @@ export function mountWorkspace(element, actions) {
             const checked = option.getAttribute('aria-checked') === 'true';
             option.setAttribute('aria-checked', String(!checked));
             editAcquisition();
-            return;
-        }
-
-        if (command === 'sample-result') {
-            if (!form.checkValidity()) {
-                await actions.open('piv', trigger);
-                form.reportValidity();
-                return;
-            }
-
-            await showSampleResult(trigger);
             return;
         }
 
@@ -654,10 +629,6 @@ export function mountWorkspace(element, actions) {
 
         const synchronizer = findDevice(next.opensync.devices, next.project.synchronizer.deviceId);
         renderDeviceFiles(tree.querySelector('.ws-device-files'), next.project.cameras, synchronizer);
-
-        const hasCamera = next.project.cameras.length > 0 && next.demo;
-        resultItem.setAttribute('aria-disabled', String(!hasCamera));
-        resultItem.title = hasCamera ? 'View an illustrative capture result' : 'Assign a sample camera to preview a capture.';
 
         renderDevices(devices, next.project.cameras, next.opensync.cameraDevices, synchronizer);
 

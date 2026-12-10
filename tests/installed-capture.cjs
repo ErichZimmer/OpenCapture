@@ -315,7 +315,7 @@ async function pressDuringSave(page, start, input) {
         await page.mouse.up();
     }
 
-    assert.equal(await page.locator('#sample-result-button').innerText(), 'Stop Capture');
+    assert.equal(await page.locator('#capture-start-stop').innerText(), 'Stop Capture');
 }
 
 async function verifyActiveCaptureStop(page, start) {
@@ -331,13 +331,13 @@ async function verifyActiveCaptureStop(page, start) {
         return value.includes('/100 samples') && !value.includes(' 0/100');
     });
 
-    assert.equal(await stop.getAttribute('id'), 'sample-result-button');
+    assert.equal(await stop.getAttribute('id'), 'capture-start-stop');
     await closePiv(page);
     assert.equal(await stop.getAttribute('id'), 'capture-stop');
     await page.reload();
     await stop.waitFor();
     await openPiv(page);
-    assert.equal(await stop.getAttribute('id'), 'sample-result-button');
+    assert.equal(await stop.getAttribute('id'), 'capture-start-stop');
 
     const mutations = [];
     function recordMutation(request) {
@@ -372,7 +372,7 @@ async function verifyStopRecovery(page, projectUrl) {
     };
     const currentUrl = projectUrl + '/capture/current';
     const stopUrl = projectUrl + '/capture/' + run.run_id + '/stop';
-    const primary = page.locator('#sample-result-button');
+    const primary = page.locator('#capture-start-stop');
     const progress = page.locator('#capture-state');
     let requests = 0;
     let releaseStop;
@@ -497,7 +497,7 @@ async function verifyLostCaptureStart(page, start) {
     try {
         await start.click();
         await page.locator('html-import.oc-error').getByRole('button', {name: 'OK'}).click();
-        assert.equal(await page.locator('#sample-result-button').innerText(), 'Stop Capture');
+        assert.equal(await page.locator('#capture-start-stop').innerText(), 'Stop Capture');
         await page.reload();
         await page.getByRole('button', {name: 'Stop Capture'}).click();
         await page.waitForFunction(function cancelled() {
