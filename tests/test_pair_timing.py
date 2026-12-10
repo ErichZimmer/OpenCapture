@@ -1,10 +1,11 @@
 import copy
 import unittest
 
+from tests.fixtures.projects import CATALOG
 from opencapture.acquisition.simulated import SimulatedDevices
 from opencapture.adapters.opensync import pulse_settings
 from opencapture.experiment import resolve_acquisition
-from opencapture.projects.store import SAMPLES, read_record
+from opencapture.projects.store import read_record
 from opencapture.user_state import STARTER
 from opencapture.validation import ProjectError
 from tests.test_experiment import experiment_document
@@ -12,7 +13,7 @@ from tests.test_experiment import experiment_document
 
 class PairTimingTests(unittest.TestCase):
     def setUp(self):
-        self.catalog = read_record(SAMPLES / 'catalog.json')
+        self.catalog = read_record(CATALOG)
         self.document = experiment_document()
         self.camera = self.document['cameras'][0]
         self.camera.update(alias='cam0', exposure_us=100)

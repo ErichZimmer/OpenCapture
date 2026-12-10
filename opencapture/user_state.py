@@ -197,6 +197,9 @@ def verify_bytes(root, file, digest):
 def file_digest(path):
     regular_file(path)
     with path.open('rb') as source:
+        # Windows prevents a read across the locked byte even in an empty file.
+        if os.fstat(source.fileno()).st_size == 0:
+            return hashlib.sha256(b'').hexdigest()
         return hashlib.file_digest(source, 'sha256').hexdigest()
 
 
@@ -244,7 +247,7 @@ class UserState:
         self.root = Path(root).expanduser().resolve()
         self.profile_prefix = '' if profiles_only else 'profiles/'
         self.manifest_name = PROFILES_MANIFEST if profiles_only else MANIFEST
-        self.staging_dir = None if profiles_only else self.root.parent
+        self.staging_dir = None if profiles_only else self.root
 
         # The lock lives outside the hashed tree so the manifest can be replaced atomically.
         normalized_path = os.path.normcase(str(self.root / self.manifest_name))
@@ -350,6 +353,53 @@ class UserState:
             limit=MAX_MANIFEST_BYTES,
             staging_dir=self.staging_dir,
         )
+
+    def project_registry_lock(self):
+        directory = state_path(self.root, 'projects')
+        locks = state_path(self.root, 'projects/locks')
+        lock_file = 'projects/locks/registry.lock'
+        locations = 'projects/locations.json'
+
+        with self.lock:
+            manifest = self.manifest_for_update()
+            directory.mkdir(exist_ok=True)
+            locks.mkdir(exist_ok=True)
+            added = []
+            try:
+                for name, contents in ((lock_file, b''), (locations, b'{}\n')):
+                    if name in manifest['files']:
+                        continue
+                    with state_path(self.root, name).open('xb') as target:
+                        added.append(name)
+                        target.write(contents)
+
+                if added:
+                    self.update_manifest(manifest, added=added)
+            except (OSError, ProjectError):
+                for name in added:
+                    state_path(self.root, name).unlink(missing_ok=True)
+                raise
+
+        return storage_lock(state_path(self.root, lock_file), persistent=True)
+
+    def project_locations(self):
+        file = 'projects/locations.json'
+        with self.lock:
+            _, contents = self.read(self.manifest(), file)
+            return decode_record(contents, file)
+
+    def save_project_locations(self, locations):
+        file = 'projects/locations.json'
+        path = state_path(self.root, file)
+        with self.lock:
+            manifest = self.manifest_for_update()
+            _, previous = self.read(manifest, file)
+            write_record(path, locations, staging_dir=self.staging_dir)
+            try:
+                self.update_manifest(manifest, added=[file])
+            except (OSError, ProjectError):
+                write_bytes(path, previous, staging_dir=self.staging_dir)
+                raise
 
     def profile_file(self, kind, record):
         identifier = re.sub(r'[^a-z0-9_-]+', '-', record['id'].lower())[:24]

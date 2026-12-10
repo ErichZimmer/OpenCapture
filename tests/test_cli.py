@@ -21,6 +21,7 @@ from unittest.mock import patch
 
 import yaml
 
+from tests.fixtures.projects import JET_PROJECT
 from opencapture.__main__ import main
 from opencapture.acquisition.controller import AcquisitionController, Frame, _serve_writer
 from opencapture.acquisition.simulated import SimulatedDevices
@@ -28,7 +29,6 @@ from opencapture.adapters.discovery import scan_registered_devices
 from opencapture.adapters.registry import AdapterRegistry
 from opencapture.dataset import RunDataset, read_frame
 from opencapture.host import capture_host_lock
-from opencapture.projects.store import SAMPLES
 from opencapture.user_state import UserState
 from tests.test_acquisition import (
     LostReportAcknowledgement,
@@ -266,7 +266,7 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(row['sample'], '')
 
     def test_run_all_modes_with_four_camera_streams(self):
-        sample = yaml.safe_load((SAMPLES / 'experiment.yaml').read_bytes())
+        sample = yaml.safe_load((JET_PROJECT / 'experiment.yaml').read_bytes())
         document = experiment_document()
         prototype = document['cameras'].pop()
         prototype['profile'] = sample['cameras'][0]['profile']
@@ -627,25 +627,25 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(plan['capture']['samples'], 8)
         self.assertEqual(plan['cameras'][0]['expected_frames'], 16)
 
-    def test_validate_uses_the_workspace_root_with_redirected_app_data(self):
+    def test_validate_requires_a_selected_root_with_redirected_app_data(self):
         state = self.root / 'volume' / 'app-state'
         state.mkdir(parents=True)
-        destination = state.parent / 'OpenCapture Projects' / 'runs'
-        destination.mkdir(parents=True)
         contents = yaml.safe_dump(experiment_document())
         self.path.write_text(contents, encoding='utf-8')
+        self.enterContext(redirected_app_data(self.root, state))
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop('OPENCAPTURE_PROJECT_ROOT', None)
 
-        with (
-            redirected_app_data(self.root, state),
-            patch.dict(os.environ),
-            redirect_stdout(io.StringIO()) as output,
-        ):
-            os.environ.pop('OPENCAPTURE_PROJECT_ROOT', None)
+        error = self.assert_validation_error(['validate', str(self.path)])
+        self.assertIn('--projects', error)
+        self.assertFalse((state.parent / 'PIV Experiments').exists())
+
+        os.environ['OPENCAPTURE_PROJECT_ROOT'] = str(self.root)
+        with redirect_stdout(io.StringIO()) as output:
             main(['validate', str(self.path)])
-
         plan = json.loads(output.getvalue())
-        self.assertEqual(plan['destination']['path'], str(destination.resolve()))
-        self.assertEqual(list(destination.iterdir()), [])
+        self.assertEqual(plan['destination']['path'], str(self.destination.resolve()))
+        self.assertEqual(list(self.destination.iterdir()), [])
 
     def test_validate_rejects_malformed_experiments(self):
         invalid = (
@@ -743,11 +743,9 @@ class CommandTests(unittest.TestCase):
             self.assert_validation_error(args)
             self.assert_validation_error([*args, '--projects', str(loop)])
 
-    def test_validate_reports_an_app_data_loop_for_both_root_selections(self):
+    def test_validate_reports_an_app_data_loop_with_an_explicit_root(self):
         contents = yaml.safe_dump(experiment_document())
         self.path.write_text(contents, encoding='utf-8')
-        default_root = self.root / 'OpenCapture Projects'
-        (default_root / 'runs').mkdir(parents=True)
 
         # Python 3.11 and 3.12 report a symlink loop as RuntimeError.
         state = self.root / '.opencapture'
@@ -764,7 +762,6 @@ class CommandTests(unittest.TestCase):
             patch.dict(os.environ),
         ):
             os.environ.pop('OPENCAPTURE_PROJECT_ROOT', None)
-            self.assert_validation_error(['validate', str(self.path)])
             self.assert_validation_error(self.argv)
 
     def test_validate_rejects_invalid_unicode_escapes(self):

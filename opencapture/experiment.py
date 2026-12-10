@@ -37,7 +37,6 @@ from .projects.folders import (
 )
 from .projects.store import (
     MAX_RECORD_BYTES,
-    SAMPLES,
     camera_files,
     contained_path,
     finite_number,
@@ -853,10 +852,7 @@ def project_experiment(
     project = _saved_record(contained_path(folder, 'project.json'))
     try:
         check_project_manifest(project, folder)
-        samples = SAMPLES.resolve(strict=True)
-        definitions = _saved_record(samples / 'catalog.json')
-        definitions = project_catalog(definitions, project)
-        ids = catalog_index(definitions)
+        ids = catalog_index(project_catalog(project))
         for profile in camera_profiles:
             if profile['id'] in ids['cameraProfiles']:
                 ids['cameraProfiles'][profile['id']] = profile

@@ -1,0 +1,93 @@
+schema_version: 2
+name: Jet experiment
+image_layout: Single folder
+destination:
+  root: projects
+  folder: ''
+capture:
+  mode: double_exposure_ab
+  samples: 100
+  timing: free_run
+  start: software
+  interframe_us: 500
+  repetition_frequency_hz: 1
+  trigger_skips: null
+  trigger_delay_us: null
+  warm_up_triggers: 0
+  on_overtrigger: stop
+  keep_incomplete_capture: false
+  save_tiffs: true
+  pulse_energy_percent: 25
+cameras:
+- alias: cam0
+  serial: '40192001'
+  device_id: gentl-cti:demo:fixture.cti:USB3:40192001:Basler:40192001
+  exposure_us: 300
+  profile:
+    id: camera-a2a1920-160umbas
+    name: a2A1920-160umBAS
+    bitDepths:
+    - Mono8
+    - Mono12
+    minGainDb: 0
+    maxGainDb: 48
+    sensorBinning: true
+    adapter: genicam
+    triggerInput: 1
+    triggerTtlWidthUs: 100
+    triggerDelayUs: 17
+    minExposureUs: 100
+    maxExposureUs: 1000000
+    defaultExposureUs: 300
+    pivShutter: false
+    timingByDepth:
+      Mono8:
+        minInterframeUs: 65
+        maxFrameRateHz: 160
+      Mono12:
+        minInterframeUs: 130
+        maxFrameRateHz: 80
+  pixel_format: Mono8
+  gain_db: 0
+  sensor_binning: false
+  trigger_input: Line1
+  trigger_edge: rising
+synchronizer:
+  device: opensync:SYNC001
+  profile:
+    id: sync-standard
+    name: OpenSync
+    adapter: opensync
+    outputChannels: 8
+    externalTrigger: true
+    externalGate: true
+  laser_profile:
+    id: demo-flashlamp
+    name: Simulated flashlamp
+    kind: flashlamp
+    minSeparationUs: 10
+    maxSeparationUs: null
+    oscillators:
+    - flashlampWidthUs: 30
+      qSwitchWidthUs: 30
+      fullPowerDelayUs: 135
+      lowPowerDelayUs: 350
+    - flashlampWidthUs: 30
+      qSwitchWidthUs: 30
+      fullPowerDelayUs: 135
+      lowPowerDelayUs: 350
+    minFrequencyHz: 1
+    fundamentalFrequencyHz: 15
+  outputs:
+  - flashlamp-1
+  - q-switch-1
+  - flashlamp-2
+  - q-switch-2
+  - camera-0
+  - unassigned
+  - unassigned
+  - unassigned
+  trigger:
+  - disabled
+  gate:
+  - disabled

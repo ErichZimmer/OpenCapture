@@ -65,17 +65,13 @@ def create_app(
     home_state = (
         user_state.root if user_state is not None else (Path.home() / '.opencapture').resolve()
     )
-    default_root = (
-        home_state.parent / 'OpenCapture Demo' if demo else default_project_root(home_state)
-    )
+    default_root = default_project_root(home_state)
     requested_root = project_root or os.environ.get('OPENCAPTURE_PROJECT_ROOT') or default_root
     root = outside_state(requested_root, home_state)
 
     capture_lock = capture_lock_path(capture_lock, home_state)
 
     profile_root = profile_root or os.environ.get('OPENCAPTURE_PROFILE_ROOT')
-    if demo and not profile_root:
-        profile_root = root / '.profiles'
 
     profile_root = Path(profile_root).expanduser().resolve() if profile_root else None
     home_profiles = profile_root is None or profile_root == home_state / 'profiles'
@@ -84,13 +80,12 @@ def create_app(
         message = 'Choose a separate profile library outside the OpenCapture app-data folder.'
         raise ProjectError(message, 409)
 
-    if user_state is None and (home_profiles or (not demo and inventory is None)):
+    if user_state is None:
         user_state = UserState(home_state)
-    if user_state is not None and not demo:
-        user_state.verify()
+    user_state.verify()
 
-    registry = AdapterRegistry(user_state) if user_state is not None else None
-    if inventory is None:
+    registry = AdapterRegistry(user_state)
+    if inventory is None and not demo:
         inventory = DeviceInventory(capture_lock, registry)
     elif isinstance(inventory, DeviceInventory) and inventory.adapters is not None:
         registry = inventory.adapters
@@ -100,7 +95,7 @@ def create_app(
         state=user_state if home_profiles else None,
         adapters=registry,
     )
-    projects = ProjectStore(root, profiles, inventory, demo=demo, state_root=home_state)
+    projects = ProjectStore(root, profiles, inventory, demo=demo, user_state=user_state)
     picker = DesktopPicker()
     if capture_rig is None:
         capture_rig = FixtureRig if demo else hardware_rig_factory(registry=registry)
@@ -193,6 +188,8 @@ def create_app(
     @app.get('/api/adapters')
     def adapters():
         refresh = request.args.get('refresh') == '1'
+        if inventory is None:
+            return jsonify(devices=[], cameraDevices=[], issues=[], producers=[])
         result = inventory.snapshot(refresh=refresh)
         if 'producers' not in result:
             state = registry.state if registry is not None else None

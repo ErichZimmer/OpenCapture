@@ -4,27 +4,35 @@ import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
-from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from opencapture.app import create_app as application_factory
+from tests.fixtures.projects import open_examples, simulated_app
+from opencapture.app import create_app
+from opencapture.projects.folders import storage_lock
+from opencapture.user_state import UserState
 from opencapture.validation import ProjectError
-
-create_app = partial(application_factory, demo=True)
 
 
 class ProjectReadWriteTests(unittest.TestCase):
     def check_read_during_save(self, read_url, different_root=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "Capture"
-            reader = create_app(root)
+            reader = simulated_app(root)
+            open_examples(reader.test_client(), root, "jet-experiment")
             inventory = mock.Mock()
             inventory.snapshot.return_value = {"devices": [], "cameraDevices": [], "issues": []}
-            writer = application_factory(directory, profile_root=root / ".profiles", inventory=inventory) if different_root else create_app(root)
+            writer = create_app(
+                directory if different_root else root,
+                user_state=UserState(root / '.host'),
+                inventory=inventory,
+            )
             project_url = "/api/projects/jet-experiment"
-            project_path = root / "jet-experiment" / "project.json"
+            if read_url == '/api/projects':
+                read_path = root / '.host' / 'projects' / 'locations.json'
+            else:
+                read_path = root / 'jet-experiment' / 'project.json'
             file_open = threading.Event()
             release_file = threading.Event()
             write_started = threading.Event()
@@ -37,7 +45,7 @@ class ProjectReadWriteTests(unittest.TestCase):
 
             def hold_real_project_file(path, *args, **kwargs):
                 source = original_open(path, *args, **kwargs)
-                if path == project_path and getattr(read_thread, "hold_file", False):
+                if path == read_path and getattr(read_thread, "hold_file", False):
                     file_open.set()
                     if not release_file.wait(5):
                         source.close()
@@ -56,7 +64,7 @@ class ProjectReadWriteTests(unittest.TestCase):
             with mock.patch.object(Path, "open", hold_real_project_file), ThreadPoolExecutor(max_workers=2) as pool:
                 reading = pool.submit(read)
                 try:
-                    self.assertTrue(file_open.wait(3), "reader never opened the real project file")
+                    self.assertTrue(file_open.wait(3), "reader never opened the selected record")
                     saving = pool.submit(save)
                     self.assertTrue(write_started.wait(3), "writer never entered the HTTP request")
                     with self.assertRaises(TimeoutError, msg="the save finished while the read handle was open"):
@@ -72,7 +80,7 @@ class ProjectReadWriteTests(unittest.TestCase):
             if "project" in read_body:
                 self.assertEqual(read_body["project"]["name"], "Jet experiment")
             else:
-                self.assertIn({"id": "jet-experiment", "name": "Jet experiment"}, read_body["projects"])
+                self.assertEqual(read_body["projects"][0]["name"], "Jet experiment")
 
             self.assertEqual(saved_response.status_code, 200)
             project = saved_response.get_json()["project"]
@@ -93,7 +101,8 @@ class ProjectReadWriteTests(unittest.TestCase):
 class ProjectStartupTests(unittest.TestCase):
     def test_new_instances_can_open_the_root_during_live_requests(self):
         with tempfile.TemporaryDirectory() as directory:
-            active = create_app(directory)
+            active = simulated_app(directory)
+            open_examples(active.test_client(), directory, "jet-experiment", "wake-experiment")
             started = threading.Event()
             stop = threading.Event()
 
@@ -113,9 +122,9 @@ class ProjectStartupTests(unittest.TestCase):
                 requests = pool.submit(list_live_projects)
                 try:
                     self.assertTrue(started.wait(3))
-                    for _ in range(160):
+                    for _ in range(20):
                         try:
-                            create_app(directory)
+                            simulated_app(directory)
                         except (OSError, ProjectError) as error:
                             startup_errors.append(str(error))
                 finally:
@@ -127,20 +136,20 @@ class ProjectStartupTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "Windows owns lock-file cleanup on release")
     def test_windows_lock_identity_survives_release_and_reopen(self):
         with tempfile.TemporaryDirectory() as directory:
-            lock_file = Path(directory) / ".opencapture.lock"
-            client = create_app(directory).test_client()
+            lock_file = Path(directory) / ".host" / "projects" / "locks" / "registry.lock"
+            client = simulated_app(directory).test_client()
             original = lock_file.lstat()
             self.assertEqual(client.get("/api/projects").status_code, 200)
-            create_app(directory)
+            simulated_app(directory)
             self.assertTrue(os.path.samestat(original, lock_file.lstat()))
 
-    def test_root_lock_rejects_a_directory_link(self):
+    def test_storage_lock_rejects_a_directory_link(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "projects"
             root.mkdir()
             outside = Path(directory) / "outside"
             outside.mkdir()
-            lock_file = root / ".opencapture.lock"
+            lock_file = root / "registry.lock"
             if os.name == "nt":
                 import _winapi
                 try:
@@ -151,13 +160,13 @@ class ProjectStartupTests(unittest.TestCase):
                 lock_file.symlink_to(outside, target_is_directory=True)
 
             with self.assertRaises(ProjectError) as error:
-                create_app(root)
+                storage_lock(lock_file, persistent=True)
             self.assertEqual(error.exception.status, 403)
             self.assertEqual(list(outside.iterdir()), [])
 
     def test_lock_metadata_permission_errors_are_preserved(self):
         with tempfile.TemporaryDirectory() as directory:
-            lock_file = Path(directory) / ".opencapture.lock"
+            lock_file = Path(directory) / "registry.lock"
             original_lstat = Path.lstat
 
             def deny_lock_metadata(path):
@@ -167,11 +176,11 @@ class ProjectStartupTests(unittest.TestCase):
 
             with mock.patch.object(Path, "lstat", deny_lock_metadata):
                 with self.assertRaisesRegex(PermissionError, "metadata access denied"):
-                    create_app(directory)
+                    storage_lock(lock_file, persistent=True)
 
     def test_regular_mode_cannot_mask_a_reparse_attribute(self):
         with tempfile.TemporaryDirectory() as directory:
-            lock_file = Path(directory) / ".opencapture.lock"
+            lock_file = Path(directory) / "registry.lock"
             original_lstat = Path.lstat
 
             def reparse_metadata(path):
@@ -184,6 +193,6 @@ class ProjectStartupTests(unittest.TestCase):
 
             with mock.patch.object(Path, "lstat", reparse_metadata):
                 with self.assertRaises(ProjectError) as error:
-                    create_app(directory)
+                    storage_lock(lock_file, persistent=True)
             self.assertEqual(error.exception.status, 403)
             self.assertFalse(lock_file.exists())

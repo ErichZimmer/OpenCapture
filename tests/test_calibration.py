@@ -6,7 +6,6 @@ import sys
 import tempfile
 import time
 import unittest
-from functools import partial
 from pathlib import Path
 from unittest.mock import Mock, patch
 from uuid import uuid4
@@ -15,16 +14,15 @@ import yaml
 from filelock import Timeout
 from PIL import Image
 
+from tests.fixtures.assignments import assignment_request
+from tests.fixtures.projects import open_examples, simulated_app
 from opencapture.acquisition.sharpness import focus_plan
-from opencapture.app import create_app as application_factory
 from opencapture.calibration.dataset import CalibrationDataset
 from opencapture.calibration.rig import FixtureRig, HardwareCaptureRig, SynchronizationLost
 from opencapture.calibration.synchronizer import CalibrationSynchronizer
 from opencapture.host import capture_host_lock
 from tests.test_capture_adapters import SerialFixture
 from tests.test_experiment import experiment_document
-
-create_app = partial(application_factory, demo=True)
 
 
 class CalibrationTests(unittest.TestCase):
@@ -37,19 +35,25 @@ class CalibrationTests(unittest.TestCase):
         def factory(workspace):
             self.rig = FixtureRig(workspace)
             return self.rig
-        self.client = create_app(self.root / "projects", capture_rig=factory, capture_lock=self.host_lock).test_client()
+        self.client = simulated_app(self.root / "projects", capture_rig=factory, capture_lock=self.host_lock).test_client()
+        open_examples(self.client, self.root / "projects", "jet-experiment")
         self.folder = self.root / "projects" / "jet-experiment"
         self.prefix = "/api/projects/jet-experiment/calibration/"
         self.url = self.prefix + str(uuid4())
         self.addCleanup(lambda: self.client.post(self.url + "/close", json={}))
-        record = json.loads((self.folder / "project.json").read_text())
+        project_url = "/api/projects/jet-experiment"
+        workspace = self.client.get(project_url + "/devices").get_json()
+        record = workspace["project"]
         second = {
             'slot': 'cam1',
             'deviceId': 'gentl-cti:demo:fixture.cti:USB3:40192002:Basler:40192002',
             'profileId': 'camera-a2a1920-160umbas',
         }
         self.cameras = [*record['cameras'], second]
-        res = self.client.put("/api/projects/jet-experiment/cameras", json={"revision": record["revision"], "cameras": self.cameras})
+        res = self.client.put(
+            project_url + "/cameras",
+            json=assignment_request(workspace, "cameras", self.cameras),
+        )
         self.assertEqual(res.status_code, 200, res.json)
 
     def post(self, action, data=None):
@@ -452,7 +456,7 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(self.rig.exposures, original)
 
         disconnected = Mock(side_effect=RuntimeError('Disconnected'))
-        client = create_app(
+        client = simulated_app(
             self.root / 'projects',
             capture_rig=disconnected,
             capture_lock=self.host_lock,
@@ -611,7 +615,8 @@ class CalibrationTests(unittest.TestCase):
 
     def test_host_ownership_and_invalid_settings(self):
         state = self.good("")
-        other = create_app(self.root / "other", capture_lock=self.host_lock).test_client()
+        other = simulated_app(self.root / "other", capture_lock=self.host_lock).test_client()
+        open_examples(other, self.root / "other", "jet-experiment")
         other_url = self.prefix + str(uuid4())
         self.assertEqual(other.post(other_url, json={}).status_code, 409)
         self.assertEqual(other.post(other_url + "/close", json={}).status_code, 200)
@@ -804,7 +809,7 @@ class CalibrationTests(unittest.TestCase):
         def rig_factory(records):
             return HardwareCaptureRig(records, basler, sync)
 
-        app = create_app(
+        app = simulated_app(
             self.root / 'projects',
             capture_rig=rig_factory,
             capture_lock=self.host_lock,

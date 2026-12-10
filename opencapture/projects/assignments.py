@@ -2,10 +2,11 @@ from dataclasses import dataclass
 
 from ..profiles.definitions import (
     PROFILE_TYPES,
-    current_synchronizer_profile,
     parse_profile_record,
 )
 from ..validation import (
+    CAMERA_OUTPUT_FUNCTIONS,
+    CAMERA_SLOTS,
     SIGNAL_FIELDS,
     CATALOGS,
     ProjectError,
@@ -15,6 +16,27 @@ from ..validation import (
 )
 
 DEVICE_TYPES = ('cameraDevices', 'devices')
+ROUTING_FUNCTIONS = {
+    'outputFunctions': (
+        ('unassigned', 'Unassigned'),
+        ('flashlamp-1', 'Flashlamp 1'),
+        ('q-switch-1', 'Q-switch 1'),
+        ('flashlamp-2', 'Flashlamp 2'),
+        ('q-switch-2', 'Q-switch 2'),
+        ('diode-1', 'Diode pulse'),
+        *zip(CAMERA_OUTPUT_FUNCTIONS, CAMERA_SLOTS),
+    ),
+    'triggerFunctions': (
+        ('disabled', 'Disabled'),
+        ('rising', 'Rising edge'),
+        ('falling', 'Falling edge'),
+    ),
+    'gateFunctions': (
+        ('disabled', 'Disabled'),
+        ('active-high', 'Active high'),
+        ('active-low', 'Active low'),
+    ),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,13 +158,21 @@ def device_ids(project):
     }
 
 
-def project_catalog(definitions, project):
+def project_catalog(project):
     saved = project['setupRecords']
     categories = PROFILE_TYPES + DEVICE_TYPES
     if not isinstance(saved, dict) or saved.keys() - set(categories):
         raise ProjectError('Invalid project setup records.', 409)
 
-    return {**definitions, **{key: saved.get(key, []) for key in categories}}
+    functions = {
+        key: [{'id': identifier, 'name': name} for identifier, name in rows]
+        for key, rows in ROUTING_FUNCTIONS.items()
+    }
+    return {
+        'schemaVersion': 1,
+        **functions,
+        **{key: saved.get(key, []) for key in categories},
+    }
 
 
 def catalog_index(definitions):
@@ -199,22 +229,11 @@ def device_identity(category, device):
     return (*identity, device.get('serial'))
 
 
-def workspace_catalog(saved, project, library, inventory, demo):
+def workspace_catalog(saved, project, library, inventory):
     result = dict(saved)
     used = profile_ids(project)
 
     for key in PROFILE_TYPES:
-        if demo and project['sampleFrames'] and library['revision'] == 1:
-            profiles = {row['id']: row for row in library[key]}
-            profiles.update({row['id']: row for row in saved[key]})
-            result[key] = list(profiles.values())
-            if key == 'profiles':
-                result[key] = [
-                    current_synchronizer_profile(row, library[key])
-                    for row in result[key]
-                ]
-            continue
-
         records = {row['id']: row for row in library[key]}
         for row in saved[key]:
             if row['id'] in used[key] and row['id'] not in records:

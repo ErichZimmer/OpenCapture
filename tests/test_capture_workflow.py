@@ -15,12 +15,13 @@ from uuid import uuid4
 import yaml
 from PIL import Image
 
+from tests.fixtures.assignments import assignment_request
+from tests.fixtures.projects import open_examples, simulated_app
 from opencapture.acquisition import controller as acquisition
 from opencapture.acquisition.sequence import synchronizer_config
 from opencapture.acquisition.sharpness import focus_preview
 from opencapture.acquisition.simulated import SimulatedDevices
 from opencapture.adapters.opensync import pulse_settings
-from opencapture.app import create_app
 from opencapture.dataset import RunDataset, open_dataset_input
 from opencapture.experiment import load_experiment
 from opencapture.projects.store import ProjectStore
@@ -32,13 +33,13 @@ class CaptureWorkflowTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         root = Path(self.temp.name)
-        self.app = create_app(
+        self.app = simulated_app(
             root / 'projects',
             profile_root=root / 'profiles',
             capture_lock=root / 'host.lock',
-            demo=True,
         )
         self.client = self.app.test_client()
+        open_examples(self.client, root / "projects", "jet-experiment")
         self.project = '/api/projects/jet-experiment'
         workspace = self.client.get(self.project).get_json()
         self.folder = Path(workspace['projectPath'])
@@ -263,7 +264,7 @@ class CaptureWorkflowTests(unittest.TestCase):
             self.assertEqual((replay_folder / image).read_bytes(), (folder / image).read_bytes())
 
     def test_buffered_capture_reviews_and_saves_matching_pairs(self):
-        workspace = self.client.get(self.project).get_json()
+        workspace = self.client.get(self.project + "/devices").get_json()
         project = workspace['project']
         first, = project['cameras']
         devices = workspace['opensync']['cameraDevices']
@@ -271,7 +272,7 @@ class CaptureWorkflowTests(unittest.TestCase):
         cameras = [first, {**first, 'slot': 'cam1', 'deviceId': peer['id']}]
         response = self.client.put(
             self.project + '/cameras',
-            json={'revision': self.revision, 'cameras': cameras},
+            json=assignment_request(workspace, 'cameras', cameras),
         )
         self.assertEqual(response.status_code, 200, response.data)
         self.revision = response.get_json()['project']['revision']
@@ -813,12 +814,18 @@ class CaptureWorkflowTests(unittest.TestCase):
                 self.wait(url, lambda row: row['state'] == 'Finalized')
 
     def test_sharpness_rate_allows_camera_recovery(self):
-        manifest = self.folder / 'project.json'
-        project = json.loads(manifest.read_bytes())
-        definitions = project['setupRecords']
-        profile = definitions['cameraProfiles'][0]
-        profile.update(blindTimeUs=100_000, maxExposureUs=500_000)
-        manifest.write_text(json.dumps(project), encoding='utf-8')
+        library = self.client.get('/api/profiles').get_json()
+        camera = next(
+            row for row in library['cameraProfiles']
+            if row['id'] == 'camera-a2a1920-160umbas'
+        )
+        identifier = camera.pop('id')
+        camera.update(blindTimeUs=100_000, maxExposureUs=500_000)
+        saved = self.client.put(
+            '/api/profiles/cameraProfiles/' + identifier,
+            json={'revision': library['revision'], 'profile': camera},
+        )
+        self.assertEqual(saved.status_code, 200, saved.get_json())
         self.set_exposure('cam0', 'gentl-cti:demo:fixture.cti:USB3:40192001:Basler:40192001', 500_000)
 
         url = self.start(focus_camera='cam0')

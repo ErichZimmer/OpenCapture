@@ -82,3 +82,65 @@ Install any transport driver required by the vendor. In **Devices →
 Assign Cameras**, refresh the inventory, choose a camera and save its
 profile and slot. Use **Calibration Images → Software Trigger** to check
 the camera and its assigned settings with a single exposure.
+
+## Creating and loading projects
+
+On first launch, the workspace shows **No project open**. OpenCapture keeps
+its project registry at `~/.opencapture/projects/locations.json` and its
+registry lock at `~/.opencapture/projects/locks/registry.lock`. Startup
+prepares this app data. Project folders appear when you create a project or
+copy one yourself. The same behavior applies to `opencapture serve --demo`,
+which uses simulated equipment.
+
+- **Projects → Create Project…** suggests `PIV Experiments` in the capture
+  host user's home directory. Keep that parent, enter a different existing
+  directory, or choose **Browse…**. Browse opens at the host user's home
+  even if the suggested parent does not yet exist. Check **Project path**
+  before clicking **Create Project**. Confirming creates the suggested
+  parent if needed and saves the new project in its own named folder.
+- **Projects → Load Project…** opens a folder picker on the capture host.
+  Select the folder containing `project.json`. OpenCapture validates the
+  project and records its location. Use this command for existing projects,
+  including projects in the former `OpenCapture Projects` directory. If
+  you move or copy a registered project, loading that folder updates the
+  location for the same project ID.
+- Different project IDs need distinct names. OpenCapture compares names
+  without regard to case. If a name conflicts, dismiss the error with **OK**.
+  During Create, the form keeps your entries so you can change the name
+  and try again. During Load, the workspace keeps its current selection.
+
+To suggest a different parent at launch, pass `--projects DIRECTORY` to
+`opencapture serve` or set `OPENCAPTURE_PROJECT_ROOT`. The command-line
+option takes precedence. For a YAML capture, `validate` and `run` require
+an explicitly selected, existing destination root. See the
+[experiment YAML guide](./docs/experiment-yaml.md#destinations-and-saved-projects).
+
+### Files written by the capture host
+
+| Action | Files and directories |
+| --- | --- |
+| Install the wheel | Python installs OpenCapture, including the examples, in the selected Python environment. |
+| Start the server for the first time | The host creates `~/.opencapture/` with `manifest.json`, `profiles/`, `adapters/`, the bundled `adapters/cti/basler/` files, and the project registry and lock listed above. CTI installation uses a temporary directory under `adapters/cti/`. |
+| Start again | The host verifies the managed files and reuses the registry. State operations use `opencapture-state-<hash>.lock` in the operating system's temporary directory. Managed file replacements are staged as `.opencapture-temporary-*` inside app data. |
+| Open or cancel the project picker | Browsing leaves the registry and the selected parent directory unchanged. |
+| Create Project | The host stages the new project in a temporary `.create-*` directory under the selected parent, publishes the named project there, then returns it in the workspace. The registry and its SHA-256 manifest are updated during creation. |
+| Load Project | The host reads the selected project and updates the registry and manifest if its location or registered name has changed. |
+
+The project registry lock coordinates OpenCapture processes using the same
+user state. Device access uses a separate host lock, normally
+`opencapture-acquisition.lock` in the operating system's temporary directory.
+
+### Trying an example project
+
+The package includes `jet-experiment` and `wake-experiment` under
+`opencapture/samples/`. To find the samples in your installed copy, run
+this command in the Python environment where you installed OpenCapture.
+
+```sh
+python -c "from pathlib import Path; import opencapture; print(Path(opencapture.__file__).parent / 'samples')"
+```
+
+In your file manager, copy either whole example folder and paste it into
+a writable location on the capture host. Start `opencapture serve --demo`,
+choose **Projects → Load Project…**, and select the pasted folder. Your
+settings and captures will be saved in that copy.

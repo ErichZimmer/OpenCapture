@@ -1,8 +1,9 @@
 # Experiment YAML v2
 
-Run `opencapture validate experiment.yaml` on the capture host to print the
-resolved acquisition plan as JSON. Validation reads the experiment and its
-equipment profiles. It checks the destination without creating a dataset or
+Run `opencapture validate experiment.yaml --projects DIRECTORY` on the
+capture host to print the resolved acquisition plan as JSON. Supply the
+path to an existing capture directory. Validation reads the experiment
+and its equipment profiles. It checks the destination without creating a dataset or
 contacting a device. A validation error exits with status 2.
 
 The following experiment requests three A/B pairs from one Basler camera.
@@ -284,13 +285,12 @@ than 32 nesting levels, more than 8,192 nodes, and scalars longer than
 
 ## Destinations and saved projects
 
-The host authorizes the root. The CLI's `projects` root comes from
-`--projects DIRECTORY`, `OPENCAPTURE_PROJECT_ROOT`, or the existing
-`OpenCapture Projects` directory beside the resolved app-data directory,
-in that order. With the default app-data location this is
-`~/OpenCapture Projects`. Use an empty `folder`
-for the root itself or a slash-separated relative path to an existing,
-writable directory. The planner checks each component for traversal,
+For CLI validation and capture, authorize an existing, writable directory
+with `--projects DIRECTORY` or the `OPENCAPTURE_PROJECT_ROOT` environment
+variable. The command-line option takes precedence. This directory supplies
+the YAML destination root named `projects`. Use an empty `folder` for the
+root itself or a slash-separated relative path to an existing, writable
+directory beneath it. The planner checks each component for traversal,
 links and unsafe folder names. It checks directory identities to exclude
 `~/.opencapture` and its children even on filesystems with alternate
 spellings for the same directory. This includes Linux bind mounts and Windows
@@ -305,7 +305,7 @@ Both return a frozen `CapturePlan`. Whole-valued settings such as 5 Hz and
 to obtain a detached copy for the acquisition service or reporting.
 
 The project resolver checks the workspace project ID, positive integer
-revision, boolean `sampleFrames` field and all required workspace settings
+revision, and all required workspace settings
 in `project.json` before using the saved equipment. Both entry points use
 the workspace name rules, including support for Unicode names with internal
 nonbreaking spaces. The project keeps its assigned devices and profiles in
@@ -467,8 +467,8 @@ and optical duration, then inspect the requested TTL edges.
 ## Running a simulation
 
 `opencapture run experiment.yaml --simulate --projects DIRECTORY`
-records the experiment under its selected destination. Omit `--projects`
-to use the same root selection as `validate`. Set `save_tiffs: true` for
+records the experiment under its selected destination. You can also set
+`OPENCAPTURE_PROJECT_ROOT` and omit `--projects`. Set `save_tiffs: true` for
 a recorded run. Each assigned slot has a separate simulated camera stream.
 Free-run simulations use the programmed repetition frequency and A/B spacing
 on the same monotonic clock as the controller. The generated waveform

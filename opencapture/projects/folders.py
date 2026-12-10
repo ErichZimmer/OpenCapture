@@ -1,10 +1,8 @@
-import hashlib
 import json
 import os
 import re
 import stat
 import sys
-import tempfile
 import unicodedata
 from pathlib import Path, PureWindowsPath
 
@@ -22,7 +20,7 @@ def app_data_root():
 
 
 def default_project_root(state_root):
-    return state_root.parent / 'OpenCapture Projects'
+    return state_root.parent / 'PIV Experiments'
 
 
 def windows_extended_path(path):
@@ -384,7 +382,7 @@ def capture_destination(roots, root_id, relative):
     return destination
 
 
-def storage_lock(path):
+def storage_lock(path, *, persistent=False):
     try:
         metadata = path.lstat()
     except FileNotFoundError:
@@ -396,18 +394,7 @@ def storage_lock(path):
 
     # The parent is canonical. Keep the Windows lock file in place across unlocks
     # so an instance starting concurrently never has to resolve a delete-pending name.
-    return FileLock(path, timeout=5, preserve_lock_file=os.name == 'nt')
-
-
-def manifest_lock(folder):
-    # All capture roots that refer to this physical directory must share its manifest lock.
-    # Keeping locks in the host's temporary directory also permits listing a read-only project.
-    name = os.fsencode(os.path.normcase(str(folder)))
-    digest = hashlib.sha256(name).hexdigest()
-    filename = f'opencapture-project-{digest}.lock'
-    path = Path(tempfile.gettempdir()) / filename
-
-    return storage_lock(path)
+    return FileLock(path, timeout=5, preserve_lock_file=persistent or os.name == 'nt')
 
 
 def project_parent(root, value):
@@ -424,19 +411,18 @@ def project_parent(root, value):
         if ancestor.is_relative_to(root):
             raise ProjectError('Choose a parent folder outside an existing project.')
 
-        with manifest_lock(ancestor):
-            try:
-                with manifest.open('rb') as source:
-                    record = json.loads(source.read(1024 * 1024 + 1))
-            except FileNotFoundError:
-                continue
-            except (UnicodeError, ValueError, RecursionError):
-                continue
+        try:
+            with manifest.open('rb') as source:
+                record = json.loads(source.read(1024 * 1024 + 1))
+        except FileNotFoundError:
+            continue
+        except (UnicodeError, ValueError, RecursionError):
+            continue
 
         if (
             isinstance(record, dict)
             and record.get('schemaVersion') == 1
-            and 'sampleFrames' in record
+            and 'setupVersion' in record
             and 'id' in record
         ):
             raise ProjectError('Choose a parent folder outside an existing project.')
@@ -494,6 +480,8 @@ def browse_directory(root, body):
 def child_folders(root, relative):
     parent = choose_parent(root, relative)
     children = []
+    if parent == root and not root.exists():
+        return {'path': relative, 'folders': children}
 
     for child in parent.iterdir():
         try:
@@ -504,34 +492,3 @@ def child_folders(root, relative):
             continue
 
     return {'path': relative, 'folders': sorted(children, key=str.casefold)}
-
-
-def browsable_project_path(root, folder):
-    if folder.is_relative_to(root):
-        relative = folder.relative_to(root)
-        try:
-            for part in relative.parts:
-                folder_part(part)
-        except ProjectError:
-            return None
-        return relative.as_posix()
-    return None
-
-
-def project_directories(root):
-    for parent, children, files in os.walk(root):
-        folder = Path(parent)
-        if folder != root and 'project.json' in files:
-            children.clear()
-            yield folder
-            continue
-
-        allowed = []
-        for name in children:
-            try:
-                safe_child(folder, name)
-                allowed.append(name)
-            except (OSError, ProjectError):
-                continue
-
-        children[:] = allowed

@@ -11,6 +11,7 @@ from uuid import uuid4
 
 import yaml
 
+from tests.fixtures.projects import CATALOG
 from opencapture.__main__ import main
 from fixtures.assignments import assignment_request
 from fixtures.camera_bench import PatternCamera
@@ -22,7 +23,7 @@ from opencapture.adapters.synchronizer import SynchronizerAdapter
 from opencapture.app import create_app
 from opencapture.calibration.synchronizer import CalibrationSynchronizer
 from opencapture.experiment import project_experiment
-from opencapture.projects.store import SAMPLES, read_record
+from opencapture.projects.store import read_record
 from opencapture.user_state import UserState
 
 
@@ -350,7 +351,7 @@ class SynchronizerContractTests(unittest.TestCase):
             return_value=PatternCamera,
         ))
         url, workspace = self.create_project()
-        laser = read_record(SAMPLES / 'catalog.json')['laserProfiles'][0]
+        laser = read_record(CATALOG)['laserProfiles'][0]
         identifier = laser.pop('id')
         laser['oscillators'][1].update(
             lowPowerDelayUs=350.4,

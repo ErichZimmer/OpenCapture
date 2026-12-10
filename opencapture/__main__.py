@@ -24,7 +24,7 @@ from .calibration.hardware import hardware_rig_factory
 from .calibration.rig import HardwareCaptureRig
 from .experiment import load_experiment
 from .host import capture_lock_path
-from .projects.folders import app_data_root, default_project_root
+from .projects.folders import app_data_root
 from .projects.store import ROOT
 from .user_state import UserState
 from .validation import ProjectError
@@ -68,11 +68,9 @@ def main(argv=None):
 
     try:
         if args.command in ('validate', 'run'):
-            root = (
-                args.projects
-                or os.environ.get('OPENCAPTURE_PROJECT_ROOT')
-                or default_project_root(app_data_root())
-            )
+            root = args.projects or os.environ.get('OPENCAPTURE_PROJECT_ROOT')
+            if not root:
+                parser.error('Select a capture directory with --projects or OPENCAPTURE_PROJECT_ROOT.')
             roots = {ROOT['id']: root}
             plan = load_experiment(args.experiment, roots)
             if args.command == 'run':
@@ -250,7 +248,7 @@ def _serve_options(parser):
     parser.add_argument(
         '--demo',
         action='store_true',
-        help='use the sample workspace and simulated acquisition devices',
+        help='use simulated acquisition devices',
     )
     parser.add_argument('--port', type=int, default=5000, help='loopback HTTP port (default 5000)')
 

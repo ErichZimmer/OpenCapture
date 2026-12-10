@@ -21,6 +21,7 @@ import numpy as np
 import yaml
 from PIL import Image
 
+from tests.fixtures.projects import CATALOG
 from opencapture.acquisition import controller as acquisition
 from opencapture.acquisition.controller import (
     AcquisitionController,
@@ -33,7 +34,7 @@ from opencapture.adapters.genicam import GenTLStream
 from opencapture.calibration.service import CalibrationService
 from opencapture.dataset import RunDataset, open_dataset_input, read_frame
 from opencapture.experiment import load_experiment
-from opencapture.projects.store import SAMPLES, read_record
+from opencapture.projects.store import read_record
 from opencapture.validation import ProjectError
 from tests.fixtures.gentl_buffer import ImageBuffer
 from tests.test_experiment import experiment_document
@@ -1101,7 +1102,7 @@ class AcquisitionTests(unittest.TestCase):
         late.close()
 
     def test_flashlamp_pair_waits_for_light_after_last_ttl_edge(self):
-        laser = read_record(SAMPLES / 'catalog.json')['laserProfiles'][0]
+        laser = read_record(CATALOG)['laserProfiles'][0]
         laser['oscillators'][1]['qSwitchToLightDelayUs'] = 80
         self.document['synchronizer'].update(
             laser_profile=laser,
@@ -3440,7 +3441,7 @@ class AcquisitionTests(unittest.TestCase):
                 self.assertTrue(all(row['exposure_role'] == '' for row in rows))
 
     def test_stop_while_first_autocorrelation_pulse_is_still_active(self):
-        laser = read_record(SAMPLES / 'catalog.json')['laserProfiles'][0]
+        laser = read_record(CATALOG)['laserProfiles'][0]
         laser['oscillators'][0]['qSwitchWidthUs'] = 200_000
         laser['oscillators'][1]['qSwitchWidthUs'] = 1_000
         for oscillator in laser['oscillators']:

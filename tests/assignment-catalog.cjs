@@ -38,7 +38,7 @@ async function configureSmallCatalog(folder, host) {
 
     const archivedProfile = {...small, id: 'sync-archived', name: 'Retired OpenSync'};
     records.profiles.push(archivedProfile);
-    const catalog = await readRecord(path.join(__dirname, '../opencapture/samples/catalog.json'));
+    const catalog = await readRecord(path.join(__dirname, 'fixtures/catalog.json'));
     const second = catalog.cameraDevices[1];
     records.cameraDevices.push(second);
     project.cameras[0].slot = 'cam6';

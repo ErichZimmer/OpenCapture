@@ -14,12 +14,12 @@ from unittest.mock import mock_open, patch
 import yaml
 
 from opencapture import experiment
+from tests.fixtures.projects import CATALOG, JET_PROJECT, open_examples, simulated_app
 from opencapture.adapters.opensync import pulse_settings
-from opencapture.app import create_app
 from opencapture.experiment import MAX_YAML_BYTES, load_experiment, load_project_plan
 from opencapture.projects import folders as project_folders
 from opencapture.projects.folders import capture_destination
-from opencapture.projects.store import MAX_RECORD_BYTES, SAMPLES, read_record
+from opencapture.projects.store import MAX_RECORD_BYTES, read_record
 from opencapture.validation import ACQUISITION_DEFAULTS, ProjectError
 
 
@@ -153,7 +153,7 @@ class ExperimentTests(unittest.TestCase):
         capture = self.document['capture']
         capture.update(mode='single_exposure', repetition_frequency_hz=0.05)
         camera = self.document['cameras'][0]
-        profiles = read_record(SAMPLES / 'catalog.json')['cameraProfiles']
+        profiles = read_record(CATALOG)['cameraProfiles']
         for profile in profiles:
             camera['profile'] = profile
             maximum = profile['maxExposureUs']
@@ -185,7 +185,7 @@ class ExperimentTests(unittest.TestCase):
 
     def test_yaml_omitted_interframe_time_follows_capture_mode(self):
         camera = self.document['cameras'][0]
-        profiles = read_record(SAMPLES / 'catalog.json')['cameraProfiles']
+        profiles = read_record(CATALOG)['cameraProfiles']
         camera['profile'] = profiles[0]
         camera['exposure_us'] = 100
         capture = self.document['capture']
@@ -576,7 +576,7 @@ class ExperimentTests(unittest.TestCase):
         )
         self.document['synchronizer']['trigger'] = ['rising']
 
-        project = read_record(SAMPLES / 'project.json')
+        project = read_record(JET_PROJECT / 'project.json')
         self.document['image_layout'] = project['imageLayout']
         project.update(
             setupVersion=2,
@@ -688,7 +688,7 @@ class ExperimentTests(unittest.TestCase):
 
     def test_each_active_flashlamp_needs_a_distinct_pulse_per_sample(self):
         opensync = self.document['synchronizer']
-        laser = read_record(SAMPLES / 'catalog.json')['laserProfiles'][0]
+        laser = read_record(CATALOG)['laserProfiles'][0]
         opensync['laser_profile'] = laser
         opensync['outputs'] = [
             'flashlamp-1',
@@ -821,8 +821,8 @@ class ExperimentTests(unittest.TestCase):
             self.resolve()
 
     def test_project_snapshots_and_relative_profiles_resolve_identically(self):
-        project = read_record(SAMPLES / 'project.json')
-        catalog = read_record(SAMPLES / 'catalog.json')
+        project = read_record(JET_PROJECT / 'project.json')
+        catalog = read_record(CATALOG)
         saved = {
             'cameraDevices': catalog['cameraDevices'][:1],
             'cameraProfiles': catalog['cameraProfiles'][:1],
@@ -945,12 +945,12 @@ class ExperimentTests(unittest.TestCase):
     def write_camera_file(self, camera):
         directory = self.root / 'devices'
         directory.mkdir(exist_ok=True)
-        record = {**read_record(SAMPLES / 'devices' / 'cam0.json'), **camera}
+        record = {**read_record(JET_PROJECT / 'devices' / 'cam0.json'), **camera}
         path = directory / (camera['slot'] + '.json')
         path.write_text(json.dumps(record), encoding='utf-8')
 
     def write_v2_project(self, saved):
-        project = read_record(SAMPLES / 'project.json')
+        project = read_record(JET_PROJECT / 'project.json')
         project.update(
             setupVersion=2,
             setupRecords={**project['setupRecords'], **saved},
@@ -975,8 +975,7 @@ class ExperimentTests(unittest.TestCase):
             ('revision', None),
             ('revision', 0),
             ('revision', True),
-            ('sampleFrames', None),
-            ('sampleFrames', 1),
+            ('setupVersion', 1),
         )
         for field, value in invalid:
             with self.subTest(field=field, value=value):
@@ -992,14 +991,14 @@ class ExperimentTests(unittest.TestCase):
 
     def test_workspace_and_planner_require_valid_saved_settings(self):
         projects = self.root / 'projects'
-        app = create_app(
+        app = simulated_app(
             projects,
-            demo=True,
             profile_root=self.root / 'profiles',
         )
         client = app.test_client()
 
-        folder = projects / 'jet-experiment'
+        open_examples(client, projects, "jet-experiment")
+        folder = projects / "jet-experiment"
         manifest = folder / 'project.json'
         project = read_record(manifest)
         project['acquisition']['interframeUs'] = 100
@@ -1059,13 +1058,13 @@ class ExperimentTests(unittest.TestCase):
                     self.assertEqual(path.read_bytes(), before)
 
     def test_saved_discovery_ids_must_match_the_selected_equipment(self):
-        catalog = read_record(SAMPLES / 'catalog.json')
+        catalog = read_record(CATALOG)
 
         camera = catalog['cameraDevices'][0]
         sync = catalog['devices'][0]
         sync.update(id='opensync:SYNC001', serial='SYNC001')
 
-        project = read_record(SAMPLES / 'project.json')
+        project = read_record(JET_PROJECT / 'project.json')
         project.update(
             setupVersion=2,
             setupRecords={**project['setupRecords'], 'cameraDevices': [camera], 'devices': [sync]},
@@ -1105,7 +1104,7 @@ class ExperimentTests(unittest.TestCase):
             resolve_saved()
 
     def test_saved_project_requires_well_formed_unicode_in_profile_names(self):
-        profile = read_record(SAMPLES / 'catalog.json')['cameraProfiles'][0]
+        profile = read_record(CATALOG)['cameraProfiles'][0]
         destination = self.document['destination']
 
         profile['name'] = 'Camera \U0001f4f7'
@@ -1121,49 +1120,13 @@ class ExperimentTests(unittest.TestCase):
                     load_project_plan(self.root, self.roots, destination)
 
     def test_project_rejects_duplicate_equipment_ids(self):
-        catalog = read_record(SAMPLES / 'catalog.json')
+        catalog = read_record(CATALOG)
         for category in ('cameraDevices', 'cameraProfiles'):
             with self.subTest(category=category):
                 row = catalog[category][0]
                 self.write_v2_project({category: [row, row.copy()]})
                 with self.assertRaisesRegex(ProjectError, 'duplicate'):
                     load_project_plan(self.root, self.roots, self.document['destination'])
-
-    def test_embedded_project_under_a_linked_installation(self):
-        catalog = read_record(SAMPLES / 'catalog.json')
-        categories = (
-            'devices',
-            'profiles',
-            'cameraDevices',
-            'cameraProfiles',
-            'laserProfiles',
-        )
-        self.write_v2_project({key: catalog[key] for key in categories})
-        destination = self.document['destination']
-
-        # A noncanonical package path also exercises resolution on hosts
-        # where the test account cannot create a directory link.
-        samples = SAMPLES.resolve()
-        indirect = samples / '..' / samples.name
-        with patch.object(experiment, 'SAMPLES', indirect):
-            plan = load_project_plan(self.root, self.roots, destination)
-        self.assertEqual(plan.as_dict()['cameras'][0]['expected_frames'], 200)
-
-        with self.subTest(layout='directory link'):
-            linked = self.root / 'linked-samples'
-            if os.name == 'nt':
-                import _winapi
-
-                try:
-                    _winapi.CreateJunction(str(samples), str(linked))
-                except PermissionError as error:
-                    self.skipTest(f'Directory junction unavailable: {error}')
-            else:
-                linked.symlink_to(samples, target_is_directory=True)
-
-            with patch.object(experiment, 'SAMPLES', linked):
-                linked_plan = load_project_plan(self.root, self.roots, destination)
-            self.assertEqual(linked_plan, plan)
 
     def test_project_with_both_flashlamp_oscillators(self):
         self.write_v2_project({})
@@ -1377,7 +1340,7 @@ class ExperimentTests(unittest.TestCase):
                     load_project_plan(self.root, self.roots, destination)
 
     def test_saved_records_keep_their_one_mib_read_limit(self):
-        path = self.root / 'project.json'
+        path = self.root.resolve() / 'project.json'
         contents = b'{"name": "project"}'.ljust(MAX_RECORD_BYTES)
         path.write_bytes(contents)
         self.assertEqual(experiment._saved_record(path), {'name': 'project'})

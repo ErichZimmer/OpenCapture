@@ -18,6 +18,7 @@ import yaml
 from test_capture_adapters import SerialFixture
 from test_experiment import experiment_document
 
+from tests.fixtures.projects import CATALOG, open_examples, simulated_app
 from opencapture.__main__ import main
 from opencapture.acquisition.controller import AcquisitionController, StreamEvent
 from opencapture.acquisition.hardware import HardwareDevices
@@ -35,7 +36,8 @@ from opencapture.adapters.opensync import (
 from opencapture.app import create_app
 from opencapture.experiment import load_experiment
 from opencapture.host import capture_host_lock
-from opencapture.projects.store import SAMPLES, read_record
+from opencapture.projects.store import read_record
+from opencapture.user_state import UserState
 from opencapture.validation import ProjectError
 
 
@@ -367,7 +369,7 @@ class FiniteHardwareTests(unittest.TestCase):
 
         sync = self.document['synchronizer']
         sync['trigger'] = ['rising']
-        sync['laser_profile'] = read_record(SAMPLES / 'catalog.json')['laserProfiles'][0]
+        sync['laser_profile'] = read_record(CATALOG)['laserProfiles'][0]
         sync['outputs'] = [
             'flashlamp-1',
             'q-switch-1',
@@ -399,7 +401,7 @@ class FiniteHardwareTests(unittest.TestCase):
     def test_simulated_stop_before_flashlamp_lead_finishes(self):
         self.document['capture']['interframe_us'] = 700
         sync = self.document['synchronizer']
-        sync['laser_profile'] = read_record(SAMPLES / 'catalog.json')['laserProfiles'][0]
+        sync['laser_profile'] = read_record(CATALOG)['laserProfiles'][0]
         sync['outputs'] = [
             'flashlamp-1',
             'q-switch-1',
@@ -626,7 +628,8 @@ class FiniteHardwareTests(unittest.TestCase):
             'capture_lock': self.root / 'host.lock',
         }
         projects = self.root / 'projects'
-        demo = create_app(projects, demo=True, **options).test_client()
+        demo = simulated_app(projects, **options).test_client()
+        open_examples(demo, projects, "jet-experiment")
         url = '/api/projects/jet-experiment'
         workspace = demo.get(url).get_json()
         folder = Path(workspace['projectPath'])
@@ -670,7 +673,12 @@ class FiniteHardwareTests(unittest.TestCase):
             'opensync': sync_module, 'genicam': camera_module,
         }.__getitem__
         inventory = DeviceInventory(options['capture_lock'], registry)
-        client = create_app(projects, inventory=inventory, **options).test_client()
+        client = create_app(
+            projects,
+            inventory=inventory,
+            user_state=UserState(projects / ".host"),
+            **options,
+        ).test_client()
         body = {'revision': saved['project']['revision']}
         return client, url, body, catalog, definitions, registry
 
@@ -813,11 +821,10 @@ class FiniteHardwareTests(unittest.TestCase):
             return [pico | {'firmware': f'scan-{scanner.scan.call_count}'}], []
 
         scanner.scan.side_effect = scan
-        capture = create_app(
+        capture = simulated_app(
             self.root / 'projects',
             profile_root=self.root / 'profiles',
             capture_lock=self.root / 'host.lock',
-            demo=True,
         ).test_client()
         with patch('opencapture.adapters.discovery.DISCOVERY_TIMEOUT', 0.1):
             try:

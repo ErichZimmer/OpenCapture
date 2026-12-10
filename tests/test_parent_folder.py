@@ -9,8 +9,10 @@ from unittest.mock import Mock, patch
 
 from filelock import Timeout
 
+from tests.fixtures.projects import JET_PROJECT
 from opencapture.app import create_app
-from opencapture.projects.store import SAMPLES, write_record
+from opencapture.projects.store import write_record
+from opencapture.user_state import UserState
 
 
 class ParentFolderTests(unittest.TestCase):
@@ -19,6 +21,7 @@ class ParentFolderTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.base = Path(temporary.name).resolve()
         self.root = self.base / "Default"
+        self.state = UserState(self.base / ".opencapture")
         self.lab = self.base / "Lab Ω"
         self.lab.mkdir()
         self.home = self.base / "Operator home"
@@ -28,10 +31,16 @@ class ParentFolderTests(unittest.TestCase):
         self.client = self.client_for(self.root)
         self.draft = {"name": "Flow A", "parent": str(self.lab), "creationId": "e6581f41-297d-4f4f-a07e-3bfd03dda36d"}
 
-    def client_for(self, root):
-        return create_app(root, profile_root=self.base / "profiles", inventory=self.inventory).test_client()
+    def client_for(self, root, state=None):
+        return create_app(
+            root,
+            profile_root=self.base / "profiles",
+            inventory=self.inventory,
+            user_state=state or self.state,
+        ).test_client()
 
     def test_directory_browser_navigates_outside_root_and_lists_only_directories(self):
+        self.root.mkdir(exist_ok=True)
         (self.base / "instrument.txt").touch()
         endpoint = "/api/folders/browse"
         initial = self.client.post(endpoint, json={"path": str(self.root)}).get_json()
@@ -65,8 +74,10 @@ class ParentFolderTests(unittest.TestCase):
         self.assertFalse((self.root / self.draft["name"]).exists())
         self.assertEqual(restarted.post("/api/projects", json={"name": "Flow A", "parent": str(self.lab)}).status_code, 409)
         self.assertEqual(restarted.post("/api/projects", json={"name": "Nested", "parent": str(folder / "images")}).status_code, 422)
-        with patch("opencapture.projects.folders.manifest_lock", side_effect=Timeout("busy project")):
-            busy = restarted.post("/api/projects", json={"name": "Nested", "parent": str(folder / "images")})
+        with patch.object(
+            self.state, 'project_locations', side_effect=Timeout('busy registry'),
+        ):
+            busy = self.client.post("/api/projects", json={"name": "Busy"})
             self.assertEqual(busy.status_code, 503)
         self.assertFalse((folder / "images" / "Nested").exists())
 
@@ -85,12 +96,11 @@ class ParentFolderTests(unittest.TestCase):
             self.assertEqual(json.load(source)["revision"], 2)
 
     def test_index_failure_and_disconnected_external_folder(self):
-        def cannot_save_location(path, value):
-            if path.name == ".project-locations.json":
-                raise OSError("location index write failed")
-            write_record(path, value)
-
-        with patch("opencapture.projects.store.write_record", side_effect=cannot_save_location):
+        with patch.object(
+            self.state,
+            'save_project_locations',
+            side_effect=OSError('location index write failed'),
+        ):
             with self.assertLogs("opencapture.app", level="ERROR"):
                 self.assertEqual(self.client.post("/api/projects", json=self.draft).status_code, 500)
         self.assertEqual(list(self.lab.iterdir()), [])
@@ -104,7 +114,7 @@ class ParentFolderTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/projects", json=self.draft).status_code, 200)
 
     def test_open_an_existing_directory_and_reopen_after_a_move(self):
-        source = self.client_for(self.lab)
+        source = self.client_for(self.lab, UserState(self.base / "second-host"))
         created = source.post("/api/projects", json={"name": "External project"}).get_json()
         folder = Path(created["projectPath"])
         identifier = created["project"]["id"]
@@ -118,11 +128,41 @@ class ParentFolderTests(unittest.TestCase):
 
         duplicate = self.root / "Independent copy"
         shutil.copytree(folder, duplicate)
-        self.assertEqual(self.client.post("/api/projects/open", json={"path": str(duplicate)}).status_code, 409)
-        folder.rename(self.lab / "Moved elsewhere")
+        original = (folder / "project.json").read_bytes()
         opened = self.client.post("/api/projects/open", json={"path": str(duplicate)})
         self.assertEqual(opened.status_code, 200, opened.get_json())
         self.assertEqual(self.client_for(self.root).get(url).get_json()["projectPath"], str(duplicate))
+        self.assertEqual((folder / "project.json").read_bytes(), original)
+        self.assertEqual((duplicate / "project.json").read_bytes(), original)
+        self.assertEqual(self.state.project_locations(), {
+            identifier: {'name': 'External project', 'path': str(duplicate)},
+        })
+
+    def test_duplicate_registered_names_conflict_across_parents_and_actions(self):
+        first = self.client.post('/api/projects', json=self.draft).get_json()
+        other = {'name': 'Other', 'parent': str(self.lab)}
+        created = self.client.post('/api/projects', json=other).get_json()
+        url = '/api/projects/' + created['project']['id'] + '/settings'
+        folder = Path(created['projectPath'])
+        manifest = folder / 'project.json'
+        before = manifest.read_bytes()
+        locations = self.state.project_locations()
+        duplicate = {'name': self.draft['name'].swapcase()}
+
+        response = self.client.post('/api/projects', json=duplicate)
+        self.assertEqual(response.status_code, 409)
+        response = self.client.put(url, json={'revision': 1, 'settings': duplicate})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(manifest.read_bytes(), before)
+
+        copy_path = self.base / 'Unregistered copy'
+        shutil.copytree(first['projectPath'], copy_path)
+        record = {**first['project'], 'id': 'different-id', **duplicate}
+        write_record(copy_path / 'project.json', record)
+        response = self.client.post('/api/projects/open', json={'path': str(copy_path)})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(self.state.project_locations(), locations)
+        self.state.verify()
 
     def test_open_rejects_an_unrecognized_directory_without_registering_it(self):
         manifest = self.lab / "project.json"
@@ -134,12 +174,12 @@ class ParentFolderTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 409)
                 self.assertIn("does not appear to be an OpenCapture project", response.get_json()["error"])
                 self.assertIn(str(self.lab), response.get_json()["error"])
-                self.assertFalse((self.root / ".project-locations.json").exists())
+                self.assertEqual(self.state.project_locations(), {})
 
     def test_open_portable_project_with_an_unknown_camera_model(self):
-        shutil.copytree(SAMPLES / 'devices', self.lab / 'devices')
+        shutil.copytree(JET_PROJECT / 'devices', self.lab / 'devices')
         catalog = self.lab / 'project.json'
-        records = json.loads((SAMPLES / 'project.json').read_bytes())
+        records = json.loads((JET_PROJECT / 'project.json').read_bytes())
         camera = records['setupRecords']['cameraDevices'][0]
         camera.update(model=None, defaultProfileId=None)
         write_record(catalog, records)

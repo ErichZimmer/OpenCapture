@@ -1,0 +1,161 @@
+{
+  "schemaVersion": 1,
+  "id": "jet-experiment",
+  "revision": 1,
+  "name": "Jet experiment",
+  "projectType": "Planar",
+  "imageLayout": "Single folder",
+  "timeZone": "America/Chicago",
+  "experimentId": "",
+  "operator": "",
+  "notes": "Synthetic particle-image pair with faster horizontal motion near the jet centerline. The calibration image is a synthetic dot grid.",
+  "cameras": [
+    {
+      "deviceId": "gentl-cti:demo:fixture.cti:USB3:40192001:Basler:40192001",
+      "profileId": "camera-a2a1920-160umbas",
+      "slot": "cam0"
+    }
+  ],
+  "synchronizer": {
+    "deviceId": "opensync:SYNC001",
+    "profileId": "sync-standard",
+    "laserProfileId": "demo-flashlamp",
+    "outputs": [
+      "flashlamp-1",
+      "q-switch-1",
+      "flashlamp-2",
+      "q-switch-2",
+      "camera-0",
+      "unassigned",
+      "unassigned",
+      "unassigned"
+    ],
+    "trigger": "disabled",
+    "gate": "disabled",
+    "registrations": [
+      {
+        "deviceId": "opensync:SYNC001",
+        "profileId": "sync-standard"
+      },
+      {
+        "deviceId": "opensync:SYNC002",
+        "profileId": "sync-standard"
+      }
+    ]
+  },
+  "setupVersion": 2,
+  "acquisition": {
+    "interframeUs": 500,
+    "diodePulseDurationUs": null,
+    "pulseEnergyPercent": 25,
+    "sampleCount": 100,
+    "triggerMode": "free",
+    "repetitionFrequencyHz": 1,
+    "triggerSkips": 0,
+    "triggerDelayUs": 0,
+    "warmUpTriggers": 0,
+    "mode": "double_exposure_ab",
+    "start": "software",
+    "onOvertrigger": "stop",
+    "keepIncompleteCapture": false,
+    "saveTiffs": true,
+    "sendLive": false
+  },
+  "setupRecords": {
+    "devices": [
+      {
+        "id": "opensync:SYNC001",
+        "name": "OpenSync",
+        "port": "COM7",
+        "serial": "SYNC001",
+        "adapter": "opensync"
+      },
+      {
+        "id": "opensync:SYNC002",
+        "name": "OpenSync spare",
+        "port": "COM9",
+        "serial": "SYNC002",
+        "adapter": "opensync"
+      }
+    ],
+    "profiles": [
+      {
+        "id": "sync-standard",
+        "name": "OpenSync",
+        "adapter": "opensync",
+        "outputChannels": 8,
+        "externalTrigger": true,
+        "externalGate": true
+      }
+    ],
+    "laserProfiles": [
+      {
+        "id": "demo-flashlamp",
+        "name": "Simulated flashlamp",
+        "kind": "flashlamp",
+        "minSeparationUs": 10,
+        "maxSeparationUs": null,
+        "oscillators": [
+          {
+            "flashlampWidthUs": 30,
+            "qSwitchWidthUs": 30,
+            "fullPowerDelayUs": 135,
+            "lowPowerDelayUs": 350
+          },
+          {
+            "flashlampWidthUs": 30,
+            "qSwitchWidthUs": 30,
+            "fullPowerDelayUs": 135,
+            "lowPowerDelayUs": 350
+          }
+        ],
+        "minFrequencyHz": 1,
+        "fundamentalFrequencyHz": 15
+      }
+    ],
+    "cameraDevices": [
+      {
+        "id": "gentl-cti:demo:fixture.cti:USB3:40192001:Basler:40192001",
+        "name": "Basler a2A1920-160umBAS",
+        "serial": "40192001",
+        "connection": "USB3",
+        "port": "Port 7",
+        "defaultProfileId": "camera-a2a1920-160umbas",
+        "model": "a2A1920-160umBAS",
+        "vendor": "Basler",
+        "adapter": "genicam"
+      }
+    ],
+    "cameraProfiles": [
+      {
+        "id": "camera-a2a1920-160umbas",
+        "name": "a2A1920-160umBAS",
+        "bitDepths": [
+          "Mono8",
+          "Mono12"
+        ],
+        "minGainDb": 0,
+        "maxGainDb": 48,
+        "sensorBinning": true,
+        "adapter": "genicam",
+        "triggerInput": 1,
+        "triggerTtlWidthUs": 100,
+        "triggerDelayUs": 17,
+        "minExposureUs": 100,
+        "maxExposureUs": 1000000,
+        "defaultExposureUs": 300,
+        "pivShutter": false,
+        "timingByDepth": {
+          "Mono8": {
+            "minInterframeUs": 65,
+            "maxFrameRateHz": 160
+          },
+          "Mono12": {
+            "minInterframeUs": 130,
+            "maxFrameRateHz": 80
+          }
+        }
+      }
+    ]
+  }
+}

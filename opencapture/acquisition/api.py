@@ -222,14 +222,6 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
     apply_guard = threading.Lock()
     pending_apply = None
 
-    def plan_profiles():
-        library = projects.library.read()
-        # The unedited demo workspace uses its local camera catalog.
-        if demo and library['revision'] == 1:
-            library['cameraProfiles'] = []
-
-        return library
-
     def device_factory(plan):
         if demo:
             return SimulatedDevices
@@ -262,9 +254,10 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
     def requested_timing(project):
         # capture_project also creates the output folder. Inspection only
         # needs the manifest lock and the same saved setup and profiles.
-        with projects.lock, projects._locked_folder(project) as folder:
+        with projects.lock:
+            folder = projects._folder(project)
             saved, catalog = projects._project_data(project, folder)
-            library = plan_profiles()
+            library = projects.library.read()
             document = project_experiment(
                 folder,
                 destination=None,
@@ -304,7 +297,7 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
         body = payload()
         object_fields(body, ('revision', 'start'), ('revision',))
         with projects.capture_project(project, body['revision']) as folder:
-            library = plan_profiles()
+            library = projects.library.read()
             plan = load_project_plan(
                 folder,
                 {'projects': folder},
@@ -426,7 +419,7 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
         scratch = None
         with projects.capture_project(project, body['revision']) as folder:
             try:
-                library = plan_profiles()
+                library = projects.library.read()
                 if focusing:
                     scratch = tempfile.TemporaryDirectory(prefix='opencapture-focus-')
                     roots = {'projects': Path(scratch.name)}

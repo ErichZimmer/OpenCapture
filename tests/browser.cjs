@@ -171,6 +171,7 @@ async function verifyInputCapabilities(page) {
         await profile.waitFor({state: 'detached'});
 
         await openMenuCommand(page, 'Devices', 'Assign Synchronizers…');
+        await edge.waitFor();
         for (const [control, enabled] of [
             [edge, trigger],
             [triggerVoltage, trigger],
@@ -346,7 +347,7 @@ async function verifyInterframeControl(page) {
             exact: true
         }
     );
-    assert.equal(await interframe.inputValue(), '100');
+    assert.equal(await interframe.inputValue(), '500');
     await interframe.fill('75');
     const start = page.getByRole('button', {name: 'Start Capture', exact: true});
     const result = page.locator('html-import.oc-result');

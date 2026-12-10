@@ -1,18 +1,12 @@
-import json
 import unittest
 from dataclasses import replace
-from pathlib import Path
 
+from tests.fixtures.projects import CATALOG, JET_PROJECT
 from opencapture.acquisition.camera import ResolvedCamera
 from opencapture.profiles.definitions import parse_profile_record
 from opencapture.projects.assignments import catalog_index, read_synchronizer_assignment
+from opencapture.projects.store import read_record
 from opencapture.validation import ProjectError
-
-SAMPLES = Path(__file__).resolve().parents[1] / 'opencapture' / 'samples'
-
-
-def sample(name):
-    return json.loads((SAMPLES / name).read_bytes())
 
 
 class DomainRecordTests(unittest.TestCase):
@@ -21,7 +15,7 @@ class DomainRecordTests(unittest.TestCase):
             alias='cam0',
             serial='12345',
             profile=parse_profile_record(
-                'cameraProfiles', sample('catalog.json')['cameraProfiles'][0],
+                'cameraProfiles', read_record(CATALOG)['cameraProfiles'][0],
             ),
             pixel_format='Mono12',
             exposure_us=100,
@@ -54,7 +48,7 @@ class DomainRecordTests(unittest.TestCase):
         self.assertEqual(reopened.profile.trigger_input, 0)
 
     def test_profiles_reject_adapter_display_names(self):
-        catalog = sample('catalog.json')
+        catalog = read_record(CATALOG)
         for category, name in (
             ('cameraProfiles', 'GenICam'),
             ('profiles', 'OpenSync'),
@@ -65,7 +59,7 @@ class DomainRecordTests(unittest.TestCase):
                     parse_profile_record(category, record)
 
     def test_invalid_camera_widths_are_rejected(self):
-        record = sample('catalog.json')['cameraProfiles'][0]
+        record = read_record(CATALOG)['cameraProfiles'][0]
         for width in (None, 0, -1, True, '1', float('nan'), float('inf')):
             with self.subTest(width=width):
                 record['triggerTtlWidthUs'] = width
@@ -137,8 +131,8 @@ class DomainRecordTests(unittest.TestCase):
         self.assertEqual(reopened, profile)
 
     def test_invalid_signal_settings_are_rejected_at_assignment(self):
-        sync = sample('project.json')['synchronizer']
-        ids = catalog_index(sample('catalog.json'))
+        sync = read_record(JET_PROJECT / 'project.json')['synchronizer']
+        ids = catalog_index(read_record(CATALOG))
         for field, values in (
             ('outputLevels', ['TTL']),
             ('outputLevels', ['5 V'] * 8),
@@ -153,8 +147,8 @@ class DomainRecordTests(unittest.TestCase):
                     read_synchronizer_assignment({**sync, field: values}, ids)
 
     def test_scalar_routing_round_trip_rejects_channel_lists(self):
-        project = sample('project.json')
-        catalog = sample('catalog.json')
+        project = read_record(JET_PROJECT / 'project.json')
+        catalog = read_record(CATALOG)
         sync = project['synchronizer']
         ids = catalog_index(catalog)
         single = read_synchronizer_assignment(sync, ids)

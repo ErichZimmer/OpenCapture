@@ -1,6 +1,7 @@
 import copy
 import json
 import os
+import shutil
 import tempfile
 import unittest
 from contextlib import nullcontext
@@ -10,12 +11,14 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from fixtures.assignments import assignment_request
+from tests.fixtures.projects import JET_PROJECT, open_examples
 from opencapture.adapters.discovery import DeviceInventory, scan_genicam
 from opencapture.adapters.opensync import scan_opensync
 from opencapture.app import create_app
 from opencapture.experiment import resolve_acquisition
 from opencapture.profiles.library import ProfileLibrary
 from opencapture.projects.store import ProjectStore
+from opencapture.user_state import UserState
 from opencapture.validation import ProjectError
 from tests.test_experiment import experiment_document
 
@@ -25,6 +28,7 @@ class SetupTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name)
+        self.enterContext(patch.object(Path, "home", return_value=self.base))
         self.detected = {"devices": [], "cameraDevices": [], "issues": []}
         self.inventory = Mock()
         self.inventory.latest = self.detected
@@ -141,7 +145,7 @@ class SetupTests(unittest.TestCase):
             os.environ.pop("OPENCAPTURE_PROFILE_ROOT", None)
             client = create_app(inventory=self.inventory).test_client()
             library = self.ok(client.get("/api/projects"))
-            self.assertEqual(Path(library["root"]["path"]), home / "OpenCapture Projects")
+            self.assertEqual(Path(library["root"]["path"]), home / "PIV Experiments")
             self.assertTrue((state / "manifest.json").is_file())
             self.assertTrue((state / "profiles" / "camera-a2a1920-160umbas.json").is_file())
             self.assertTrue((state / "adapters" / "genicam.py").is_file())
@@ -153,7 +157,7 @@ class SetupTests(unittest.TestCase):
             self.assertIsNone(sync['minExternalRateHz'])
 
             created = self.ok(client.post("/api/projects", json={"name": "Installed capture"}))
-            self.assertEqual(Path(created["projectPath"]), home / "OpenCapture Projects" / "Installed capture")
+            self.assertEqual(Path(created["projectPath"]), home / "PIV Experiments" / "Installed capture")
             restarted = create_app(inventory=self.inventory).test_client()
             reopened = self.ok(restarted.get("/api/projects/" + created["project"]["id"]))
             self.assertEqual(reopened["project"], created["project"])
@@ -162,6 +166,38 @@ class SetupTests(unittest.TestCase):
             os.environ["OPENCAPTURE_PROJECT_ROOT"] = str(override)
             client = create_app(inventory=self.inventory).test_client()
             self.assertEqual(Path(self.ok(client.get("/api/projects"))["root"]["path"]), override)
+
+    def test_fresh_launch_and_restart_only_initialize_app_data(self):
+        home = self.base / 'new operator'
+        home.mkdir()
+        root = home / 'PIV Experiments'
+        self.enterContext(patch.object(Path, 'home', return_value=home))
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop('OPENCAPTURE_PROJECT_ROOT', None)
+        os.environ.pop('OPENCAPTURE_PROFILE_ROOT', None)
+
+        for demo in (False, True):
+            with self.subTest(demo=demo):
+                client = create_app(demo=demo, inventory=self.inventory).test_client()
+                listing = self.ok(client.get('/api/projects'))
+                self.assertEqual(Path(listing['root']['path']), root)
+                self.assertEqual(listing['projects'], [])
+                self.assertIsNone(listing['defaultId'])
+                self.assertEqual(list(home.iterdir()), [home / '.opencapture'])
+
+        created = self.ok(client.post('/api/projects', json={'name': 'First'}))
+        self.assertEqual(Path(created['projectPath']), root / 'First')
+        self.assertEqual(created['project']['setupRecords'], {})
+        self.assertEqual(created['project']['cameras'], [])
+        self.assertEqual(created['project']['synchronizer']['registrations'], [])
+
+        copied = root / 'Jet experiment'
+        shutil.copytree(JET_PROJECT, copied)
+        restarted = create_app(inventory=self.inventory).test_client()
+        projects = self.ok(restarted.get('/api/projects'))['projects']
+        self.assertEqual([row['name'] for row in projects], ['First'])
+        selected = self.ok(restarted.post('/api/projects/open', json={'path': str(copied)}))
+        self.assertEqual(selected['project']['id'], 'jet-experiment')
 
     def test_shipped_profiles_and_basler_model_matching(self):
         models = ['acA2500-60um', 'a2A1920-160umBAS', 'Unconfigured camera']
@@ -238,6 +274,7 @@ class SetupTests(unittest.TestCase):
             demo=True,
         )
         client = app.test_client()
+        open_examples(client, self.base / 'demo', 'jet-experiment')
         library = self.ok(client.get('/api/profiles'))
         for identifier in ('laser-evergreen', 'laser-openlds'):
             response = client.delete(
@@ -257,7 +294,7 @@ class SetupTests(unittest.TestCase):
     def test_empty_host_named_folders_real_tree_notes_and_retry(self):
         self.assertEqual(self.ok(self.client.get("/api/projects"))["projects"], [])
         root = self.base / "projects"
-        (root / "Lab 2").mkdir()
+        (root / "Lab 2").mkdir(parents=True)
         self.assertEqual(self.ok(self.client.get("/api/folders"))["folders"], ["Lab 2"])
         data = {"name": "Jet run", "parent": "Lab 2", "imageLayout": "Per camera", "notes": "plate A",
                 "creationId": "c4a18cbf-b649-41aa-9dce-c571bb0b18e2"}
@@ -412,7 +449,12 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), original)
 
     def test_editing_a_returned_workspace_cannot_change_another_projects_routing_choices(self):
-        store = ProjectStore(self.base / "projects", ProfileLibrary(self.base / "profiles"), self.inventory)
+        store = ProjectStore(
+            self.base / "projects",
+            ProfileLibrary(self.base / "profiles"),
+            self.inventory,
+            user_state=UserState(self.base / ".opencapture"),
+        )
         first, _ = store.create({"name": "First"})
         second, _ = store.create({"name": "Second"})
         first["opensync"]["outputFunctions"].clear()
@@ -433,8 +475,8 @@ class SetupTests(unittest.TestCase):
         self.assertEqual((legacy.parent / 'project.json').read_bytes(), before)
 
     def test_manufacturer_qualifies_serial_across_discovered_assignments(self):
-        create_app(self.base / "legacy", profile_root=self.base / "profiles", demo=True)
         legacy = create_app(self.base / "legacy", profile_root=self.base / "profiles", inventory=self.inventory).test_client()
+        open_examples(legacy, self.base / "legacy", "jet-experiment")
         other = {"id": "gentl-cti:bench:fixture.cti:USB3:40192001:Other:40192001", "vendor": "Other", "serial": "40192001", "model": "Camera",
                  "name": "Other Camera", "connection": "USB3", "port": "USB", "connected": True}
         self.detected["cameraDevices"] = [other]

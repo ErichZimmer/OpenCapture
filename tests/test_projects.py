@@ -6,14 +6,14 @@ import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from functools import partial
 from pathlib import Path
 from unittest import mock
 
+from tests.fixtures.assignments import assignment_request
+from tests.fixtures.projects import open_examples, simulated_app
 from opencapture.adapters.discovery import DeviceInventory
 from opencapture.app import create_app as application_factory
-
-create_app = partial(application_factory, demo=True)
+from opencapture.user_state import UserState
 
 
 class ProjectAPITests(unittest.TestCase):
@@ -24,8 +24,9 @@ class ProjectAPITests(unittest.TestCase):
         self.enterContext(mock.patch.dict(os.environ))
         os.environ.pop('OPENCAPTURE_PROFILE_ROOT', None)
 
-        self.app = create_app(self.root)
+        self.app = simulated_app(self.root)
         self.client = self.app.test_client()
+        open_examples(self.client, self.root, "jet-experiment", "wake-experiment")
         self.url = "/api/projects/jet-experiment"
         self.folder = self.root / "jet-experiment"
 
@@ -59,7 +60,7 @@ class ProjectAPITests(unittest.TestCase):
         self.assertEqual(saved["synchronizer"], assignment)
         self.assertEqual(saved["revision"], project["revision"] + 1)
 
-        restarted = create_app(self.root).test_client()
+        restarted = simulated_app(self.root).test_client()
         self.assertEqual(restarted.get(self.url).get_json()["project"], saved)
         self.assertEqual(json.loads((self.folder / "project.json").read_text("utf-8")), saved)
         self.assertFalse((self.folder / "opensync.json").exists())
@@ -72,10 +73,10 @@ class ProjectAPITests(unittest.TestCase):
         project_url = "/api/projects/" + original["id"]
         edited = self.client.put(project_url + "/settings", json={"revision": 1, "settings": {"notes": "later edit"}})
         self.assertEqual(edited.status_code, 200)
-        project_file = self.root / original["id"] / "project.json"
+        project_file = Path(created.get_json()["projectPath"]) / "project.json"
         saved_bytes = project_file.read_bytes()
 
-        restarted = create_app(self.root).test_client()
+        restarted = simulated_app(self.root).test_client()
         retry = restarted.post("/api/projects", json={
             "notes": "first", "name": " Flow test ", "creationId": intent["creationId"],
         })
@@ -96,7 +97,7 @@ class ProjectAPITests(unittest.TestCase):
                 self.assertEqual(response.status_code, 422)
 
     def test_concurrent_creation_retries_publish_one_folder(self):
-        second = create_app(self.root)
+        second = simulated_app(self.root)
         intent = {"creationId": "c4a18cbf-b649-41aa-9dce-c571bb0b18e2", "name": "Concurrent project"}
         start = threading.Barrier(2)
 
@@ -110,7 +111,7 @@ class ProjectAPITests(unittest.TestCase):
             first, retry = list(pool.map(submit, (self.app, second)))
         self.assertEqual({first[0], retry[0]}, {200, 201})
         self.assertEqual(first[1], retry[1])
-        self.assertEqual(len(list(self.root.glob("p-*"))), 1)
+        self.assertTrue((self.root / intent["name"] / "project.json").is_file())
 
     def test_missing_acquisition_rejects_save_without_rewriting(self):
         path = self.folder / 'project.json'
@@ -147,6 +148,7 @@ class ProjectAPITests(unittest.TestCase):
             self.root,
             profile_root=self.root / '.profiles',
             inventory=inventory,
+            user_state=UserState(self.root / ".host"),
         ).test_client()
         self.assertIsNone(inventory.latest)
 
@@ -166,7 +168,7 @@ class ProjectAPITests(unittest.TestCase):
         self.assertEqual(current, {})
         self.assertEqual(other.read_bytes(), original)
 
-        restarted = create_app(self.root).test_client()
+        restarted = simulated_app(self.root).test_client()
         reopened = restarted.get(url).get_json()['project']
         self.assertEqual(reopened['acquisition'], settings)
 
@@ -177,7 +179,7 @@ class ProjectAPITests(unittest.TestCase):
         path.write_text(json.dumps(project), encoding='utf-8')
         original = path.read_bytes()
 
-        restarted = create_app(self.root).test_client()
+        restarted = simulated_app(self.root).test_client()
         loaded = restarted.get(self.url)
         self.assertEqual(loaded.status_code, 200)
         self.assertEqual(loaded.get_json()['project'], project)
@@ -265,14 +267,15 @@ class ProjectAPITests(unittest.TestCase):
         self.assertEqual((self.folder / "project.json").read_bytes(), original)
 
     def test_registering_sample_device_and_assigning_it_is_one_save(self):
-        project = self.client.get(self.url).get_json()["project"]
-        assignment = project["synchronizer"]
+        workspace = self.client.get(self.url + "/devices").get_json()
+        project = workspace["project"]
+        assignment = copy.deepcopy(project["synchronizer"])
         assignment["registrations"].append({"deviceId": "opensync:SYNC003", "profileId": "sync-standard"})
         assignment.update(deviceId="opensync:SYNC003", profileId="sync-standard")
 
-        saved = self.client.put(self.url + "/synchronizer", json={
-            "revision": project["revision"], "synchronizer": assignment,
-        })
+        saved = self.client.put(self.url + "/synchronizer", json=assignment_request(
+            workspace, "synchronizer", assignment,
+        ))
         self.assertEqual(saved.status_code, 200)
         self.assertEqual(self.client.get(self.url).get_json()["project"]["synchronizer"], assignment)
 
@@ -300,7 +303,7 @@ class ProjectAPITests(unittest.TestCase):
 
         cleared = save(revision, None, [])
         self.assertEqual(cleared.status_code, 200)
-        reopened = create_app(self.root).test_client().get(self.url).get_json()["project"]
+        reopened = simulated_app(self.root).test_client().get(self.url).get_json()["project"]
         self.assertEqual(reopened["synchronizer"], {**original, "deviceId": None, "registrations": []})
         self.assertEqual(reopened["cameras"], project["cameras"])
 
@@ -335,7 +338,7 @@ class ProjectAPITests(unittest.TestCase):
             response = self.client.get("/api/projects")
             self.assertEqual(response.status_code, 200)
             projects = {project["id"]: project["name"] for project in response.get_json()["projects"]}
-            self.assertEqual(projects["jet-experiment"], "jet-experiment")
+            self.assertNotIn("jet-experiment", projects)
             self.assertEqual(projects["wake-experiment"], "Wake experiment")
             self.assertEqual(self.client.get("/api/projects/wake-experiment").status_code, 200)
 
@@ -347,6 +350,7 @@ class ProjectAPITests(unittest.TestCase):
     def test_full_record_byte_limit_rejects_update_and_accepts_exact_limit(self):
         path = self.folder / "project.json"
         project = json.loads(path.read_text("utf-8"))
+        project["notes"] = ""
         project["extension"] = ""
         base = json.dumps(project, ensure_ascii=False, indent=2) + "\n"
         limit = 1024 * 1024
@@ -430,6 +434,15 @@ class ProjectAPITests(unittest.TestCase):
     def test_large_valid_assignment_round_trips_and_oversized_http_body_is_rejected(self):
         project_path = self.folder / "project.json"
         project = json.loads(project_path.read_bytes())
+        library = self.client.get('/api/profiles').get_json()
+        sync = library['profiles'][0].copy()
+        profile_id = sync.pop('id')
+        sync['outputChannels'] = 256
+        updated = self.client.put(
+            '/api/profiles/profiles/' + profile_id,
+            json={'revision': library['revision'], 'profile': sync},
+        )
+        self.assertEqual(updated.status_code, 200, updated.get_json())
         project['setupRecords']['profiles'][0]['outputChannels'] = 256
         project['synchronizer']['outputs'] = ['camera-0'] * 256
         project_path.write_text(json.dumps(project, indent=2), encoding="utf-8")
@@ -445,7 +458,7 @@ class ProjectAPITests(unittest.TestCase):
         self.assertEqual(result.status_code, 200)
         self.assertEqual(result.get_json()["project"]["synchronizer"], assignment)
 
-        restarted = create_app(self.root).test_client()
+        restarted = simulated_app(self.root).test_client()
         persisted = restarted.get(self.url).get_json()["project"]
         self.assertEqual(persisted["synchronizer"], assignment)
         wire = json.dumps({"revision": persisted["revision"], "synchronizer": assignment}).encode("utf-8")
@@ -507,10 +520,10 @@ class ProjectAPITests(unittest.TestCase):
                 response, _ = self.streamed_request("POST", "/api/projects", body, media_type)
                 self.assertEqual(response.status_code, status)
                 self.assertTrue(response.get_json()["error"])
-        self.assertEqual(list(self.root.glob("p-*")), [])
+        self.assertEqual(len(self.client.get("/api/projects").get_json()["projects"]), 2)
 
     def test_concurrent_edits_across_instances_require_current_revision(self):
-        other = create_app(self.root)
+        other = simulated_app(self.root)
         revision = self.client.get(self.url).get_json()["project"]["revision"]
         gate = threading.Barrier(2)
 
@@ -545,12 +558,12 @@ class ProjectAPITests(unittest.TestCase):
     def test_image_layout_is_chosen_only_when_creating_a_project(self):
         for layout, other in (("Single folder", "Per camera"), ("Per camera", "Single folder")):
             with self.subTest(layout=layout):
-                created = self.client.post("/api/projects", json={"name": "Layout test", "imageLayout": layout})
+                created = self.client.post("/api/projects", json={"name": "Layout " + layout, "imageLayout": layout})
                 self.assertEqual(created.status_code, 201)
                 project = created.get_json()["project"]
                 self.assertEqual(project["imageLayout"], layout)
                 url = "/api/projects/" + project["id"]
-                path = self.root / project["id"] / "project.json"
+                path = Path(created.get_json()["projectPath"]) / "project.json"
                 original = path.read_bytes()
 
                 rejected = self.client.put(url + "/settings", json={
@@ -576,11 +589,13 @@ class ProjectAPITests(unittest.TestCase):
         self.assertEqual(created.status_code, 201)
         project = created.get_json()["project"]
         url = "/api/projects/" + project["id"]
-        self.assertFalse(project["sampleFrames"])
+        self.assertFalse(project["cameras"])
+        self.assertFalse(project["setupRecords"])
         self.assertIsNone(project["synchronizer"]["deviceId"])
-        self.assertFalse((self.root / project["id"] / "opensync.json").exists())
+        self.assertFalse((Path(created.get_json()["projectPath"]) / "opensync.json").exists())
         self.assertEqual(project["notes"], "First line\nSecond line")
-        self.assertIn({"id": project["id"], "name": project["name"]}, self.client.get("/api/projects").get_json()["projects"])
+        projects = self.client.get("/api/projects").get_json()["projects"]
+        self.assertIn(project["id"], [row["id"] for row in projects])
 
         updated = self.client.put(url + "/settings", json={
             "revision": project["revision"], "settings": {"name": "New title", "projectType": "Stereo"},
@@ -594,9 +609,12 @@ class ProjectAPITests(unittest.TestCase):
             {"deviceId": "gentl-cti:demo:fixture.cti:USB3:40192002:Basler:40192002", "profileId": "camera-a2a1920-160umbas", "slot": "cam1"},
             {"deviceId": "gentl-cti:demo:fixture.cti:USB3:40192007:Basler:40192007", "profileId": "camera-a2a1920-160umbas", "slot": "cam7"},
         ]
-        saved = self.client.put(url + "/cameras", json={"revision": renamed["revision"], "cameras": cameras})
+        workspace = self.client.get(url + "/devices").get_json()
+        saved = self.client.put(url + "/cameras", json=assignment_request(
+            workspace, "cameras", cameras,
+        ))
         self.assertEqual(saved.status_code, 200)
-        new_client = create_app(self.root).test_client()
+        new_client = simulated_app(self.root).test_client()
         self.assertEqual(new_client.get(url).get_json()["project"]["cameras"], cameras)
 
         duplicate = copy.deepcopy(cameras)
@@ -635,7 +653,7 @@ class ProjectAPITests(unittest.TestCase):
             alias.symlink_to(outside, target_is_directory=True)
 
         response = self.client.get("/api/projects/alias")
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 404)
         self.assertNotIn("opensync", response.get_json())
         listing = self.client.get("/api/projects").get_json()["projects"]
         self.assertNotIn("alias", {project["id"] for project in listing})

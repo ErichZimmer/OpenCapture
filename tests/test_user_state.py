@@ -108,6 +108,14 @@ class UserStateTests(unittest.TestCase):
         self.assertEqual(self.file_for(state.manifest(), "logs/previous.log").read_bytes(), b"archived app log")
         self.assertEqual(state.verify(), self.starter_file_count + 1)
 
+    def test_registry_files_verify_while_a_project_operation_holds_the_lock(self):
+        state = UserState(self.root)
+        with state.project_registry_lock():
+            manifest = state.manifest()
+            self.file_for(manifest, 'projects/locations.json')
+            self.assertIn('projects/locks/registry.lock', manifest['files'])
+            self.assertEqual(state.verify(), len(manifest['files']))
+
     def test_projects_cannot_use_the_app_data_directory(self):
         state = UserState(self.root)
         inventory = Mock()
@@ -118,7 +126,8 @@ class UserStateTests(unittest.TestCase):
         client = app.test_client()
         self.assertEqual(client.post("/api/projects", json={"name": "Private", "parent": str(self.root)}).status_code, 403)
         self.assertEqual(client.post("/api/projects/open", json={"path": str(self.root / "profiles")}).status_code, 403)
-        self.assertEqual(state.verify(), self.starter_file_count)
+        self.assertEqual(state.project_locations(), {})
+        self.assertEqual(state.verify(), len(state.manifest()["files"]))
 
     def test_project_files_in_app_data_are_rejected_before_the_tree_is_sealed(self):
         project = self.root / ".archived" / "run" / "project.json"
@@ -302,7 +311,8 @@ class UserStateTests(unittest.TestCase):
             app = create_app(self.home / "projects", profile_root=override, capture_lock=self.home / "capture.lock")
         client = app.test_client()
         self.assertEqual(client.get("/api/profiles").get_json(), expected)
-        self.assertEqual(state.manifest(), manifest)
+        self.assertEqual(state.manifest()["adapters"], manifest["adapters"])
+        manifest = state.manifest()
         with patch("opencapture.adapters.discovery.scan_genicam", return_value=([], [])):
             inventory = client.get("/api/adapters?refresh=1").get_json()
             self.assertEqual([item["id"] for item in inventory["devices"]], ["opensync:bench"])
@@ -321,6 +331,7 @@ class UserStateTests(unittest.TestCase):
         state = UserState(self.root)
         app = create_app(self.home / 'projects', user_state=state)
         client = app.test_client()
+        initial_file_count = state.verify()
         library = '/api/adapters/library'
         picker = '/api/folders/pick'
         source = self.home / 'bench-sync.py'
@@ -373,7 +384,7 @@ class UserStateTests(unittest.TestCase):
         self.assertTrue(file.startswith('adapters/bench-synchronizer-'))
         installed = self.file_for(manifest, file)
         self.assertEqual(installed.read_bytes(), source.read_bytes())
-        self.assertEqual(state.verify(), self.starter_file_count + 1)
+        self.assertEqual(state.verify(), initial_file_count + 1)
         self.assertEqual(
             manifest['adapterDetails'][identifier],
             {'name': 'Bench Synchronizer'},
@@ -390,7 +401,7 @@ class UserStateTests(unittest.TestCase):
         response = client.put(url, json=renamed)
         self.assertEqual(response.status_code, 200, response.get_json())
         self.assertFalse(installed.exists())
-        self.assertEqual(state.verify(), self.starter_file_count + 1)
+        self.assertEqual(state.verify(), initial_file_count + 1)
 
     def test_profiles_keep_registered_adapter_ids_across_renames(self):
         state = UserState(self.root)

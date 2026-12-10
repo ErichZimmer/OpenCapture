@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const {createHash, randomUUID} = require('node:crypto');
+const {cp, mkdir, mkdtemp, readFile, writeFile} = require('node:fs/promises');
 const path = require('node:path');
 const {chromium} = require('playwright');
 
@@ -760,20 +761,29 @@ async function verifySharpnessStopAfterReload(page, focus, projectUrl) {
     await focus.waitFor({state: 'detached'});
 }
 
-async function verifyRestoredFocusCamera(page) {
-    await page.getByRole('button', {name: 'Devices', exact: true}).click();
-    await page.getByRole('menuitem', {name: 'Assign Cameras…'}).click();
-    const cameras = page.locator('html-import.oc-cameras');
-    await cameras.getByLabel('Project slot for 40192002').selectOption('cam3');
-    await cameras.getByRole('button', {name: 'Save Assignments'}).click();
-    await cameras.waitFor({state: 'detached'});
+async function verifyRestoredFocusCamera(page, example, root) {
+    const directory = await mkdtemp(path.join(root, 'two-camera-'));
+    await cp(example, directory, {recursive: true});
+    const manifest = path.join(directory, 'project.json');
+    const project = JSON.parse(await readFile(manifest, 'utf8'));
+    const catalog = require('./fixtures/catalog.json');
+    const device = catalog.cameraDevices[1];
+    const assignment = {...project.cameras[0], slot: 'cam3', deviceId: device.id};
+    project.id = 'p-' + randomUUID().replaceAll('-', '');
+    project.name = 'Two-camera sharpness ' + project.id;
+    project.setupRecords.cameraDevices.push(device);
+    project.cameras.push(assignment);
+    project.synchronizer.outputs[5] = 'camera-3';
 
-    await page.getByRole('button', {name: 'Devices', exact: true}).click();
-    await page.getByRole('menuitem', {name: 'Assign Synchronizers…'}).click();
-    const sync = page.locator('html-import.oc-sync');
-    await sync.getByLabel('Channel 6 function').selectOption('camera-3');
-    await sync.getByRole('button', {name: 'Save Assignment', exact: true}).click();
-    await sync.waitFor({state: 'detached'});
+    const devices = path.join(directory, 'devices');
+    const first = JSON.parse(await readFile(path.join(devices, 'cam0.json'), 'utf8'));
+    await writeFile(path.join(devices, 'cam3.json'), JSON.stringify({...first, ...assignment}));
+    await writeFile(manifest, JSON.stringify(project));
+    const opened = await page.request.post(new URL('/api/projects/open', page.url()).href, {
+        data: {path: directory}
+    });
+    assert.equal(opened.status(), 200, await opened.text());
+    await page.goto(new URL('/?project=' + project.id, page.url()).href);
 
     await page.getByRole('button', {name: 'Utilities', exact: true}).click();
     await page.getByRole('menuitem', {name: 'Sharpness', exact: true}).click();
@@ -852,7 +862,7 @@ async function verifyTiming(page, origin) {
     }
 
     const pulses = timing.pulse_params;
-    assert.deepEqual(pulses.channel_5.data, [0, 1e-6, 365e-6, 366e-6]);
+    assert.deepEqual(pulses.channel_5.data, [0, 100e-6, 365e-6, 465e-6]);
     assert.deepEqual(pulses.channel_2.data, [299.5e-6, 329.5e-6]);
     assert.deepEqual(pulses.channel_4.data, [399.5e-6, 429.5e-6]);
 
@@ -904,7 +914,7 @@ async function verifyTiming(page, origin) {
     assert.ok(destroyed);
 }
 
-async function verifyInstalledWorkspace(url) {
+async function verifyInstalledWorkspace(url, example) {
     const target = new URL(url);
     assert.equal(target.hostname, '127.0.0.1');
     const browser = await chromium.launch({
@@ -915,6 +925,16 @@ async function verifyInstalledWorkspace(url) {
     try {
         const context = await browser.newContext();
         const page = await context.newPage();
+        const listing = await (await page.request.get(target.origin + '/api/projects')).json();
+        assert.equal(listing.demo, true);
+        await mkdir(listing.root.path, {recursive: true});
+        const directory = await mkdtemp(path.join(listing.root.path, 'installed-capture-'));
+        await cp(example, directory, {recursive: true});
+        const registered = await page.request.post(target.origin + '/api/projects/open', {
+            data: {path: directory}
+        });
+        assert.equal(registered.status(), 200, await registered.text());
+        target.searchParams.set('project', (await registered.json()).project.id);
         await page.goto(target.href);
         await page.waitForFunction(function loadedDemo() {
             return document.title === 'Jet experiment · OpenCapture';
@@ -1002,14 +1022,15 @@ async function verifyInstalledWorkspace(url) {
         await page.getByRole('menuitem', {name: 'Sharpness', exact: true}).click();
         await verifyEarlyFocusCloseAfterReload(page, focus);
         await verifySharpnessStopAfterReload(page, focus, projectUrl);
-        await verifyRestoredFocusCamera(page);
+        await verifyRestoredFocusCamera(page, example, listing.root.path);
         console.log(dataset);
     } finally {
         await browser.close();
     }
 }
 
-verifyInstalledWorkspace(process.argv[2]).catch(function reportFailure(error) {
+const example = process.argv[3] ?? path.join(__dirname, '../opencapture/samples/jet-experiment');
+verifyInstalledWorkspace(process.argv[2], example).catch(function reportFailure(error) {
     console.error(error);
     process.exitCode = 1;
 });

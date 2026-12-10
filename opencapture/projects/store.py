@@ -7,11 +7,7 @@ import re
 import tempfile
 import uuid
 from contextlib import ExitStack, contextmanager
-from copy import deepcopy
-from itertools import chain
 from pathlib import Path
-
-from filelock import Timeout
 
 from ..validation import (
     ACQUISITION_DEFAULTS,
@@ -41,19 +37,13 @@ from .assignments import (
     workspace_catalog,
 )
 from .folders import (
-    browsable_project_path,
     host_directory,
-    manifest_lock,
     outside_state,
-    project_directories,
     project_parent,
     safe_child,
-    storage_lock,
 )
 
-SAMPLES = Path(__file__).resolve().parents[1] / 'samples'
 ROOT = {'id': 'projects', 'name': 'Capture projects'}
-DEFAULT_PROJECT = 'jet-experiment'
 DATA_FOLDERS = ('images', 'calibration', 'calibration_history')
 MAX_RECORD_BYTES = 1024 * 1024
 STATE_TEMP_PREFIX = '.opencapture-temporary-'
@@ -93,7 +83,6 @@ def check_project_manifest(project, folder, identifier=None):
         or (identifier is not None and project_id != identifier)
         or type(revision) is not int
         or revision < 1
-        or type(project.get('sampleFrames')) is not bool
     ):
         raise ProjectError(message, 409)
 
@@ -104,10 +93,6 @@ def check_project_manifest(project, folder, identifier=None):
     settings = settings_changes(values)
     if values['imageLayout'] != settings['imageLayout']:
         raise ProjectError('Choose a supported image layout.', 409)
-
-
-def project_lock(root):
-    return storage_lock(root / '.opencapture.lock')
 
 
 def finite_number(text):
@@ -286,134 +271,71 @@ def _workspace_record(workspace):
 
 
 class ProjectStore:
-    def __init__(self, root, library, inventory=None, *, demo=False, state_root=None):
-        self.state_root = state_root
+    def __init__(self, root, library, inventory=None, *, user_state, demo=False):
+        self.state = user_state
+        self.state_root = self.state.root
         self.library = library
         self.inventory = inventory
         self.demo = demo
 
-        self.root = outside_state(root, state_root)
-        self.root.mkdir(parents=True, exist_ok=True)
-        self.lock = project_lock(self.root)
+        self.root = outside_state(root, self.state_root)
+        self.lock = self.state.project_registry_lock()
 
-        self.default_definitions = read_record(SAMPLES / 'catalog.json')
-        with self.lock:
-            if not demo:
-                return
-            for identifier, name in (
-                (DEFAULT_PROJECT, 'Jet experiment'),
-                ('wake-experiment', 'Wake experiment'),
-            ):
-                folder = self.root / identifier
-                if not folder.exists() and not folder.is_symlink():
-                    self._create(identifier, {'name': name}, sample_frames=True)
+    def _registered_folder(self, identifier, entry):
+        folder = outside_state(entry['path'], self.state_root)
+        record = read_record(contained_path(folder, 'project.json'))
+        if not isinstance(record, dict) or record.get('id') != identifier:
+            raise ProjectError('The registered project is unavailable.', 404)
+        return folder
 
     def _folder(self, identifier):
-        if not valid_folder_id(identifier):
-            raise ProjectError('Unknown project.', 404)
-
-        matches = [
-            entry for entry, record in self._locations(identifier) if record['id'] == identifier
-        ]
-
-        if len(matches) > 1:
-            raise ProjectError('Two project folders have the same project ID.', 409)
-        if matches:
-            return matches[0]
-
-        folder = contained_path(self.root, identifier)
-        if self.demo and folder.is_dir():
-            return folder
+        if valid_folder_id(identifier):
+            entry = self._saved_locations().get(identifier)
+            if entry:
+                return self._registered_folder(identifier, entry)
 
         raise ProjectError('Unknown project or unavailable project folder.', 404)
 
     def _saved_locations(self):
-        index = contained_path(self.root, '.project-locations.json')
-        locations = read_record(index) if index.exists() else {}
-
-        message = 'Invalid saved project locations.'
+        locations = self.state.project_locations()
         if not isinstance(locations, dict):
-            raise ProjectError(message, 409)
+            raise ProjectError('Invalid saved project locations.', 409)
 
-        for key, path in locations.items():
+        for identifier, entry in locations.items():
             if (
-                not valid_folder_id(key)
-                or not isinstance(path, str)
-                or '\x00' in path
-                or not Path(path).is_absolute()
+                not valid_folder_id(identifier)
+                or not isinstance(entry, dict)
+                or not isinstance(entry.get('name'), str)
+                or not isinstance(entry.get('path'), str)
+                or not Path(entry['path']).is_absolute()
             ):
-                raise ProjectError(message, 409)
+                raise ProjectError('Invalid saved project locations.', 409)
 
         return locations
 
-    @contextmanager
-    def _locked_folder(self, identifier):
-        folder = self._folder(identifier)
-        with manifest_lock(folder):
-            yield folder
-
-    def _locations(self, identifier=None):
-        local = ((None, folder) for folder in project_directories(self.root))
-        linked = (
-            (key, Path(path))
-            for key, path in self._saved_locations().items()
-            if identifier is None or key == identifier
-        )
-        seen = set()
-
-        for expected, folder in chain(local, linked):
-            try:
-                folder = outside_state(folder, self.state_root)
-                if folder in seen:
-                    continue
-
-                with manifest_lock(folder):
-                    manifest = contained_path(folder, 'project.json')
-                    record = read_record(manifest)
-
-                if (
-                    isinstance(record, dict)
-                    and isinstance(record.get('id'), str)
-                    and valid_folder_id(record['id'])
-                    and (expected is None or expected == record['id'])
-                ):
-                    seen.add(folder)
-                    yield folder, record
-            except Timeout:
-                raise
-            except (OSError, ProjectError, RuntimeError) as error:
-                if (
-                    self.demo
-                    and expected is None
-                    and folder.parent == self.root
-                    and valid_folder_id(folder.name)
-                    and getattr(error, 'status', None) != 403
-                ):
-                    yield folder, {'id': folder.name, 'name': folder.name}
+    @staticmethod
+    def _check_name(locations, identifier, name):
+        for key, entry in locations.items():
+            if key != identifier and entry['name'].casefold() == name.casefold():
+                message = f'A project named "{name}" is already registered.'
+                raise ProjectError(message, 409)
 
     def list_projects(self):
         projects = []
-        live_ids = set()
-
         with self.lock:
-            for folder, record in self._locations():
-                entry = {'id': record['id'], 'name': record.get('name', folder.name)}
-                relative = browsable_project_path(self.root, folder)
-                if relative is None:
-                    entry['projectPath'] = str(folder)
-                elif not self.demo or relative != record['id']:
-                    entry['folder'] = relative
+            for identifier, entry in self._saved_locations().items():
+                try:
+                    folder = self._registered_folder(identifier, entry)
+                except (OSError, ProjectError):
+                    continue
+                projects.append({
+                    'id': identifier,
+                    'name': entry['name'],
+                    'projectPath': str(folder),
+                })
 
-                if record.get('setupVersion') == 2:
-                    live_ids.add(record['id'])
-                projects.append(entry)
-
-        projects.sort(key=lambda entry: str(entry['name']).casefold())
-
-        if self.demo:
-            initial = DEFAULT_PROJECT
-        else:
-            initial = next((entry['id'] for entry in projects if entry['id'] in live_ids), None)
+        projects.sort(key=lambda entry: entry['name'].casefold())
+        initial = projects[0]['id'] if projects else None
 
         return {
             'projects': projects,
@@ -430,7 +352,7 @@ class ProjectStore:
         project = read_record(manifest)
         try:
             check_project_manifest(project, folder, identifier)
-            stored = project_catalog(deepcopy(self.default_definitions), project)
+            stored = project_catalog(project)
             ids = catalog_index(stored)
 
             acquisition_settings(project['acquisition'])
@@ -457,13 +379,11 @@ class ProjectStore:
             raise ProjectError(message, error.status) from error
 
         library = self.library.read()
-        if self.demo:
-            inventory = {**self.default_definitions, 'issues': []}
-        elif inventory is None:
-            inventory = self.inventory.snapshot()
+        if inventory is None:
+            inventory = self._discover_inventory()
 
         catalog, issues = workspace_catalog(
-            stored, project, library, inventory, self.demo,
+            stored, project, library, inventory,
         )
         laser_id = project['synchronizer'].laser_profile_id
         assigned_laser = next(
@@ -483,16 +403,23 @@ class ProjectStore:
 
         return workspace, catalog_index(catalog)
 
+    def _discover_inventory(self, *, refresh=False):
+        if self.inventory is None:
+            return self._cached_inventory()
+
+        return self.inventory.snapshot(refresh=refresh)
+
     def _cached_inventory(self):
         # snapshot() starts discovery when the cache is empty.
         latest = getattr(self.inventory, 'latest', None)
-        if not self.demo and isinstance(latest, dict):
+        if isinstance(latest, dict):
             return latest
 
         return {'devices': [], 'cameraDevices': [], 'issues': []}
 
     def load(self, identifier, *, discover=False):
-        with self.lock, self._locked_folder(identifier) as folder:
+        with self.lock:
+            folder = self._folder(identifier)
             inventory = None if discover else self._cached_inventory()
             workspace, _ = self._records(
                 identifier,
@@ -503,6 +430,10 @@ class ProjectStore:
         return _workspace_record(workspace)
 
     def parent(self, value):
+        suggested = isinstance(value, str) and (not value or Path(value) == self.root)
+        if suggested and not self.root.exists():
+            return outside_state(self.root, self.state_root)
+
         folder = project_parent(self.root, value)
 
         return outside_state(folder, self.state_root)
@@ -515,29 +446,16 @@ class ProjectStore:
         folder = outside_state(requested, self.state_root)
 
         with self.lock:
-            with manifest_lock(folder):
-                workspace, _ = self._records(None, folder)
-
+            workspace, _ = self._records(None, folder)
             identifier = workspace['project']['id']
-            known = False
-            for other, record in self._locations(identifier):
-                if record['id'] != identifier:
-                    continue
-                if other != folder:
-                    message = f'Another project directory already has this project ID: {other}'
-                    raise ProjectError(message, 409)
-                known = True
-
+            name = workspace['project']['name']
             locations = self._saved_locations()
-            previous = locations.get(identifier)
-            if not known or (previous and Path(previous) != folder):
-                # A project explicitly reopened after a move may now be discoverable under the default root.
-                if known:
-                    del locations[identifier]
-                else:
-                    locations[identifier] = str(folder)
-                index = contained_path(self.root, '.project-locations.json')
-                write_record(index, locations)
+            self._check_name(locations, identifier, name)
+
+            entry = {'name': name, 'path': str(folder)}
+            if entry != locations.get(identifier):
+                locations[identifier] = entry
+                self.state.save_project_locations(locations)
 
         return _workspace_record(workspace)
 
@@ -574,7 +492,8 @@ class ProjectStore:
 
     @contextmanager
     def capture_project(self, identifier, revision):
-        with self.lock, self._locked_folder(identifier) as folder:
+        with self.lock:
+            folder = self._folder(identifier)
             project, _ = self._project_data(identifier, folder)
             if type(revision) is not int or revision != project['revision']:
                 raise ProjectError('Project changed. Reload before starting capture.', 409)
@@ -583,54 +502,44 @@ class ProjectStore:
             yield folder
 
     def _publish(self, stage, destination, identifier):
-        if browsable_project_path(self.root, destination) is not None:
-            stage.rename(destination)
-            return
-
-        # Persist the location before publishing the completed project.
-        index = contained_path(self.root, '.project-locations.json')
         locations = self._saved_locations()
-        write_record(index, {**locations, identifier: str(destination)})
+        entry = {'name': destination.name, 'path': str(destination)}
+        self.state.save_project_locations({**locations, identifier: entry})
 
         try:
             stage.rename(destination)
         except OSError:
-            write_record(index, locations)
+            self.state.save_project_locations(locations)
             raise
 
-    def _create(self, identifier, settings, sample_frames=False, destination=None):
-        project = read_record(SAMPLES / 'project.json')
-        project.update(settings)
-        project.update(
-            id=identifier,
-            revision=1,
-            sampleFrames=sample_frames,
-            acquisition=ACQUISITION_DEFAULTS.copy(),
-        )
+    def _create(self, identifier, settings, destination):
+        project = {
+            'schemaVersion': 1,
+            'setupVersion': 2,
+            'id': identifier,
+            'revision': 1,
+            'projectType': 'Planar',
+            'imageLayout': 'Single folder',
+            'timeZone': 'America/Chicago',
+            'experimentId': '',
+            'operator': '',
+            'notes': '',
+            'acquisition': ACQUISITION_DEFAULTS.copy(),
+            'setupRecords': {},
+            'cameras': [],
+            'synchronizer': SynchronizerAssignment().as_record(),
+            **settings,
+        }
+        self.library.read()
 
-        if not sample_frames:
-            project['setupRecords'] = {}
-            project['cameras'] = []
-            project['synchronizer'] = SynchronizerAssignment().as_record()
-            self.library.read()
-
-        destination = destination or self.root / identifier
-
-        with tempfile.TemporaryDirectory(dir=destination.parent, prefix='.create-') as staging:
+        with tempfile.TemporaryDirectory(
+            dir=destination.parent,
+            prefix='.create-',
+        ) as staging:
             stage = Path(staging)
-
-            if not sample_frames:
-                (stage / 'images').mkdir()
-                (stage / 'calibration').mkdir()
-
+            (stage / 'images').mkdir()
+            (stage / 'calibration').mkdir()
             write_record(stage / 'project.json', project)
-
-            if sample_frames:
-                (stage / 'devices').mkdir()
-                for camera in project['cameras']:
-                    path = stage / 'devices' / (camera['slot'] + '.json')
-                    write_record(path, read_record(SAMPLES / 'devices' / path.name))
-
             self._publish(stage, destination, identifier)
 
         return self.load(identifier, discover=True)
@@ -657,9 +566,16 @@ class ProjectStore:
         fingerprint = hashlib.sha256(encoded).hexdigest()
 
         with self.lock:
-            exists = any(data['id'] == identifier for _, data in self._locations(identifier))
-            if exists:
-                workspace = self.load(identifier, discover=True)
+            locations = self._saved_locations()
+            self._check_name(locations, identifier, changes['name'])
+            if identifier in locations:
+                try:
+                    workspace = self.load(identifier, discover=True)
+                except ProjectError as error:
+                    if error.status != 404:
+                        raise
+                    message = 'This draft already created a project that is unavailable.'
+                    raise ProjectError(message, 409) from error
                 if workspace['project'].get('creationFingerprint') != fingerprint:
                     name = workspace['project']['name']
                     message = (
@@ -672,19 +588,13 @@ class ProjectStore:
                 return workspace, False
 
             # Store the request fingerprint with the project so a retry can find it.
-            destination = (
-                self.root / identifier
-                if self.demo and 'parent' not in body
-                else safe_child(parent, changes['name'])
-            )
-            recorded = self._saved_locations().get(identifier)
-            if recorded and Path(recorded) != destination:
-                message = 'This draft already belongs to a project in another folder.'
-                raise ProjectError(message, 409)
+            destination = safe_child(parent, changes['name'])
             if destination.exists():
                 message = 'A folder with this project name already exists in the selected parent.'
                 raise ProjectError(message, 409)
 
+            if parent == self.root:
+                parent.mkdir(parents=True, exist_ok=True)
             settings = {**changes, 'creationFingerprint': fingerprint}
             workspace = self._create(identifier, settings, destination=destination)
 
@@ -703,7 +613,8 @@ class ProjectStore:
             raise ProjectError('A valid project revision is required.')
 
         # The selected directory can also be opened by an instance with a different capture root.
-        with self.lock, self._locked_folder(identifier) as folder:
+        with self.lock:
+            folder = self._folder(identifier)
             inventory = None
             if section in ('acquisition', 'roi'):
                 inventory = self._cached_inventory()
@@ -737,6 +648,9 @@ class ProjectStore:
                     and requested_layout != project['imageLayout']
                 ):
                     raise ProjectError('Image layout can only be set when creating a project.')
+                if 'name' in settings:
+                    locations = self._saved_locations()
+                    self._check_name(locations, identifier, settings['name'])
                 project.update(settings)
             elif section == 'acquisition':
                 profile_id = project['synchronizer'].profile_id
@@ -811,6 +725,11 @@ class ProjectStore:
             with ExitStack() as rollback:
                 if after != before:
                     write_camera_files(folder, before, after, rollback)
+                if section == 'settings' and 'name' in settings:
+                    entry = {'name': settings['name'], 'path': str(folder)}
+                    if locations[identifier] != entry:
+                        self.state.save_project_locations({**locations, identifier: entry})
+                        rollback.callback(self.state.save_project_locations, locations)
                 write_record(path, project_record(project))
                 rollback.pop_all()
 
@@ -829,8 +748,8 @@ class ProjectStore:
             raise ProjectError('Selected device identities must be an object.')
 
         new_selections = selected.keys() - current_devices
-        if new_selections and not self.demo:
-            inventory = self.inventory.snapshot(refresh=True)
+        if new_selections:
+            inventory = self._discover_inventory(refresh=True)
             fresh, fresh_ids = self._records(
                 identifier, folder, inventory=inventory,
             )
@@ -867,7 +786,7 @@ class ProjectStore:
             previous = project['cameras']
 
         requested = {row.device_id for row in assigned}
-        if not self.demo and requested - current_devices - new_selections:
+        if requested - current_devices - new_selections:
             message = 'Refresh and select each newly assigned device.'
             raise ProjectError(message, 409)
 

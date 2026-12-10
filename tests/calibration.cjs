@@ -36,9 +36,20 @@ test('calibration preview, timed and triggered groups, review, removal and confi
     );
 
     const projectUrl = host.url + '/api/projects/jet-experiment';
-    const current = (await (await page.request.get(projectUrl)).json()).project;
+    const discovered = await (await page.request.get(projectUrl + '/devices')).json();
+    const current = discovered.project;
     const cameras = [...current.cameras, {deviceId: 'gentl-cti:demo:fixture.cti:USB3:40192002:Basler:40192002', profileId: 'camera-a2a1920-160umbas', slot: 'cam1'}];
-    const updated = await page.request.put(projectUrl + '/cameras', {data: {revision: current.revision, cameras}});
+    const id = cameras[1].deviceId;
+    const peer = discovered.opensync.cameraDevices.find(function isPeer(device) {
+        return device.id === id;
+    });
+    const updated = await page.request.put(projectUrl + '/cameras', {
+        data: {
+            revision: current.revision,
+            cameras,
+            selectedIdentities: {[id]: peer.selectionIdentity}
+        }
+    });
     assert.ok(updated.ok());
     const workspace = await updated.json();
     const configured = await page.request.put(
