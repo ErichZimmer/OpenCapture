@@ -81,7 +81,7 @@
                 {{ menu('Devices', [('cameras','Assign Cameras…',''), ('synchronizer','Assign Synchronizers…',''), ('device-discovery','Discovery Details…','')]) }}
                 {{ menu('Profiles', [('camera-profiles','Camera Profiles…',''), ('sync-profiles','Synchronizer Profiles…',''), ('laser-profiles','Laser Profiles…','')]) }}
                 {{ menu('Adapters', [('manage-adapters','Manage Adapters…','')]) }}
-                {{ menu('Utilities', [('sharpness','Sharpness',''), ('timing','Visualize Timing',''), ('sample-result','View sample result…','')]) }}
+                {{ menu('Utilities', [('sharpness','Sharpness',''), ('timing','Visualize Timing','')]) }}
                 {{ menu('Preferences', [
                     ('frame-label', 'Show frame filename', ''),
                     ('continue-on-frame-fault', 'Continue after frame count faults', ''),
@@ -178,7 +178,7 @@
                     </select></label>
                     <button class="ws-secondary" type="button" id="capture-save" title="Save project settings without sending to devices">Save</button>
                     <button class="ws-secondary" type="button" id="capture-apply" title="Saves settings to project.json and sends timing to the synchronizer without starting acquisition. Shows which commands were accepted or rejected.">Send</button>
-                    <button class="ws-primary" type="button" id="sample-result-button">Start Capture</button>
+                    <button class="ws-primary" type="button" id="capture-start-stop">Start Capture</button>
                 </div>
             </footer>
         </form>

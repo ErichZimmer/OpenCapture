@@ -191,13 +191,9 @@
 .oc-oscillators tbody th { font-weight: 500; }
 p.oc-message { margin: 4px 0 6px; color: #344457; }
 .oc-error .oc-message { white-space: pre-line; overflow-wrap: anywhere; }
-.oc-error, .oc-dialog.oc-message, .oc-result { --modal-width: min(470px, calc(100vw - 32px)); }
+.oc-error, .oc-dialog.oc-message { --modal-width: min(470px, calc(100vw - 32px)); }
 .oc-error .oc-dialog-title { color: #a52d29; }
 .oc-error { --modal-backdrop: rgb(39 46 57 / 20%); }
-.oc-results { display: grid; grid-template-columns: 1fr 1.15fr; gap: 0; margin: 14px 0 0; }
-.oc-results > * { margin: 0; padding: 8px 3px; border-top: 1px solid var(--oc-line); font-size: 14px; }
-.oc-results dt { color: var(--oc-muted); }
-.oc-results dd { font-weight: 600; }
 
 @media (min-width: 1180px) and (min-height: 820px) {
     .oc-dialog { font-size: 16px; }

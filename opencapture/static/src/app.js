@@ -8,7 +8,6 @@ import {chooseDirectory} from './components/folders.js';
 import {showProjectEditor} from './components/projects.js';
 import {showProfiles} from './components/profiles.js';
 import {loadAdapterLibrary, showAdapterLibrary, showDeviceDiscovery} from './components/adapters.js';
-import {showPreviewResult} from './components/preview-result.js';
 import {resumeSharpnessStops, showSharpness} from './components/sharpness.js';
 import {showPiv} from './components/acquisition.js';
 import {showCalibration} from './components/calibration.js';
@@ -73,7 +72,7 @@ async function showAbout(trigger) {
     await dialog.show(close);
 }
 
-async function openDialog(name, trigger, summary) {
+async function openDialog(name, trigger) {
     if (opening) {
         return;
     }
@@ -93,11 +92,6 @@ async function openDialog(name, trigger, summary) {
 
         if (name === 'device-discovery') {
             await showDeviceDiscovery(trigger);
-            return;
-        }
-
-        if (name === 'sample-result') {
-            await showPreviewResult(summary, trigger);
             return;
         }
 

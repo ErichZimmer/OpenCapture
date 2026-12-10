@@ -300,7 +300,10 @@ async function verifyExternalTiming(page) {
         },
         {times: 1}
     );
-    await openMenuCommand(page, 'Utilities', 'Visualize Timing');
+    await page.getByRole('button', {name: 'Utilities', exact: true}).click();
+    const utilities = page.getByRole('menu', {name: 'Utilities'});
+    assert.equal(await utilities.getByRole('menuitem', {name: /^View sample result/i}).count(), 0);
+    await utilities.getByRole('menuitem', {name: 'Visualize Timing'}).click();
     const dialog = page.locator('html-import.oc-timing');
     await dialog.getByText(/External trigger.*Next trigger arrival unknown/).waitFor();
     assert.equal(await dialog.getByLabel('Full period').count(), 0);
@@ -350,14 +353,14 @@ async function verifyInterframeControl(page) {
     assert.equal(await interframe.inputValue(), '500');
     await interframe.fill('75');
     const start = page.getByRole('button', {name: 'Start Capture', exact: true});
-    const result = page.locator('html-import.oc-result');
+    const rejected = page.locator('html-import.oc-error');
     const projectId = new URL(page.url()).searchParams.get('project');
     const projectUrl = new URL('/api/projects/' + projectId, page.url());
     const initial = await (await page.request.get(projectUrl.href)).json();
     await interframe.press('Enter');
     await start.press('Enter');
     await start.press('Space');
-    assert.equal(await result.count(), 0);
+    assert.equal(await rejected.count(), 0);
     const afterKeyboard = await (await page.request.get(projectUrl.href)).json();
     assert.equal(afterKeyboard.project.revision, initial.project.revision);
 
@@ -373,20 +376,18 @@ async function verifyInterframeControl(page) {
         assert.equal(await interframe.inputValue(), '75');
         const countLabel = label === 'Double Exposure' ? 'Pair count' : 'Samples';
         assert.equal(await page.locator('#samples-label').innerText(), countLabel);
-
-        await start.click();
-        assert.equal(await result.locator('dd').first().innerText(), label);
-        assert.equal(await result.locator('dt').nth(1).innerText(), countLabel);
-        assert.equal(await result.locator('dd').nth(1).innerText(), '100');
-        assert.equal(await result.locator('dd').last().innerText(), label === 'Double Exposure' ? '200' : '100');
-        await result.getByRole('button', {name: 'Close'}).last().click();
-        await result.waitFor({state: 'detached'});
     }
+
+    await start.click();
+    await rejected.getByText('Enable Save TIFFs to run a recorded capture.', {exact: true}).waitFor();
+    const current = await page.request.get(projectUrl.href + '/capture/current');
+    assert.deepEqual(await current.json(), {});
+    await rejected.getByRole('button', {name: 'OK'}).click();
+    await rejected.waitFor({state: 'detached'});
 
     await interframe.fill('64');
     await page.getByRole('button', {name: 'Send', exact: true}).click();
     assert.equal(await interframe.inputValue(), '64');
-    const rejected = page.locator('html-import.oc-error');
     await rejected.getByText('Project saved. Send failed.', {exact: true}).waitFor();
     await rejected.getByRole('button', {name: 'OK', exact: true}).click();
     await rejected.waitFor({state: 'detached'});

@@ -179,7 +179,10 @@ async function verifyAcquisition(page, projectFile) {
         }
     );
     assert.equal(saved.revision, sent.revision + 1);
-    assert.equal(await page.locator('html-import.oc-result').count(), 0);
+    const captureError = page.locator('html-import.oc-error');
+    await captureError.getByText('Enable Save TIFFs to run a recorded capture.', {exact: true}).waitFor();
+    await captureError.getByRole('button', {name: 'OK'}).click();
+    await captureError.waitFor({state: 'detached'});
 
     await page.reload();
     await openPiv(page);
