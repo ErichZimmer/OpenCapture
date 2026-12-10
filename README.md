@@ -135,6 +135,10 @@ an explicitly selected, existing destination root. See the
 The project registry lock coordinates OpenCapture processes using the same
 user state. Device access uses a separate host lock, normally
 `opencapture-acquisition.lock` in the operating system's temporary directory.
+Web captures and project removal also use `opencapture-project-<hash>.lock`
+in that directory, keyed by the project folder. A capture holds this lock
+until frame review and cleanup finish. Windows keeps the empty lock file
+for reuse. The operating system releases ownership when the server exits.
 
 ### Trying an example project
 

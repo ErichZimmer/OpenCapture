@@ -9,7 +9,7 @@ import threading
 from concurrent.futures import wait
 from contextlib import contextmanager
 from dataclasses import asdict
-from functools import partial
+from functools import cache, partial
 from io import BytesIO
 from pathlib import Path
 from time import monotonic
@@ -26,7 +26,7 @@ from ..experiment import (
     resolve_acquisition,
 )
 from ..host import capture_host_lock, start_device_operation
-from ..projects.folders import safe_child
+from ..projects.folders import project_capture_lock, safe_child
 from ..projects.store import write_record
 from ..validation import ProjectError, object_fields
 from .controller import AcquisitionController
@@ -225,6 +225,8 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
     finished = {}
     apply_guard = threading.Lock()
     pending_apply = None
+    # One server may still owe a report when it starts another run here.
+    project_lock = cache(project_capture_lock)
 
     def device_factory(plan):
         if demo:
@@ -469,7 +471,9 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
                             scratch.cleanup()
                         return jsonify(finished[project, token])
 
-                    snapshot = controller.start(token, plan)
+                    snapshot = controller.start(
+                        token, plan, project_lock=project_lock(folder),
+                    )
                     with guard:
                         previous = latest.get((project, 'run'))
                         if kind == 'run' and previous is not None:
@@ -681,12 +685,7 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
             busy = {project for project, _ in preparing}
             for (project, token), session_run in sessions.items():
                 snapshot = session_run.controller.snapshot(token)
-                if (
-                    snapshot.state != 'Finalized'
-                    or snapshot.review_pending
-                    or snapshot.report_pending
-                    or snapshot.cleanup_required
-                ):
+                if snapshot.uses_project:
                     busy.add(project)
 
         return busy

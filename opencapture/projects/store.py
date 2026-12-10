@@ -41,7 +41,9 @@ from .folders import (
     check_project_mounts,
     host_directory,
     outside_state,
+    project_capture_lock,
     project_parent,
+    reserve_capture_project,
     safe_child,
 )
 
@@ -429,13 +431,14 @@ class ProjectStore:
                         )
                         raise ProjectError(message)
 
-                    if remove_data:
-                        self._delete_directory(identifier, entry, locations)
-                        folder_deleted = True
+                    with reserve_capture_project(project_capture_lock(entry['path'])):
+                        if remove_data:
+                            self._delete_directory(identifier, entry, locations)
+                            folder_deleted = True
 
-                    remaining = locations.copy()
-                    del remaining[identifier]
-                    self.state.save_project_locations(remaining)
+                        remaining = locations.copy()
+                        del remaining[identifier]
+                        self.state.save_project_locations(remaining)
                 except (OSError, ProjectError) as error:
                     message = str(error)
                     if folder_deleted:

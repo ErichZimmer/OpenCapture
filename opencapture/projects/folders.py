@@ -1,12 +1,14 @@
+import hashlib
 import json
 import os
 import re
 import stat
 import sys
+import tempfile
 import unicodedata
 from pathlib import Path, PureWindowsPath
 
-from filelock import FileLock
+from filelock import FileLock, Timeout
 
 from ..validation import ProjectError
 
@@ -381,7 +383,7 @@ def capture_destination(roots, root_id, relative):
     return destination
 
 
-def storage_lock(path, *, persistent=False):
+def storage_lock(path, *, persistent=False, thread_local=True):
     try:
         metadata = path.lstat()
     except FileNotFoundError:
@@ -393,7 +395,26 @@ def storage_lock(path, *, persistent=False):
 
     # The parent is canonical. Keep the Windows lock file in place across unlocks
     # so an instance starting concurrently never has to resolve a delete-pending name.
-    return FileLock(path, timeout=5, preserve_lock_file=persistent or os.name == 'nt')
+    return FileLock(
+        path,
+        timeout=5,
+        thread_local=thread_local,
+        preserve_lock_file=persistent or os.name == 'nt',
+    )
+
+
+def project_capture_lock(folder):
+    key = hashlib.sha256(os.fsencode(os.path.normcase(folder))).hexdigest()
+    path = Path(tempfile.gettempdir()) / f'opencapture-project-{key}.lock'
+    return storage_lock(path, thread_local=False)
+
+
+def reserve_capture_project(lock):
+    try:
+        return lock.acquire(timeout=0)
+    except Timeout as error:
+        message = 'Finish the capture, frame review or cleanup first.'
+        raise ProjectError(message, 409) from error
 
 
 def project_parent(root, value):

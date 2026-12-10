@@ -100,6 +100,39 @@ class CaptureWorkflowTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.data)
         return response.get_json()
 
+    def test_other_server_preserves_project_during_frame_review(self):
+        root = Path(self.temp.name)
+        other = simulated_app(
+            root / 'projects',
+            profile_root=root / 'profiles',
+            capture_lock=root / 'host.lock',
+        ).test_client()
+        open_examples(other, root / 'projects', 'wake-experiment')
+
+        url = self.start()
+        status = self.wait(url, lambda row: row['state'] == 'Finalized')
+        self.assertTrue(status['review_pending'], status)
+        paths = {
+            'jet-experiment': str(self.folder),
+            'wake-experiment': str(self.folder.parent / 'wake-experiment'),
+        }
+        removal = '/api/projects/remove'
+        result = other.post(removal, json={
+            'ids': list(paths), 'paths': paths, 'removeData': True,
+        }).get_json()
+        self.assertEqual(result['removed'], ['wake-experiment'])
+        error, = result['errors']
+        self.assertIn('frame review', error['message'])
+        self.assertTrue((self.folder / 'project.json').is_file())
+
+        unregister = {'ids': ['jet-experiment']}
+        self.assertEqual(other.post(removal, json=unregister).json['removed'], [])
+        self.save_review(url)
+        self.assertEqual(
+            other.post(removal, json=unregister).json,
+            {'removed': ['jet-experiment'], 'errors': []},
+        )
+
     def test_single_internal_bound_leaves_other_endpoint_open(self):
         for low, high, allowed, rejected, permitted in (
             (None, 6, 0.0001, 7, 'at most 6 Hz'),
