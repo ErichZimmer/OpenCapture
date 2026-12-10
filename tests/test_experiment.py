@@ -577,6 +577,8 @@ class ExperimentTests(unittest.TestCase):
         self.document['synchronizer']['trigger'] = ['rising']
 
         project = read_record(JET_PROJECT / 'project.json')
+        sync_profile = project['setupRecords']['profiles'][0]
+        self.document['synchronizer']['profile'] = sync_profile
         self.document['image_layout'] = project['imageLayout']
         project.update(
             setupVersion=2,

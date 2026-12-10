@@ -42,7 +42,7 @@ class ProjectAPITests(unittest.TestCase):
 
         project = self.client.get(self.url).get_json()["project"]
         assignment = project["synchronizer"]
-        assignment.update(deviceId="opensync:SYNC002", profileId="sync-standard", laserProfileId="test-diode")
+        assignment["laserProfileId"] = "test-diode"
         assignment["outputs"][7] = "diode-1"
         assignment["trigger"] = "rising"
         assignment.update(
@@ -280,9 +280,20 @@ class ProjectAPITests(unittest.TestCase):
         self.assertEqual(self.client.get(self.url).get_json()["project"]["synchronizer"], assignment)
 
     def test_unregister_preserves_routing_and_can_remove_the_last_device(self):
-        project = self.client.get(self.url).get_json()["project"]
+        workspace = self.client.get(self.url + "/devices").get_json()
+        assignment = copy.deepcopy(workspace["project"]["synchronizer"])
+        main, = assignment["registrations"]
+        spare = {"deviceId": "opensync:SYNC002", "profileId": main["profileId"]}
+        assignment["registrations"].append(spare)
+
+        registered = self.client.put(
+            self.url + "/synchronizer",
+            json=assignment_request(workspace, "synchronizer", assignment),
+        )
+        self.assertEqual(registered.status_code, 200, registered.get_json())
+        project = registered.get_json()["project"]
         original = project["synchronizer"]
-        main, spare = original["registrations"]
+        self.assertEqual(original["registrations"], [main, spare])
 
         def save(revision, device_id, registrations):
             return self.client.put(self.url + "/synchronizer", json={
