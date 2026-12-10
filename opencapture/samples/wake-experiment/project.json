@@ -36,10 +36,6 @@
       {
         "deviceId": "opensync:SYNC001",
         "profileId": "sync-standard"
-      },
-      {
-        "deviceId": "opensync:SYNC002",
-        "profileId": "sync-standard"
       }
     ]
   },
@@ -69,13 +65,6 @@
         "port": "COM7",
         "serial": "SYNC001",
         "adapter": "opensync"
-      },
-      {
-        "id": "opensync:SYNC002",
-        "name": "OpenSync spare",
-        "port": "COM9",
-        "serial": "SYNC002",
-        "adapter": "opensync"
       }
     ],
     "profiles": [
@@ -85,7 +74,11 @@
         "adapter": "opensync",
         "outputChannels": 8,
         "externalTrigger": true,
-        "externalGate": true
+        "externalGate": true,
+        "minInternalRateHz": 0.0625,
+        "maxInternalRateHz": 3125000,
+        "minExternalRateHz": null,
+        "maxExternalRateHz": 3125000
       }
     ],
     "laserProfiles": [

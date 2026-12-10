@@ -61,6 +61,10 @@ synchronizer:
     outputChannels: 8
     externalTrigger: true
     externalGate: true
+    minInternalRateHz: 0.0625
+    maxInternalRateHz: 3125000
+    minExternalRateHz: null
+    maxExternalRateHz: 3125000
   laser_profile:
     id: demo-flashlamp
     name: Simulated flashlamp
