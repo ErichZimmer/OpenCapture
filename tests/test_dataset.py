@@ -149,6 +149,7 @@ class DatasetTests(unittest.TestCase):
                             'exposure_role': role,
                             'device_frame_id': '',
                             'device_timestamp_ticks': '',
+                            'interframe_us': '400',
                         },
                     )
 
@@ -171,11 +172,13 @@ class DatasetTests(unittest.TestCase):
         rows = self.rows(dataset)
         orders = [row['acquisition_order'] for row in rows]
         self.assertEqual(orders, ['18', '19'])
+        self.assertEqual({row['interframe_us'] for row in rows}, {'400'})
         self.assertEqual([row['exposure_role'] for row in rows], ['', ''])
         self.assertEqual([row['sample'] for row in rows], ['', '3'])
 
     def test_one_image_per_sample_modes(self):
-        for mode in ('single_exposure', 'autocorrelation'):
+        modes = [('single_exposure', ''), ('autocorrelation', '60')]
+        for mode, spacing in modes:
             with self.subTest(mode=mode):
                 self.document['capture'].update(mode=mode, interframe_us=60)
                 dataset = RunDataset(self.plan(), self.roots)
@@ -191,6 +194,7 @@ class DatasetTests(unittest.TestCase):
                 self.assertEqual(path, dataset.folder / relative)
                 row = self.rows(dataset)[0]
                 self.assertEqual(row['exposure_role'], mode)
+                self.assertEqual(row['interframe_us'], spacing)
 
     def test_index_repair_checks_tiff_identity_and_is_idempotent(self):
         dataset = RunDataset(self.plan(), self.roots)
@@ -227,6 +231,7 @@ class DatasetTests(unittest.TestCase):
             (row,) = self.rows(dataset)
             self.assertEqual(row['device_frame_id'], '77')
             self.assertEqual(row['device_timestamp_ticks'], '2000')
+            self.assertEqual(row['interframe_us'], '400')
 
         self.assertEqual(path.read_bytes(), published)
 

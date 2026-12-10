@@ -55,8 +55,8 @@ restored = read_frame(path)
 `uint16` for unpacked Mono10, Mono12, or Mono16. The TIFF stores one
 uncompressed grayscale image and preserves the original sample values,
 including higher-depth samples in their 16-bit container. TIFF tag 270
-(ImageDescription) contains JSON with the frame's index fields and the
-requested pixel format.
+(ImageDescription) contains the frame identity, device frame ID, device timestamp and
+requested pixel format as JSON.
 
 The resolved experiment records each camera's requested `pixel_format`,
 `gain_db`, `sensor_binning` and optional `roi`.
@@ -84,10 +84,13 @@ and the CSV leaves each unknown field empty.
 ## Publication and indexing
 
 Read `frames.csv` as UTF-8 CSV with the columns `path`, `camera_slot`,
-`acquisition_order`, `sample`, `exposure_role`, `device_frame_id`, and
-`device_timestamp_ticks`. The last two fields are empty when unavailable.
-Camera timestamps are raw device ticks. Paths are relative
-to the run directory and use forward slashes in both layouts.
+`acquisition_order`, `sample`, `exposure_role`, `device_frame_id`,
+`device_timestamp_ticks`, and `interframe_us`. Each row repeats the run's
+configured interframe time in microseconds, including both rows of an A/B
+pair. Single-exposure runs leave this column empty. The device frame ID
+and timestamp are empty when unavailable. Camera timestamps are raw device
+ticks. Paths are relative to the run directory and use forward slashes
+in both layouts.
 
 For PIV captures, the writer creates the TIFF at its final path, encodes
 the pixels, closes the file, then appends the index row. Use the CSV to
