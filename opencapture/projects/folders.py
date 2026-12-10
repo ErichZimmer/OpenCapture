@@ -66,7 +66,13 @@ def _mount_path(field):
 
 
 def check_project_mounts(folder):
+    if os.name == 'nt':
+        # shutil.rmtree skips Windows junction targets.
+        return
     if sys.platform != 'linux':
+        for directory, _, _ in os.walk(folder):
+            if os.path.ismount(directory):
+                raise ProjectError('The project contains a mounted directory.')
         return
 
     # ismount() alone misses bind mounts on the same filesystem.
