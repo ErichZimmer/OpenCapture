@@ -163,6 +163,9 @@ async function verifyInputCapabilities(page) {
 
     for (const [trigger, gate] of [[false, true], [false, false], [true, false], [true, true]]) {
         await openMenuCommand(page, 'Profiles', 'Synchronizer Profiles…');
+        const externalMinimum = profile.getByLabel('External Trigger, Minimum (Hz)');
+        assert.equal(await externalMinimum.inputValue(), '');
+
         await profile.getByLabel('External trigger', {exact: true}).setChecked(trigger);
         await profile.getByLabel('External gate', {exact: true}).setChecked(gate);
         await profile.getByRole('button', {name: 'Save Changes'}).click();
@@ -199,6 +202,7 @@ async function verifyTriggerLimits(page, projectFile) {
     const dialog = page.locator('html-import.oc-profiles');
     const minimum = dialog.getByLabel('Internal Trigger, Minimum (Hz)');
     const maximum = dialog.getByLabel('Internal Trigger, Maximum (Hz)');
+    const externalMaximum = dialog.getByLabel('External Trigger, Maximum (Hz)');
     const save = dialog.getByRole('button', {name: 'Save Changes'});
     const error = page.locator('html-import.oc-error');
 
@@ -210,8 +214,10 @@ async function verifyTriggerLimits(page, projectFile) {
         return message;
     }
 
-    assert.equal(await minimum.inputValue(), '0.0004');
+    assert.equal(await minimum.inputValue(), '0.0625');
     assert.equal(await maximum.inputValue(), '3125000');
+    assert.equal(await externalMaximum.inputValue(), '3125000');
+
     await minimum.fill('0');
     await save.click();
     assert.match(await dismissError(), /positive/);
@@ -224,8 +230,7 @@ async function verifyTriggerLimits(page, projectFile) {
     assert.equal(await minimum.inputValue(), '13');
 
     await minimum.fill('3');
-    await dialog.getByLabel('External Trigger, Minimum (Hz)').fill('');
-    await dialog.getByLabel('External Trigger, Maximum (Hz)').fill('41');
+    await externalMaximum.fill('41');
     await save.click();
     await dialog.waitFor({state: 'detached'});
 

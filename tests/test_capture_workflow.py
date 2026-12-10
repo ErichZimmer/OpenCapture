@@ -125,11 +125,12 @@ class CaptureWorkflowTests(unittest.TestCase):
         library = self.client.get('/api/profiles').json
         profile = library['profiles'][0]
         identifier = profile.pop('id')
-        for source in ('Internal', 'External'):
-            self.assertEqual(profile[f'min{source}RateHz'], 0.0004)
-            self.assertEqual(profile[f'max{source}RateHz'], 3125000)
+        self.assertEqual(profile['minInternalRateHz'], 0.0625)
+        self.assertIsNone(profile['minExternalRateHz'])
+        self.assertEqual(profile['maxInternalRateHz'], 3125000)
+        self.assertEqual(profile['maxExternalRateHz'], 3125000)
 
-        for rate in (0.0004, 3125000, 5):
+        for rate in (0.0625, 3125000, 5):
             self.settings['repetitionFrequencyHz'] = rate
             self.save()
 
@@ -137,7 +138,6 @@ class CaptureWorkflowTests(unittest.TestCase):
             name='Bench timer',
             minInternalRateHz=6,
             maxInternalRateHz=9,
-            minExternalRateHz=None,
             maxExternalRateHz=20,
         )
         response = self.client.put(

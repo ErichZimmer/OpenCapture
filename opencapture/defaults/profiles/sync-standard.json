@@ -6,8 +6,8 @@
   "outputChannels": 8,
   "externalTrigger": true,
   "externalGate": true,
-  "minInternalRateHz": 0.0004,
+  "minInternalRateHz": 0.0625,
   "maxInternalRateHz": 3125000,
-  "minExternalRateHz": 0.0004,
+  "minExternalRateHz": null,
   "maxExternalRateHz": 3125000
 }
