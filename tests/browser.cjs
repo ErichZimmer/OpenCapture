@@ -19,7 +19,6 @@ async function screenshot(page, name) {
 async function addTestLasers(page, origin) {
     const url = origin + '/api/profiles';
     const library = await (await page.request.get(url)).json();
-    assert.deepEqual(library.laserProfiles, []);
 
     const project = await page.request.get(origin + '/api/projects/jet-experiment');
     const {assignedLaser} = await project.json();
@@ -534,12 +533,33 @@ async function verifyWorkspace(t) {
         }
     );
     await openMenuCommand(page, 'Profiles', 'Laser Profiles…');
-    const blank = page.locator('html-import.oc-profiles');
-    const available = blank.getByRole('group', {name: 'Available profiles'});
-    await available.waitFor({state: 'attached'});
-    assert.equal(await available.getByRole('button').count(), 0);
-    await blank.getByRole('button', {name: 'Cancel', exact: true}).click();
-    await blank.waitFor({state: 'detached'});
+    const profiles = page.locator('html-import.oc-profiles');
+    const available = profiles.getByRole('group', {name: 'Available profiles'});
+    const shippedLasers = [
+        ['EverGreen 200', 'Flashlamp'],
+        ['OpenLDS', 'Diode']
+    ];
+    for (const [name, kind] of shippedLasers) {
+        await available.getByRole(
+            'button',
+            {
+                name,
+                exact: true
+            }
+        ).click();
+        assert.equal(await profiles.getByLabel('Profile name').inputValue(), name);
+        assert.ok(await profiles.getByRole('radio', {name: kind}).isChecked());
+    }
+
+    await profiles.getByRole(
+        'button',
+        {
+            name: 'Cancel',
+            exact: true
+        }
+    ).click();
+    await profiles.waitFor({state: 'detached'});
+
     await addTestLasers(page, host.url);
     await page.reload();
 
@@ -586,6 +606,11 @@ async function verifyWorkspace(t) {
     await gateVoltage.fill('3.3');
 
     await assignment.getByRole('radio', {name: /OpenSync spare/}).check();
+    await laser.selectOption({label: 'EverGreen 200'});
+    assert.equal(await laser.inputValue(), 'laser-evergreen');
+    await laser.selectOption({label: 'OpenLDS'});
+    assert.equal(await laser.inputValue(), 'laser-openlds');
+
     await laser.selectOption('test-diode');
     await assignment.getByLabel('Gate input', {exact: true}).selectOption('active-high');
     await save.click();

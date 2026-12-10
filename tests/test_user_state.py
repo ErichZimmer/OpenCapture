@@ -24,6 +24,8 @@ class UserStateTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.home = Path(temporary.name)
         self.root = self.home / ".opencapture"
+        self.starter = read_record(STARTER / 'manifest.json')
+        self.starter_file_count = len(self.starter['files'])
 
     def file_for(self, manifest, file):
         path = self.root / file
@@ -33,14 +35,14 @@ class UserStateTests(unittest.TestCase):
     def test_fresh_state_matches_the_copyable_starter(self):
         state = UserState(self.root)
         manifest = state.manifest()
-        self.assertEqual(manifest, read_record(STARTER / "manifest.json"))
+        self.assertEqual(manifest, self.starter)
         for kind, profiles in manifest["profiles"].items():
             for identifier, file in profiles.items():
                 profile = read_record(self.file_for(manifest, file))
                 self.assertEqual((profile["type"], profile["id"]), (kind, identifier))
         for file in manifest["adapters"].values():
             self.assertEqual(self.file_for(manifest, file).read_bytes(), (STARTER / file).read_bytes())
-        self.assertEqual(state.verify(), 5)
+        self.assertEqual(state.verify(), self.starter_file_count)
         self.assertNotIn("manifest.json", manifest["files"])
         self.assertFalse((self.root / "profiles" / "catalog.json").exists())
 
@@ -81,7 +83,7 @@ class UserStateTests(unittest.TestCase):
         (logs / "previous.log").write_bytes(b"archived app log")
         state = UserState(self.root)
         self.assertEqual(self.file_for(state.manifest(), "logs/previous.log").read_bytes(), b"archived app log")
-        self.assertEqual(state.verify(), 6)
+        self.assertEqual(state.verify(), self.starter_file_count + 1)
 
     def test_projects_cannot_use_the_app_data_directory(self):
         state = UserState(self.root)
@@ -93,7 +95,7 @@ class UserStateTests(unittest.TestCase):
         client = app.test_client()
         self.assertEqual(client.post("/api/projects", json={"name": "Private", "parent": str(self.root)}).status_code, 403)
         self.assertEqual(client.post("/api/projects/open", json={"path": str(self.root / "profiles")}).status_code, 403)
-        self.assertEqual(state.verify(), 5)
+        self.assertEqual(state.verify(), self.starter_file_count)
 
     def test_project_files_in_app_data_are_rejected_before_the_tree_is_sealed(self):
         project = self.root / ".archived" / "run" / "project.json"
@@ -120,12 +122,16 @@ class UserStateTests(unittest.TestCase):
         profile.pop('id')
         profile.update(name='Bench sync', outputChannels=4)
         change = {'revision': manifest['profileRevision'], 'profile': profile}
+
+        profile_dir = self.root / 'profiles'
+        original_profiles = list(profile_dir.glob('*.json'))
         unchanged = (self.root / "manifest.json").read_bytes()
+
         with patch("opencapture.user_state.write_record", side_effect=OSError("disk full")):
             with self.assertRaisesRegex(OSError, "disk full"):
                 library.change("profiles", "sync-standard", change)
         self.assertEqual((self.root / "manifest.json").read_bytes(), unchanged)
-        self.assertEqual(len(list((self.root / "profiles").glob("*.json"))), 3)
+        self.assertCountEqual(profile_dir.glob('*.json'), original_profiles)
         self.assertTrue(original.exists())
 
         saved = library.change("profiles", "sync-standard", change)
@@ -141,7 +147,7 @@ class UserStateTests(unittest.TestCase):
         self.assertNotIn("sync-standard", state.manifest()["profiles"]["synchronizer"])
         self.assertNotIn(updated.relative_to(self.root).as_posix(), state.manifest()["files"])
         self.assertFalse(updated.exists())
-        self.assertEqual(state.verify(), 4)
+        self.assertEqual(state.verify(), self.starter_file_count - 1)
 
     def test_profile_integrity_and_manifest_path_are_checked(self):
         state = UserState(self.root)
@@ -183,7 +189,7 @@ class UserStateTests(unittest.TestCase):
         (self.root / uncommitted).write_bytes(uncommitted_contents)
         with self.assertRaisesRegex(ProjectError, "interrupted update"):
             state.verify()
-        self.assertEqual(UserState(self.root).verify(), 5)
+        self.assertEqual(UserState(self.root).verify(), self.starter_file_count)
         self.assertFalse((self.root / uncommitted).exists())
 
     def test_staging_falls_back_when_the_parent_directory_is_not_writable(self):
@@ -216,7 +222,7 @@ class UserStateTests(unittest.TestCase):
         with patch("opencapture.projects.store.os.replace", side_effect=mounted):
             state = UserState(self.root)
             ProfileLibrary(state=state).change("profiles", "sync-standard", {"revision": 1}, delete=True)
-        self.assertEqual(state.verify(), 4)
+        self.assertEqual(state.verify(), self.starter_file_count - 1)
 
     def test_retired_profile_held_open_stays_indexed(self):
         state = UserState(self.root)
@@ -235,7 +241,8 @@ class UserStateTests(unittest.TestCase):
         updated = state.manifest()
         self.assertNotIn("sync-standard", updated["profiles"]["synchronizer"])
         self.assertTrue(self.file_for(updated, old_file).exists())
-        self.assertEqual(UserState(self.root).verify(), 5)
+        self.assertEqual(UserState(self.root).verify(), self.starter_file_count)
+
     def test_adapter_install_updates_discovery_and_rejects_tampered_source(self):
         state = UserState(self.root)
         registry = AdapterRegistry(state)
@@ -343,7 +350,7 @@ class UserStateTests(unittest.TestCase):
         self.assertTrue(file.startswith('adapters/bench-synchronizer-'))
         installed = self.file_for(manifest, file)
         self.assertEqual(installed.read_bytes(), source.read_bytes())
-        self.assertEqual(state.verify(), 6)
+        self.assertEqual(state.verify(), self.starter_file_count + 1)
         self.assertEqual(
             manifest['adapterDetails'][identifier],
             {'name': 'Bench Synchronizer'},
@@ -360,7 +367,7 @@ class UserStateTests(unittest.TestCase):
         response = client.put(url, json=renamed)
         self.assertEqual(response.status_code, 200, response.get_json())
         self.assertFalse(installed.exists())
-        self.assertEqual(state.verify(), 6)
+        self.assertEqual(state.verify(), self.starter_file_count + 1)
 
     def test_profiles_keep_registered_adapter_ids_across_renames(self):
         state = UserState(self.root)
