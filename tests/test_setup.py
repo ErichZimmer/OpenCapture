@@ -163,7 +163,7 @@ class SetupTests(unittest.TestCase):
             client = create_app(inventory=self.inventory).test_client()
             self.assertEqual(Path(self.ok(client.get("/api/projects"))["root"]["path"]), override)
 
-    def test_shipped_profiles_match_the_two_basler_models(self):
+    def test_shipped_profiles_and_basler_model_matching(self):
         models = ['acA2500-60um', 'a2A1920-160umBAS', 'Unconfigured camera']
         self.detected['cameraDevices'] = [
             {
@@ -211,7 +211,15 @@ class SetupTests(unittest.TestCase):
             [sync[key] for key in ('outputChannels', 'externalTrigger', 'externalGate')],
             [8, True, True],
         )
-        self.assertEqual(library['laserProfiles'], [])
+
+        lasers = library['laserProfiles']
+        self.assertEqual(
+            {row['id']: (row['name'], row['kind']) for row in lasers},
+            {
+                'laser-evergreen': ('EverGreen 200', 'flashlamp'),
+                'laser-openlds': ('OpenLDS', 'diode'),
+            },
+        )
 
         workspace = self.create()
         detected = workspace['opensync']['cameraDevices']
@@ -221,11 +229,23 @@ class SetupTests(unittest.TestCase):
             [profiles['acA2500-60um'], profiles['a2A1920-160umBAS'], None],
         )
         self.assertEqual(workspace['project']['cameras'], [])
-        self.assertEqual(workspace['opensync']['laserProfiles'], [])
+        self.assertCountEqual(workspace['opensync']['laserProfiles'], lasers)
 
     def test_demo_illumination_belongs_to_the_sample_project(self):
-        app = create_app(self.base / 'demo', demo=True)
+        app = create_app(
+            self.base / 'demo',
+            profile_root=self.base / 'demo-profiles',
+            demo=True,
+        )
         client = app.test_client()
+        library = self.ok(client.get('/api/profiles'))
+        for identifier in ('laser-evergreen', 'laser-openlds'):
+            response = client.delete(
+                f'/api/profiles/laserProfiles/{identifier}',
+                json={'revision': library['revision']},
+            )
+            library = self.ok(response)
+
         sample = self.ok(client.get('/api/projects/jet-experiment'))
         self.assertEqual(sample['assignedLaser']['name'], 'Simulated flashlamp')
         self.assertEqual(self.ok(client.get('/api/profiles'))['laserProfiles'], [])

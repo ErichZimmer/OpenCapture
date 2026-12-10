@@ -1,0 +1,12 @@
+{
+  "type": "laser",
+  "id": "laser-openlds",
+  "name": "OpenLDS",
+  "kind": "diode",
+  "minSeparationUs": 1,
+  "maxSeparationUs": null,
+  "minDurationUs": null,
+  "maxDurationUs": null,
+  "minFrequencyHz": null,
+  "maxFrequencyHz": null
+}

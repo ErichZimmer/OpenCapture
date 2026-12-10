@@ -10,7 +10,10 @@
     "synchronizer": {
       "sync-standard": "profiles/sync-standard.json"
     },
-    "laser": {}
+    "laser": {
+      "laser-evergreen": "profiles/laser-evergreen.json",
+      "laser-openlds": "profiles/laser-openlds.json"
+    }
   },
   "adapters": {
     "genicam": "adapters/genicam.py",
@@ -21,6 +24,8 @@
     "adapters/opensync.py": "0c5a567a21818354e9b036eecffeec539dbb1bcc556a93834662101d4af09305",
     "profiles/camera-a2a1920-160umbas.json": "fc209aeb15ba574e03130d5ece45950b1cf294f8289ca9ed63ff1e8939b5f387",
     "profiles/camera-aca2500-60um.json": "587ae32d5a96f5d7fc0a1ff182f219d860c0fb4cd3dfaf7059d43863804c5e15",
+    "profiles/laser-evergreen.json": "4d89b40d51e0a0957b8dc0a79535ddae85bcb376cd42ff46c000be9507d3f668",
+    "profiles/laser-openlds.json": "bc628e646b7c3df1bd01922c04c281368cb15198700f0b75c9dbc67372be87e9",
     "profiles/sync-standard.json": "6e10b628f849d8955ec3a3d5fb5c93c2d6bdc5fcc21d84e4908d7a0371ac0b7b"
   }
 }
