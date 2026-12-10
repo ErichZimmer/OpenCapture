@@ -69,10 +69,12 @@ def main(argv=None):
     try:
         if args.command in ('validate', 'run'):
             root = args.projects or os.environ.get('OPENCAPTURE_PROJECT_ROOT')
+           
             if not root:
                 parser.error('Select a capture directory with --projects or OPENCAPTURE_PROJECT_ROOT.')
             roots = {ROOT['id']: root}
             plan = load_experiment(args.experiment, roots)
+            
             if args.command == 'run':
                 return _run_capture(plan, roots, args.simulate)
 
@@ -122,6 +124,7 @@ def _run_capture(plan, roots, simulate):
             received = sum(camera.received for camera in snapshot.cameras)
             saved = sum(camera.saved for camera in snapshot.cameras)
             progress = (snapshot.state, snapshot.completed_samples, received, saved)
+        
             if progress != previous:
                 count = f'{snapshot.completed_samples}/{snapshot.samples}'
                 print(
@@ -152,16 +155,21 @@ def _run_capture(plan, roots, simulate):
             snapshot = controller.snapshot(run_id)
 
     print(f'Finalized {snapshot.outcome} {snapshot.completed_samples}/{snapshot.samples}')
+    
     if snapshot.discarded_frames:
         print(f'Discarded {snapshot.discarded_frames} buffered frames.')
+    
     if snapshot.output_directory:
         print(f'Output directory: {snapshot.output_directory}')
+    
     for fault in snapshot.faults:
         print(fault, file=sys.stderr)
+    
     if snapshot.cleanup_required:
         print(f'Last observed device status: {snapshot.device_status}', file=sys.stderr)
 
     saved = ready_to_save and not snapshot.review_pending
+    
     return 0 if snapshot.outcome == 'success' and saved else 1
 
 
@@ -191,11 +199,13 @@ def _finish_cleanup(controller, snapshot):
                 reason = 'Host reserved. Restore the device or storage connection.'
             else:
                 reason = 'Dataset recovery pending. Restore the storage connection.'
+           
             print(
                 f'{reason} Cleanup will retry in two seconds.',
                 file=sys.stderr,
                 flush=True,
             )
+            
             sleep(2)
     finally:
         if interrupt is not None:

@@ -1,10 +1,3 @@
-"""
-Store acquisition frames as TIFFs with a run-relative CSV index.
-
-Create a RunDataset for a validated capture plan and call save_frame from
-the capture controller in acquisition order. Use read_frame for readback.
-"""
-
 import csv
 import json
 import os
@@ -86,6 +79,7 @@ if os.name == 'nt':
             ctypes.byref(security),
             ctypes.byref(length),
         )
+        
         if not converted:
             raise ctypes.WinError(ctypes.get_last_error())
 
@@ -202,6 +196,7 @@ class _Directory:
     def fileno(self):
         if not self.close.alive:
             raise ValueError('The dataset is closed.')
+        
         return self._descriptor
 
     def verify_path(self, path):
@@ -230,6 +225,7 @@ class _Directory:
             os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
             dir_fd=self.fileno(),
         )
+        
         return _Directory(descriptor)
 
     def create_directory(self, name, private=False, on_created=None, on_mkdir=None):
@@ -247,11 +243,13 @@ class _Directory:
             os.mkdir(name, mode=0o700, dir_fd=self.fileno())
             if on_mkdir is not None:
                 on_mkdir(self)
+           
             directory = self.open_child_directory(name)
 
         try:
             if on_created is not None:
                 on_created(directory)
+            
             if private:
                 directory.verify_private()
         except BaseException:
@@ -277,10 +275,13 @@ class _Directory:
     def open_output(self, path, mode, **options):
         if os.name == 'nt':
             access = _winapi.FILE_GENERIC_READ if mode == 'rb' else _winapi.FILE_GENERIC_WRITE
+            
             if mode == 'xb':
                 access |= 0x10000  # DELETE permits renaming the staged TIFF.
+            
             if mode == 'r+b':
                 access |= _winapi.FILE_GENERIC_READ
+            
             existing = mode in ('a', 'rb', 'r+b')
             disposition = 1 if existing else 2  # FILE_OPEN or FILE_CREATE
             descriptor = _windows_open_at(
@@ -331,6 +332,7 @@ def _open_destination(path):
             0,
         )
         directory = _Directory(_take_windows_handle(handle))
+        
         try:
             if _windows_handle_path(directory) != expected:
                 message = 'The capture destination changed after validation.'
@@ -344,6 +346,7 @@ def _open_destination(path):
     search = getattr(os, 'O_SEARCH', getattr(os, 'O_PATH', os.O_RDONLY))
     flags = search | os.O_DIRECTORY | os.O_NOFOLLOW
     descriptor = os.open(path.anchor, flags)
+    
     try:
         for component in path.parts[1:]:
             child = os.open(component, flags, dir_fd=descriptor)
@@ -362,6 +365,7 @@ def _check_posix_run_parent(metadata, capture_uid):
     trusted_owner = metadata.st_uid in (0, capture_uid)
     shared_write = metadata.st_mode & 0o022
     sticky = metadata.st_mode & stat.S_ISVTX
+    
     if not trusted_owner or (shared_write and not sticky):
         message = (
             'Choose a capture destination owned by the capture account '
@@ -379,6 +383,7 @@ def _allocate_run(roots, selection, name, on_created, on_mkdir):
             selection['root'],
             selection['folder'],
         )
+        
         if destination.parts != expected.parts:
             message = 'The capture destination changed after validation.'
             raise ProjectError(message)
@@ -514,11 +519,13 @@ def _write_index_row(directory, row, *, header=False):
 def _frame_name(roles, acquisition_order, sample, exposure_role):
     if type(acquisition_order) is not int or acquisition_order < 1:
         raise ValueError('Acquisition order must be a positive integer.')
+   
     if sample is not None and (type(sample) is not int or sample < 1):
         raise ValueError('Sample must be a positive integer when known.')
 
     if exposure_role is None:
         return f'unpaired_{acquisition_order:06d}.tif'
+    
     if exposure_role not in roles or sample is None:
         message = 'Supply a known sample and an exposure role from the plan.'
         raise ValueError(message)
@@ -565,6 +572,7 @@ class RunDataset:
         self._roles = snapshot['sequence']['frame_roles']
         self._formats = {}
         self._rois = {}
+        
         for camera in snapshot['cameras']:
             self._formats[camera['alias']] = camera['pixel_format']
             self._rois[camera['alias']] = camera.get('roi')
@@ -658,6 +666,7 @@ class RunDataset:
         """
         if self._run is not None:
             self._run.close()
+        
         if self._allocation_parent is not None:
             self._allocation_parent.close()
             self._allocation_parent = None
@@ -667,6 +676,7 @@ class RunDataset:
         if self._run is None or not self._run.close.alive:
             # A late cleanup fault may require a report-only writer.
             state['_run'] = None
+        
         return state
 
     @contextmanager
@@ -905,8 +915,10 @@ class RunDataset:
                         sample = (order - 1) // len(self._roles) + 1
                         if samples is None or sample in samples:
                             row.update(self._confirmed_identity(row['camera_slot'], order))
+                        
                         if first_image is None:
                             first_image = self.folder / row['path']
+                       
                         writer.writerow(row)
                         if progress is not None:
                             progress()

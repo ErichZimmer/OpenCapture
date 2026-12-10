@@ -31,6 +31,7 @@ def launch_picker(initial, output, title, *, select_file=False):
         str(initial),
         title,
     ]
+
     if select_file:
         command.append('file')
 
@@ -55,6 +56,7 @@ class DesktopPicker:
         with self.lock:
             if token in self.cancelled:
                 raise ProjectError('The desktop folder picker has closed.', 410)
+           
             if token in self.jobs or token in self.files:
                 return token
 
@@ -87,15 +89,18 @@ class DesktopPicker:
             if token in self.files:
                 path, _ = self.files[token]
                 return {'pending': False, 'path': path, 'purpose': 'adapter'}
+           
             if token not in self.jobs:
                 raise ProjectError('The desktop picker has closed.', 410)
 
             process, output, timer, purpose = self.jobs[token]
             code = process.poll()
+            
             if code is None:
                 return {'pending': True}
 
             del self.jobs[token]
+            
             try:
                 with output:
                     if code:

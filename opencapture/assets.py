@@ -17,6 +17,7 @@ def verify_vendor(directory):
         digest, name = match.groups()
         path = PurePosixPath(name)
         unsafe_path = path.is_absolute() or '..' in path.parts or name != path.as_posix()
+        
         if unsafe_path or name in records:
             raise ValueError(f'Unsafe or duplicate vendor asset name: {name}')
         records[name] = digest
@@ -38,6 +39,7 @@ def verify_hashes(directory, manifest, records, label, excluded_suffixes=()):
         for file in directory.rglob('*')
         if file.is_file() and file != manifest and file.suffix not in excluded_suffixes
     }
+    
     if not records or assets.keys() != records.keys():
         raise ValueError(f'The {label} directory and SHA-256 manifest contain different files.')
 
@@ -54,6 +56,7 @@ if __name__ == '__main__':
     package = Path(__file__).parent
     vendor = verify_vendor(package / 'static' / 'vendor')
     starter = verify_starter(package / 'defaults')
+    
     if len(sys.argv) == 2:
         verify_vendor(Path(sys.argv[1]))
 

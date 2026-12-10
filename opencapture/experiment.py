@@ -100,9 +100,11 @@ class _ExperimentLoader(yaml.SafeLoader):
         event = self.peek_event()
         if event.anchor is not None or event.tag is not None:
             raise ProjectError('YAML anchors, aliases and tags are unsupported.')
+        
         if isinstance(event, yaml.ScalarEvent):
             if len(event.value) > 4096:
                 raise ProjectError('The YAML scalar is too long.')
+            
             if _SURROGATE.search(event.value):
                 # JSON exports can escape one character as a UTF-16 pair.
                 units = event.value.encode('utf-16-le', errors='surrogatepass')
@@ -117,6 +119,7 @@ class _ExperimentLoader(yaml.SafeLoader):
         kind = node.tag.removeprefix('tag:yaml.org,2002:')
         if kind not in ('map', 'seq', 'str', 'int', 'float', 'null', 'bool'):
             raise ProjectError(f'Unsupported YAML value type: {kind}.')
+        
         return node
 
     def construct_mapping(self, node, deep=False):
@@ -124,6 +127,7 @@ class _ExperimentLoader(yaml.SafeLoader):
         for key_node, value_node in node.value:
             if key_node.tag != 'tag:yaml.org,2002:str':
                 raise ProjectError('YAML field names must be strings.')
+            
             key = key_node.value
             if key in result:
                 raise ProjectError(f'Duplicate YAML field: {key}.')
@@ -158,8 +162,10 @@ def _windows_handle_path(source):
     handle = msvcrt.get_osfhandle(source.fileno())
     buffer = ctypes.create_unicode_buffer(32768)
     size = final_path(handle, buffer, len(buffer), 0)
+    
     if not size:
         raise ctypes.WinError(ctypes.get_last_error())
+    
     if size >= len(buffer):
         raise ProjectError('The resolved input path is too long.')
 
@@ -171,6 +177,7 @@ def _open_input(path):
     selected = path.lstat()
     attributes = getattr(selected, 'st_file_attributes', 0)
     is_link = attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    
     if not stat.S_ISREG(selected.st_mode) or is_link:
         raise ProjectError(f'{path.name} must be a regular file.')
 
@@ -200,6 +207,7 @@ def _open_input(path):
 
         opened = os.fstat(source.fileno())
         same_file = os.path.samestat(selected, opened)
+        
         if not stat.S_ISREG(opened.st_mode) or not same_file:
             raise ProjectError(f'The selected file for {path.name} changed.')
 
@@ -240,10 +248,13 @@ class CapturePlan:
 def _canonical_numbers(value):
     if isinstance(value, dict):
         return {key: _canonical_numbers(item) for key, item in value.items()}
+    
     if isinstance(value, list):
         return [_canonical_numbers(item) for item in value]
+    
     if isinstance(value, float) and value.is_integer():
         return int(value)
+    
     return value
 
 
@@ -274,12 +285,14 @@ class _ProfileFiles(ExitStack):
         parts = [folder_part(part) for part in parents if part != '.']
         path = self.directory.joinpath(*parts, folder_part(filename))
         spelling = str(path)
+        
         if spelling in self.references:
             return self.records[self.references[spelling]]
 
         # Keep each verified handle open so its identifier cannot be reused.
         canonical = resolve_selection(self.directory, path)
         source, metadata = self.enter_context(_open_input(canonical))
+        
         if not metadata.st_ino:
             raise ProjectError('Cannot identify the referenced profile file.')
 
@@ -289,6 +302,7 @@ class _ProfileFiles(ExitStack):
             self.records[identity] = _parse_yaml(canonical, contents)
 
         self.references[spelling] = identity
+        
         return self.records[identity]
 
     def verify_references(self):
@@ -297,6 +311,7 @@ class _ProfileFiles(ExitStack):
         for spelling, identity in self.references.items():
             path = Path(spelling)
             current = path.lstat()
+            
             if (current.st_dev, current.st_ino) != identity:
                 message = f'The referenced profile {path.name} changed.'
                 raise ProjectError(message)
@@ -329,8 +344,10 @@ def _capture(value):
     required = ('mode', 'samples', 'timing')
     object_fields(value, (*CAPTURE_SETTINGS, 'timing', 'start'), required)
     timing = value['timing']
+    
     if timing not in ('free_run', 'hardware'):
         raise ProjectError('Choose free_run or hardware sample timing.')
+    
     start = value.get('start', 'software')
     if start not in ('software', 'physical'):
         raise ProjectError('Choose a software or physical run start.')
@@ -340,14 +357,17 @@ def _capture(value):
         settings.update(triggerDelayUs=None, triggerSkips=None)
     else:
         settings['repetitionFrequencyHz'] = None
+    
     if value['mode'] == 'autocorrelation':
         settings['interframeUs'] = 60
 
     for field, key in CAPTURE_SETTINGS.items():
         if field in value:
             settings[key] = value[field]
+    
     settings['triggerMode'] = 'free' if timing == 'free_run' else 'triggered'
     capture = read_acquisition_settings(settings)
+    
     if capture.mode == 'single_exposure':
         capture = replace(capture, interframe_us=None)
 
@@ -369,6 +389,7 @@ def _capture(value):
 def _channels(value, count, choices):
     if not isinstance(value, list) or len(value) != count:
         raise ProjectError('Assign each synchronizer input in the profile.')
+    
     if any(item not in choices for item in value):
         raise ProjectError('Unsupported synchronizer input function.')
 
@@ -379,6 +400,7 @@ def _synchronizer(value, capture, files):
     fields = ('device', 'profile', 'laser_profile', 'outputs', 'trigger', 'gate')
     optional = ('sequence_profile', *SIGNAL_FIELDS.values())
     object_fields(value, (*fields, *optional), fields)
+    
     if value.get('sequence_profile', SEQUENCE_PROFILE) != SEQUENCE_PROFILE:
         raise ProjectError('Unsupported synchronizer sequence profile.')
 
@@ -464,19 +486,24 @@ def _cameras(rows, files, mode):
         )
         object_fields(row, (*fields, *optional), fields)
         alias = row['alias']
+        
         if alias not in CAMERA_SLOTS or alias in aliases:
             raise ProjectError('Choose unique slots cam0–cam7.')
+        
         aliases.add(alias)
 
         serial = _text(row['serial'], 'camera serial number')
         profile = _profile(row['profile'], 'camera', files)
         selector = None
+        
         if 'device_id' in row:
             selector = _text(
                 row['device_id'], 'camera device ID', max_length=MAX_RECORD_BYTES,
             )
+            
             if selector in devices:
                 raise ProjectError('Assign each physical camera only once.')
+            
             identity = gentl_identity(selector)
             if identity and identity[1] != serial:
                 raise ProjectError('The GenTL ID conflicts with the saved camera identity.')
@@ -486,6 +513,7 @@ def _cameras(rows, files, mode):
         identity = (profile.adapter, serial)
         if identity in serials and (selector is None or serials[identity] is None):
             raise ProjectError('Provide distinct device IDs for cameras sharing a serial.')
+        
         serials[identity] = selector
 
         output = {
@@ -493,9 +521,11 @@ def _cameras(rows, files, mode):
             'gainDb': row.get('gain_db', 0),
             'sensorBinning': row.get('sensor_binning', False),
         }
+        
         if output['bitDepth'] not in PIXEL_FORMATS:
             message = f'{alias}: choose an unpacked monochrome pixel format.'
             raise ProjectError(message)
+        
         settings = profile.as_record()
         check_camera_output(alias, output, settings)
 
@@ -514,6 +544,7 @@ def _cameras(rows, files, mode):
         line = _text(row['trigger_input'], 'camera trigger input')
         if not re.fullmatch(r'Line[0-9]+', line):
             raise ProjectError('Choose a numbered camera trigger input.')
+        
         if row['trigger_edge'] not in ('rising', 'falling'):
             raise ProjectError('Choose a rising or falling camera trigger edge.')
 
@@ -594,6 +625,7 @@ def resolve_acquisition(document, directory=None):
 
     laser = sync['laser_profile']
     diode = isinstance(laser, DiodeLaserProfile)
+    
     if diode and 'pulse_energy_percent' in document['capture']:
         message = (
             'Diode profiles use pulse duration. Remove '
@@ -618,6 +650,7 @@ def resolve_acquisition(document, directory=None):
     canonical = _canonical_numbers(snapshot)
     clock, pulses = synchronizer_config(canonical)
     canonical['sequence'].update(clock_params=clock, pulse_params=pulses)
+    
     return canonical
 
 
@@ -643,8 +676,10 @@ def load_experiment(path, roots):
     document = _parse_yaml(path, contents)
     if isinstance(document, dict) and 'sequence' in document:
         document.pop('sequence')
+        
         if isinstance(document.get('destination'), dict):
             document['destination'].pop('path', None)
+        
         if isinstance(document.get('cameras'), list):
             for camera in document['cameras']:
                 if isinstance(camera, dict):
@@ -707,6 +742,7 @@ def _project_document(
     sync = read_synchronizer_assignment(
         project['synchronizer'], ids,
     )
+    
     if sync.device_id is None or sync.laser_profile_id is None:
         raise ProjectError('Assign a synchronizer and a laser profile.')
 
@@ -730,7 +766,9 @@ def _project_document(
     cameras = []
     if camera_slot is not None:
         assignments = [row for row in assignments if row.slot == camera_slot]
+    
     records = camera_files(folder, assignments, _saved_record)
+    
     for assignment in assignments:
         device = ids['cameraDevices'][assignment.device_id]
         profile = ids['cameraProfiles'][assignment.profile_id]
@@ -751,6 +789,7 @@ def _project_document(
     profile = ids['profiles'][sync.profile_id]
     signals = sync.signal_settings()
     inputs = {}
+    
     for kind, supported in (
         ('trigger', profile['externalTrigger']),
         ('gate', profile['externalGate']),

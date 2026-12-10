@@ -115,6 +115,7 @@ def read_synchronizer_assignment(row, ids) -> SynchronizerAssignment:
         SynchronizerRegistration(item['deviceId'], item['profileId'])
         for item in row['registrations']
     )
+
     return SynchronizerAssignment(
         device_id=row['deviceId'],
         profile_id=row['profileId'],
@@ -161,6 +162,7 @@ def device_ids(project):
 def project_catalog(project):
     saved = project['setupRecords']
     categories = PROFILE_TYPES + DEVICE_TYPES
+    
     if not isinstance(saved, dict) or saved.keys() - set(categories):
         raise ProjectError('Invalid project setup records.', 409)
 
@@ -168,6 +170,7 @@ def project_catalog(project):
         key: [{'id': identifier, 'name': name} for identifier, name in rows]
         for key, rows in ROUTING_FUNCTIONS.items()
     }
+
     return {
         'schemaVersion': 1,
         **functions,
@@ -248,6 +251,7 @@ def workspace_catalog(saved, project, library, inventory):
         devices = {row['id']: {**row, 'connected': True} for row in found}
         for row in saved[key]:
             identifier = row['id']
+            
             if identifier not in assigned[key]:
                 continue
 
@@ -271,6 +275,7 @@ def workspace_catalog(saved, project, library, inventory):
         for profile in result['cameraProfiles']
         if not profile.get('archived')
     }
+
     known = set(matches.values())
     for camera in result['cameraDevices']:
         default = camera.get('defaultProfileId')

@@ -74,6 +74,7 @@ class AcquisitionSettings:
             'keep_incomplete_capture': self.keep_incomplete_capture,
             'save_tiffs': self.save_tiffs,
         }
+        
         if include_energy:
             capture['pulse_energy_percent'] = self.pulse_energy_percent
         elif self.diode_pulse_duration_us is not None:

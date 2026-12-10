@@ -91,6 +91,7 @@ def check_project_manifest(project, folder, identifier=None):
 
     values = {key: project.get(key) for key in SETTINGS}
     settings = settings_changes(values)
+
     if values['imageLayout'] != settings['imageLayout']:
         raise ProjectError('Choose a supported image layout.', 409)
 
@@ -196,6 +197,7 @@ def camera_files(folder, cameras, reader=read_record):
     for camera in cameras:
         slot = camera.slot
         path = contained_path(directory, f'{slot}.json')
+
         if not path.is_file():
             raise ProjectError(f'{slot}.json is missing or is not a regular file.', 409)
 
@@ -284,8 +286,10 @@ class ProjectStore:
     def _registered_folder(self, identifier, entry):
         folder = outside_state(entry['path'], self.state_root)
         record = read_record(contained_path(folder, 'project.json'))
+        
         if not isinstance(record, dict) or record.get('id') != identifier:
             raise ProjectError('The registered project is unavailable.', 404)
+       
         return folder
 
     def _folder(self, identifier):
@@ -475,6 +479,7 @@ class ProjectStore:
         folder = self.data_path(identifier, relative)
         if not folder.exists() and relative in DATA_FOLDERS:
             return []
+        
         if not folder.is_dir():
             raise ProjectError('Unknown project folder.', 404)
 
@@ -495,6 +500,7 @@ class ProjectStore:
         with self.lock:
             folder = self._folder(identifier)
             project, _ = self._project_data(identifier, folder)
+            
             if type(revision) is not int or revision != project['revision']:
                 raise ProjectError('Project changed. Reload before starting capture.', 409)
 
@@ -595,6 +601,7 @@ class ProjectStore:
 
             if parent == self.root:
                 parent.mkdir(parents=True, exist_ok=True)
+            
             settings = {**changes, 'creationFingerprint': fingerprint}
             workspace = self._create(identifier, settings, destination=destination)
 
@@ -608,6 +615,7 @@ class ProjectStore:
         fields = ('revision', section, 'profileRevision')
         if section in ('cameras', 'synchronizer'):
             fields += ('selectedIdentities',)
+        
         object_fields(body, fields, ('revision', section))
         if type(body['revision']) is not int or body['revision'] < 1:
             raise ProjectError('A valid project revision is required.')
@@ -725,11 +733,13 @@ class ProjectStore:
             with ExitStack() as rollback:
                 if after != before:
                     write_camera_files(folder, before, after, rollback)
+                
                 if section == 'settings' and 'name' in settings:
                     entry = {'name': settings['name'], 'path': str(folder)}
                     if locations[identifier] != entry:
                         self.state.save_project_locations({**locations, identifier: entry})
                         rollback.callback(self.state.save_project_locations, locations)
+                
                 write_record(path, project_record(project))
                 rollback.pop_all()
 
@@ -744,6 +754,7 @@ class ProjectStore:
         category = 'devices' if section == 'synchronizer' else 'cameraDevices'
         current_devices = device_ids(project)[category]
         selected = body.get('selectedIdentities', {})
+       
         if not isinstance(selected, dict):
             raise ProjectError('Selected device identities must be an object.')
 
@@ -753,6 +764,7 @@ class ProjectStore:
             fresh, fresh_ids = self._records(
                 identifier, folder, inventory=inventory,
             )
+           
             if fresh['profileRevision'] != workspace['profileRevision']:
                 message = 'The profile library changed during discovery. Reopen the assignment.'
                 raise ProjectError(message, 409)

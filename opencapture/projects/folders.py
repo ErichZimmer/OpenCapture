@@ -30,6 +30,7 @@ def windows_extended_path(path):
 
     if name.startswith('\\\\'):
         name = 'UNC\\' + name[2:]
+
     return '\\\\?\\' + name
 
 
@@ -40,6 +41,7 @@ def outside_state(path, state_root):
         raise ProjectError('Cannot resolve the selected path.', 403) from error
 
     _check_outside_state(folder, state_root)
+
     return folder
 
 
@@ -67,6 +69,7 @@ def _contains_directory(state_root, identities):
     # A share or bind mount can hide a managed directory's ancestors.
     pending = [state_root]
     visited = set()
+
     while pending:
         folder = pending.pop()
         metadata = folder.lstat()
@@ -78,8 +81,10 @@ def _contains_directory(state_root, identities):
         identity = (metadata.st_dev, metadata.st_ino)
         if identity in identities:
             return True
+
         if identity in visited:
             continue
+
         visited.add(identity)
 
         with os.scandir(folder) as entries:
@@ -95,6 +100,7 @@ def _matches_backing_prefix(backing, protected, directory, source, target):
     prefix = backing.parts[: len(expected_parts)]
     if prefix == expected_parts:
         return True
+
     if len(prefix) < len(expected_parts):
         return False
 
@@ -102,6 +108,7 @@ def _matches_backing_prefix(backing, protected, directory, source, target):
     # prefix's identity even when its original path is inaccessible.
     _, source_root, source_point = source
     source_depth = len(source_root.parts)
+
     if source_depth <= len(prefix):
         visible_prefix = source_point.joinpath(*prefix[source_depth:])
         try:
@@ -194,6 +201,7 @@ def _mounted_state_alias(folder, state_root, identities):
 
             suffix = backing.parts[len(protected.parts) :]
             counterpart = directory.joinpath(*suffix)
+
             if counterpart.samefile(folder):
                 return True
         except (FileNotFoundError, NotADirectoryError):
@@ -214,8 +222,10 @@ def _check_outside_state(folder, state_root):
         if os.name == 'nt':
             folder = PureWindowsPath(windows_extended_path(folder))
             state_root = PureWindowsPath(windows_extended_path(state_root))
+        
         if folder.is_relative_to(state_root):
             raise ProjectError(message, 403)
+        
         return
 
     accessible_child = None
@@ -244,6 +254,7 @@ def _check_outside_state(folder, state_root):
             matches = os.path.samestat(state, selected)
             accessible_child = ancestor, selected
             identities.add((selected.st_dev, selected.st_ino))
+            
             if nearest is None:
                 nearest = ancestor
 
@@ -308,6 +319,7 @@ def choose_parent(root, relative):
 def host_directory(root, value):
     if not isinstance(value, str) or '\x00' in value:
         raise ProjectError('Enter an existing parent folder.')
+    
     if os.name == 'nt' and len(value) >= 2 and value[0] == value[-1] == '"':
         value = value[1:-1]
 
@@ -371,6 +383,7 @@ def capture_destination(roots, root_id, relative):
     root = outside_state(roots[root_id], state)
     folder = root
     parts = relative.split('/') if relative else ()
+
     for part in parts:
         folder = safe_child(folder, part)
 
@@ -407,6 +420,7 @@ def project_parent(root, value):
         manifest = ancestor / 'project.json'
         if not manifest.is_file():
             continue
+
         # The default-root navigator treats any project.json as the end of that branch.
         if ancestor.is_relative_to(root):
             raise ProjectError('Choose a parent folder outside an existing project.')
@@ -491,4 +505,7 @@ def child_folders(root, relative):
         except (OSError, ProjectError):
             continue
 
-    return {'path': relative, 'folders': sorted(children, key=str.casefold)}
+    return {
+        'path': relative, 
+        'folders': sorted(children, key=str.casefold)
+    }

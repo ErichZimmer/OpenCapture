@@ -97,6 +97,7 @@ def create_app(
     )
     projects = ProjectStore(root, profiles, inventory, demo=demo, user_state=user_state)
     picker = DesktopPicker()
+    
     if capture_rig is None:
         capture_rig = FixtureRig if demo else hardware_rig_factory(registry=registry)
 
@@ -219,6 +220,7 @@ def create_app(
             body['revision'],
             source,
         )
+        
         if token is not None:
             picker.cancel(token)
 
@@ -246,6 +248,7 @@ def create_app(
         path = request.args.get('path', '')
         entries = projects.files(identifier, path)
         run, separator, subfolder = (path + '/').partition('/images/')
+        
         if not separator or not run.startswith('images/'):
             return jsonify(entries=entries)
 
@@ -306,6 +309,7 @@ def create_app(
             order = request.args.get('order')
             path, row = indexed_frame(directory, slot=slot, order=order)
             slot, order = row['camera_slot'], row['acquisition_order']
+            
             if view:
                 selection = {'folder': folder, 'camera': slot, 'order': order}
                 return render_template('image.html', filename=path.name, selection=selection)

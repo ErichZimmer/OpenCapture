@@ -1,7 +1,3 @@
-"""
-Share capture-host ownership and track outstanding device operations.
-"""
-
 import os
 import tempfile
 import threading

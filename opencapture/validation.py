@@ -52,6 +52,7 @@ def object_fields(value, allowed, required=()):
     fields = set(value)
     if fields - set(allowed):
         raise ProjectError('The request contains an unsupported field.')
+    
     if set(required) - fields:
         raise ProjectError('The request is missing a required field.')
 
@@ -80,10 +81,13 @@ def settings_changes(value):
 
     if 'name' in changes and not changes['name']:
         raise ProjectError('Enter a project name.')
+    
     if 'projectType' in changes and changes['projectType'] not in ('Planar', 'Stereo'):
         raise ProjectError('Choose a supported project type.')
+    
     if 'imageLayout' in changes and changes['imageLayout'] not in ('Single folder', 'Per camera'):
         raise ProjectError('Choose a supported image layout.')
+    
     if 'timeZone' in changes and not changes['timeZone']:
         raise ProjectError('Enter a time zone.')
 
@@ -94,6 +98,7 @@ def check_trigger_limits(profile):
     for source in ('Internal', 'External'):
         low = profile.get(f'min{source}RateHz')
         high = profile.get(f'max{source}RateHz')
+        
         for value in (low, high):
             if value is not None and (
                 type(value) not in (int, float)
@@ -116,6 +121,7 @@ def check_internal_rate(profile, rate):
 
     low = profile.get('minInternalRateHz')
     high = profile.get('maxInternalRateHz')
+
     if (low is None or low <= rate) and (high is None or rate <= high):
         return
 
@@ -131,6 +137,7 @@ def check_internal_rate(profile, rate):
         f'{rate} Hz is outside the Internal Trigger rate limits for '
         f'{name} ({permitted}).'
     )
+
     raise ProjectError(message)
 
 
@@ -140,12 +147,16 @@ def acquisition_settings(value, profile=None):
     mode = value['mode']
     if mode not in ('single_exposure', 'double_exposure_ab', 'autocorrelation'):
         raise ProjectError('Choose a supported acquisition mode.')
+    
     if value['start'] not in ('software', 'physical'):
         raise ProjectError('Choose Software or Physical button for Start.')
+    
     if value['triggerMode'] not in ('free', 'triggered'):
         raise ProjectError('Choose Free Run or Triggered.')
+    
     if value['onOvertrigger'] not in ('stop', 'continue'):
         raise ProjectError('Choose stop or continue for frame count faults.')
+    
     if type(value['keepIncompleteCapture']) is not bool:
         message = 'Choose whether to keep images from incomplete captures.'
         raise ProjectError(message)
@@ -164,6 +175,7 @@ def acquisition_settings(value, profile=None):
         number = value[key]
         if optional and number is None:
             continue
+        
         if type(number) is not int or not minimum <= number <= maximum:
             message = f'{label} must be a whole number from {minimum:,} to {maximum:,}.'
             raise ProjectError(message)
@@ -178,6 +190,7 @@ def acquisition_settings(value, profile=None):
     if rate is not None:
         if type(rate) in (int, float) and value['triggerMode'] == 'free':
             check_internal_rate(profile, rate)
+        
         if type(rate) not in (int, float) or not 0 < rate <= float_info.max:
             message = 'Rep. frequency must be positive and finite or blank.'
             raise ProjectError(message)
@@ -199,6 +212,7 @@ def acquisition_settings(value, profile=None):
 
 def read_acquisition_settings(record):
     record = acquisition_settings(record)
+    
     return AcquisitionSettings.from_record(record)
 
 
@@ -223,10 +237,12 @@ def validate_signal_settings(settings, outputs, triggers, gates):
         'trigger_voltages': triggers,
         'gate_voltages': gates,
     }
+
     for field, values in settings.items():
         label = field.replace('_', ' ')
         if field in ('trigger_voltages', 'gate_voltages') and not counts[field]:
             raise ProjectError(f'{label} requires a supported input.')
+        
         if not isinstance(values, list) or len(values) != counts[field]:
             raise ProjectError(f'Set {label} for every profile channel.')
 
@@ -261,8 +277,10 @@ def validate_synchronizer(value, ids):
 
     if device_id is not None:
         existing_id(device_id, ids['devices'], 'synchronizer')
+    
     if profile_id is not None or device_id is not None:
         existing_id(profile_id, ids['profiles'], 'synchronizer profile')
+    
     if laser_profile_id is not None:
         existing_id(laser_profile_id, ids['laserProfiles'], 'laser profile')
 
@@ -287,6 +305,7 @@ def validate_synchronizer(value, ids):
 
         if registered_device in profiles_by_device:
             raise ProjectError('A synchronizer can be registered only once.')
+        
         profiles_by_device[registered_device] = registered_profile
 
     if device_id is not None and profiles_by_device.get(device_id) != profile_id:
@@ -306,6 +325,7 @@ def validate_synchronizer(value, ids):
 
     outputs = value['outputs']
     channel_count = profile.get('outputChannels', 0)
+
     if not isinstance(outputs, list) or len(outputs) != channel_count:
         message = f'Set a function for each of the {channel_count} output channels.'
         raise ProjectError(message)
@@ -339,6 +359,7 @@ def gentl_identity(identifier):
         parts = identifier.split(':')
         if len(parts) != 7 or not all(parts[1:]):
             raise ProjectError('Invalid managed GenTL camera ID.')
+
         return unquote(parts[-2]), unquote(parts[-1])
 
     if identifier.startswith('gentl:'):
@@ -354,8 +375,10 @@ def camera_identity(device):
     vendor = device.get('vendor') or ''
     identifier = device['id']
     identity = gentl_identity(identifier)
+
     if not vendor and identity:
         vendor = identity[0]
+
     manufacturer = vendor.strip().casefold()
     serial = str(device.get('serial') or '').strip()
 
@@ -376,9 +399,11 @@ def camera_exposure(value, label, profile=None):
     if profile is not None:
         low = profile.get('minExposureUs')
         high = profile.get('maxExposureUs')
+        
         if low is not None and value < low:
             message = f'{label} is below the profile minimum ({low} µs).'
             raise ProjectError(message)
+        
         if high is not None and value > high:
             message = f'{label} exceeds the profile maximum ({high} µs).'
             raise ProjectError(message)
@@ -414,8 +439,10 @@ def camera_capabilities(payload):
 
     if ('minGainDb' in payload) != ('maxGainDb' in payload):
         raise ProjectError('Specify both gain limits in dB.')
+    
     low = gain_value(payload.get('minGainDb', 0), 'Minimum gain')
     high = gain_value(payload.get('maxGainDb', 0), 'Maximum gain')
+    
     if low > high:
         raise ProjectError('Minimum gain cannot exceed maximum gain.')
 
@@ -446,8 +473,10 @@ def saved_camera_output(record):
 
 def check_camera_output(slot, output, profile=None):
     depth = output['bitDepth']
+    
     if not isinstance(depth, str):
         raise ProjectError(f'{slot}: Bit Depth must be a format name.')
+    
     gain = gain_value(output['gainDb'], f'{slot} Gain')
     check_sensor_binning(slot, output['sensorBinning'], profile)
 
@@ -461,6 +490,7 @@ def check_camera_output(slot, output, profile=None):
 
     low = profile.get('minGainDb', 0)
     high = profile.get('maxGainDb', 0)
+    
     if not low <= gain <= high:
         raise ProjectError(f'{slot}: Gain must be {low} to {high} dB.')
 
@@ -471,6 +501,7 @@ def check_sensor_binning(slot, enabled, profile):
 
     if not enabled or profile is None:
         return
+    
     if profile.get('sensorBinning') is not True:
         message = f'{slot}: profile does not support Sensor Binning.'
         raise ProjectError(message)
@@ -524,11 +555,13 @@ def validate_cameras(value, ids):
         if not isinstance(slot, str) or slot not in CAMERA_SLOTS:
             message = 'Choose an available camera slot from cam0 through cam7.'
             raise ProjectError(message)
+        
         if slot in slots or device_id in devices:
             raise ProjectError('Assign each camera and project slot at most once.')
 
         vendor, serial = camera_identity(ids['cameraDevices'][device_id])
         vendors = manufacturers.setdefault(serial, set())
+        
         if (
             serial
             and vendors

@@ -76,15 +76,19 @@ def check_adapter_details(manifest, adapters):
     message = 'Invalid OpenCapture adapter index.'
     revision = manifest.get('adapterRevision', 1)
     details = manifest.get('adapterDetails', {})
+    
     if type(revision) is not int or revision < 1:
         raise ProjectError(message, 409)
+    
     if not isinstance(details, dict) or details.keys() - adapters.keys():
         raise ProjectError(message, 409)
+    
     if any(not ADAPTER_ID.fullmatch(identifier) for identifier in adapters):
         raise ProjectError(message, 409)
 
     for record in details.values():
         name = record.get('name') if isinstance(record, dict) else None
+        
         if not isinstance(name, str) or not name.strip() or len(name) > 120:
             raise ProjectError(message, 409)
 
@@ -99,6 +103,7 @@ def checked_manifest(path, profile_prefix):
 
     schema = manifest.get('schemaVersion')
     revision = manifest.get('profileRevision')
+    
     if (
         type(schema) is not int
         or schema != 1
@@ -111,6 +116,7 @@ def checked_manifest(path, profile_prefix):
     files = manifest.get('files')
     profiles = manifest.get('profiles')
     adapters = manifest.get('adapters')
+    
     if (
         not isinstance(files, dict)
         or not isinstance(profiles, dict)
@@ -148,6 +154,7 @@ def checked_manifest(path, profile_prefix):
             ):
                 message = 'Invalid or duplicate file entry in the OpenCapture state manifest.'
                 raise ProjectError(message, 409)
+
             seen_paths.add(file)
 
     if 'pending' in manifest:
@@ -164,6 +171,7 @@ def check_pending_update(pending, files, manifest_name, profile_prefix):
     file = pending.get('file')
     profile_path = rf'{re.escape(profile_prefix)}{FILE_STEM}\.json'
     adapter_path = rf'adapters/{FILE_STEM}\.py'
+    
     if (
         not isinstance(file, str)
         or not re.fullmatch(rf'(?:{profile_path}|{adapter_path})', file)
@@ -200,6 +208,7 @@ def file_digest(path):
         # Windows prevents a read across the locked byte even in an empty file.
         if os.fstat(source.fileno()).st_size == 0:
             return hashlib.sha256(b'').hexdigest()
+        
         return hashlib.file_digest(source, 'sha256').hexdigest()
 
 
@@ -222,6 +231,7 @@ def tree_files(root, manifest_name):
         for name in files:
             file = contained_path(directory, name)
             relative = file.relative_to(root).as_posix()
+            
             if relative == manifest_name:
                 continue
 
@@ -391,6 +401,7 @@ class UserState:
     def save_project_locations(self, locations):
         file = 'projects/locations.json'
         path = state_path(self.root, file)
+        
         with self.lock:
             manifest = self.manifest_for_update()
             _, previous = self.read(manifest, file)
@@ -439,6 +450,7 @@ class UserState:
                 key: self._copy_starter(starter, file, self.profile_prefix)
                 for key, file in entries.items()
             }
+        
         if profiles_only:
             added = {file for entries in manifest['profiles'].values() for file in entries.values()}
         else:
@@ -488,6 +500,7 @@ class UserState:
     def _version_path(file, contents):
         stem, suffix = file.rsplit('.', 1)
         digest = hashlib.sha256(contents).hexdigest()
+        
         return f'{stem}-{digest}.{suffix}', digest
 
     def _stage(self, file, contents):
@@ -543,6 +556,7 @@ class UserState:
 
             added = (updated,) if updated else ()
             self.update_manifest(manifest, added=added, removed=retired)
+        
         except Exception:
             if 'pending' in prepared:
                 try:
