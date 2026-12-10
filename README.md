@@ -44,12 +44,32 @@ pip install opencapture
 OpenCapture is not yet published on PyPI, so this command does not
 currently install it.
 
-Install the wheel on the capture host, then register each vendor's GenTL
-producer and its companion files together. A Basler bundle can contain
-both USB3 and GigE producers.
+The Meson build selects the Basler USB3 and GigE producers for the
+capture host. The repository stores them under
+`external/cti/basler/<platform>/` with Basler's license and third-party
+notices. The wheel includes the selected bundle. On first use OpenCapture
+copies it into `~/.opencapture/adapters/cti/basler/` and indexes the
+files in its SHA-256 manifest.
+
+| Build target | Bundled Basler producer source |
+| --- | --- |
+| Windows x86-64 | [pylon 26.01 Windows x64 runtime](https://www.baslerweb.com/en/software/pylon/) |
+| Linux x86-64 | [pylon 7.5.0.15658 Linux SDK](https://downloads-ctf.baslerweb.com/dg51pdwahxgw/16EbjATpV78LtOFUQ1VpJM/ab3db40227afb59df3eb1cccf0c5addc/pylon-7.5.0.15658-linux-x86_64_debs.tar.gz) |
+| macOS Intel or Apple Silicon | [pylon framework from the official pypylon 26.10 wheels](https://pypi.org/project/pypylon/26.10/#files) |
+
+Install compatible Basler runtime libraries and transport drivers on
+the host. On macOS the producers load the pylon framework's
+`libgxapi.16.dylib` and `libuxapi.15.dylib`. Make the framework's
+`Libraries` directory available to the dynamic loader.
+
+Build a source distribution and a wheel from a committed checkout with
+`python -m build`. For reproducible wheel timestamps, set
+`SOURCE_DATE_EPOCH` to a fixed Unix timestamp before building.
+
+Use `install-cti` to register additional vendor bundles:
 
 ```sh
-opencapture install-cti basler path/to/ProducerU3V.cti path/to/ProducerGEV.cti
+opencapture install-cti vendor path/to/producer.cti
 opencapture devices
 ```
 

@@ -32,6 +32,29 @@ class UserStateTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), manifest["files"][file])
         return path
 
+    def test_first_use_copies_vendor_tree_and_preserves_custom_producer(self):
+        bundled = self.home / 'bundled'
+        vendor = bundled / 'example'
+        notices = vendor / 'notices'
+        notices.mkdir(parents=True)
+        (notices / 'License.txt').write_bytes(b'notice')
+        (vendor / 'Camera.cti').write_bytes(b'producer')
+
+        custom = self.root / 'adapters' / 'cti' / 'custom'
+        custom.mkdir(parents=True)
+        (custom / 'Camera.cti').write_bytes(b'operator')
+        (bundled / 'custom').mkdir()
+        (bundled / 'custom' / 'Camera.cti').write_bytes(b'other')
+
+        with patch('opencapture.user_state.BUNDLED_CTI', bundled):
+            state = UserState(self.root)
+            manifest = state.manifest()
+            for file in ('Camera.cti', 'notices/License.txt'):
+                copied = self.file_for(manifest, 'adapters/cti/example/' + file)
+                self.assertEqual(copied.read_bytes(), (vendor / file).read_bytes())
+            self.assertEqual((custom / 'Camera.cti').read_bytes(), b'operator')
+            self.assertEqual(UserState(self.root).manifest(), manifest)
+
     def test_fresh_state_matches_the_copyable_starter(self):
         state = UserState(self.root)
         manifest = state.manifest()

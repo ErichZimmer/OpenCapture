@@ -2,6 +2,7 @@ import hashlib
 import logging
 import os
 import re
+import shutil
 import stat
 import tempfile
 from pathlib import Path
@@ -20,6 +21,7 @@ from .projects.store import (
 from .validation import ADAPTER_ID, ProjectError
 
 STARTER = Path(__file__).resolve().parent / 'defaults'
+BUNDLED_CTI = Path(__file__).resolve().parent / 'adapters' / 'cti'
 MANIFEST = 'manifest.json'
 PROFILES_MANIFEST = 'profiles-manifest.json'
 MAX_MANIFEST_BYTES = 8 * MAX_RECORD_BYTES
@@ -231,7 +233,14 @@ def tree_files(root, manifest_name):
 
 
 class UserState:
-    def __init__(self, root, *, profiles_only=False, initialize=True):
+    def __init__(
+        self,
+        root,
+        *,
+        profiles_only=False,
+        initialize=True,
+        skip_cti_vendor=None,
+    ):
         self.root = Path(root).expanduser().resolve()
         self.profile_prefix = '' if profiles_only else 'profiles/'
         self.manifest_name = PROFILES_MANIFEST if profiles_only else MANIFEST
@@ -250,7 +259,7 @@ class UserState:
         with self.lock:
             if not self._manifest_path().exists():
                 self._clear_staged_writes()
-                self._initialize(profiles_only)
+                self._initialize(profiles_only, skip_cti_vendor)
             else:
                 manifest = self.manifest()
                 self._clear_staged_writes(manifest['files'])
@@ -349,7 +358,7 @@ class UserState:
 
         return relative_file, contents
 
-    def _initialize(self, profiles_only):
+    def _initialize(self, profiles_only, skip_cti_vendor):
         starter_path = contained_path(STARTER, MANIFEST)
         starter = checked_manifest(starter_path, 'profiles/')
 
@@ -387,8 +396,29 @@ class UserState:
                 key: self._copy_starter(starter, file, 'adapters/')
                 for key, file in starter['adapters'].items()
             }
+            self._copy_cti_bundles(skip_cti_vendor)
             added = tree_files(self.root, self.manifest_name)
+
         self.update_manifest(manifest, added=added)
+
+    def _copy_cti_bundles(self, skip_vendor):
+        if not BUNDLED_CTI.is_dir():
+            return
+
+        directory = state_path(self.root, 'adapters/cti')
+        for vendor in BUNDLED_CTI.iterdir():
+            if vendor.name == skip_vendor or not vendor.is_dir():
+                continue
+
+            destination = contained_path(directory, vendor.name)
+            if destination.exists():
+                continue
+
+            directory.mkdir(exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=directory) as temporary:
+                staged = Path(temporary) / vendor.name
+                shutil.copytree(vendor, staged)
+                staged.rename(destination)
 
     def _copy_starter(self, starter, file, prefix):
         path, contents = verify_bytes(STARTER, file, starter['files'][file])

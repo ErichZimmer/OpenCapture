@@ -1,6 +1,7 @@
 import hashlib
 import json
 import re
+import sys
 from pathlib import Path, PurePosixPath
 
 
@@ -53,4 +54,7 @@ if __name__ == '__main__':
     package = Path(__file__).parent
     vendor = verify_vendor(package / 'static' / 'vendor')
     starter = verify_starter(package / 'defaults')
+    if len(sys.argv) == 2:
+        verify_vendor(Path(sys.argv[1]))
+
     print(f'Verified {vendor} vendor files and {starter} starter files.')

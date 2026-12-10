@@ -82,7 +82,7 @@ def main(argv=None):
         elif args.command == 'devices':
             return _discover_devices()
         elif args.command == 'install-cti':
-            state = UserState(app_data_root())
+            state = UserState(app_data_root(), skip_cti_vendor=args.vendor)
             folder = install_cti(state, args.vendor, args.files)
             print(f'Installed GenTL bundle in {folder}')
         else:
