@@ -1,3 +1,4 @@
+import csv
 import os
 import uuid
 from io import BytesIO
@@ -43,6 +44,18 @@ def project_payload():
             raise RequestEntityTooLarge()
 
     return request.get_json()
+
+
+def has_frame_index(directory):
+    if not (directory / 'frames.csv').is_file():
+        return False
+
+    try:
+        with frame_index(directory) as rows:
+            fields = rows.fieldnames or ()
+    except (csv.Error, UnicodeDecodeError):
+        return False
+    return {'path', 'camera_slot', 'acquisition_order'}.issubset(fields)
 
 
 def create_app(
@@ -252,7 +265,7 @@ def create_app(
             return jsonify(entries=entries)
 
         directory = projects.data_path(identifier, run)
-        if not (directory / 'frames.csv').is_file():
+        if not has_frame_index(directory):
             return jsonify(entries=entries)
 
         folders = [entry for entry in entries if entry['directory']]
@@ -294,7 +307,7 @@ def create_app(
                 canonical = path.resolve().relative_to(root).as_posix()
                 run, separator, name = canonical.rpartition('/images/')
                 directory = root / run
-                if separator and (directory / 'frames.csv').is_file():
+                if separator and has_frame_index(directory):
                     # The index publishes a TIFF once its write has closed.
                     _, row = indexed_frame(directory, relative='images/' + name)
                     selection = {

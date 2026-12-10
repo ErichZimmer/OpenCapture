@@ -296,6 +296,38 @@ class CaptureWorkflowTests(unittest.TestCase):
         with self.client.get(url, query_string=query) as response:
             self.assertEqual(response.data, standalone.read_bytes())
 
+    def test_imported_images_with_unrelated_csv_are_browsable(self):
+        imported = self.folder / 'images' / 'imported'
+        images = imported / 'images'
+        images.mkdir(parents=True)
+        image = images / 'reference.tif'
+        Image.new('L', (2, 2), 42).save(image)
+        (imported / 'frames.csv').write_text(
+            'frame,timestamp\n1,100\n', encoding='utf-8',
+        )
+
+        listing = self.client.get(
+            self.project + '/files',
+            query_string={'path': images.relative_to(self.folder).as_posix()},
+        )
+        self.assertEqual(listing.status_code, 200)
+        self.assertEqual(
+            listing.get_json()['entries'],
+            [{'name': image.name, 'directory': False}],
+        )
+
+        url = self.project + '/file'
+        query = {'path': image.relative_to(self.folder).as_posix()}
+        with self.client.get(url, query_string=query) as response:
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.data, image.read_bytes())
+
+        with self.client.get(url, query_string=query | {'preview': '1'}) as preview:
+            self.assertEqual(preview.status_code, 200)
+            with Image.open(BytesIO(preview.data)) as png:
+                self.assertEqual(png.format, 'PNG')
+                self.assertEqual(png.getpixel((0, 0)), 42)
+
     def test_buffered_capture_reviews_and_saves_matching_pairs(self):
         workspace = self.client.get(self.project + "/devices").get_json()
         project = workspace['project']
