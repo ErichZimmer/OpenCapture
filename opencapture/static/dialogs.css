@@ -160,6 +160,68 @@
 .oc-cameras-table th:nth-child(3) { width: 27%; }
 .oc-cameras-table th:nth-child(4) { width: 23%; }
 
+
+.oc-remove-projects {
+    --modal-width: min(940px, calc(100vw - 32px));
+}
+
+.oc-remove-projects::part(close),
+.oc-remove-confirm::part(close) {
+    display: none;
+}
+
+.oc-remove-projects .oc-dialog-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-right: 20px;
+}
+
+.oc-remove-projects .oc-dialog-title .oc-button {
+    font-size: 15px;
+    font-weight: 550;
+}
+
+.oc-remove-list {
+    height: clamp(145px, 30vh, 260px);
+    overflow: auto;
+    border: 1px solid var(--oc-line);
+    border-radius: 5px;
+}
+
+.oc-remove-list table { table-layout: fixed; }
+.oc-remove-list th:first-child { width: 40%; }
+.oc-remove-list thead th { position: sticky; top: 0; z-index: 1; }
+.oc-remove-list td { padding: 9px 10px; overflow-wrap: anywhere; }
+.oc-remove-list :is(th, td) { border-bottom: 1px solid var(--oc-line); }
+.oc-remove-list :is(th, td) + :is(th, td) { border-left: 1px solid var(--oc-line); }
+.oc-remove-list tr:has(input:checked) { background: #deedfc; }
+
+.oc-remove-choice {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    cursor: pointer;
+}
+
+.oc-remove-projects .oc-remove-choice input[type='checkbox'] {
+    width: 18px;
+    height: 18px;
+    min-height: 0;
+    flex: none;
+    padding: 0;
+    margin: 0;
+    accent-color: var(--oc-blue);
+}
+
+.oc-remove-option { display: grid; gap: 4px; margin-right: auto; }
+.oc-remove-option .oc-remove-choice { font-weight: 600; }
+.oc-remove-confirm { --modal-width: min(470px, calc(100vw - 32px)); }
+.oc-remove-confirm .oc-message { overflow-wrap: anywhere; }
+.oc-remove-confirm .oc-remove-data-ok { color: #fff; background: #b52b38; border-color: #a52531; }
+.oc-remove-confirm .oc-remove-data-ok:hover { background: #9f2430; }
+
 .oc-project { --modal-width: min(clamp(620px, 50vw, 760px), calc(100vw - 32px)); }
 .oc-project .oc-dialog-body { padding: 0 24px 22px; }
 .oc-tabs { display: flex; gap: 3px; border-bottom: 1px solid var(--oc-line); margin-bottom: 18px; }

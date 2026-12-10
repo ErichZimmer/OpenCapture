@@ -17,7 +17,7 @@ from .calibration.api import calibration_routes
 from .calibration.hardware import hardware_rig_factory
 from .calibration.rig import FixtureRig
 from .calibration.service import CalibrationService
-from .host import capture_lock_path
+from .host import capture_host_lock, capture_lock_path
 from .profiles.library import ProfileLibrary
 from .projects.folder_picker import DesktopPicker
 from .projects.folders import browse_directory, child_folders, default_project_root, outside_state
@@ -115,7 +115,9 @@ def create_app(
 
     calibration = CalibrationService(projects, capture_rig, capture_lock)
     app.register_blueprint(calibration_routes(calibration, project_payload))
-    capture = acquisition_routes(projects, capture_lock, demo, project_payload, registry)
+    capture, busy_projects = acquisition_routes(
+        projects, capture_lock, demo, project_payload, registry,
+    )
     app.register_blueprint(capture)
 
     @app.get('/')
@@ -125,6 +127,25 @@ def create_app(
     @app.get('/api/projects')
     def list_projects():
         return jsonify(projects.list_projects())
+
+    @app.get('/api/projects/registry/entries')
+    def registered_projects():
+        return jsonify(projects=projects.registered_projects())
+
+    @app.post('/api/projects/remove')
+    def remove_projects():
+        body = project_payload()
+        reservation = capture_host_lock(capture_lock)
+        try:
+            reservation.acquire()
+        except Timeout as error:
+            message = 'Finish the active capture or camera utility first.'
+            raise ProjectError(message, 409) from error
+
+        try:
+            return jsonify(projects.remove(body, busy_projects()))
+        finally:
+            reservation.release()
 
     @app.get('/api/folders')
     def folders():

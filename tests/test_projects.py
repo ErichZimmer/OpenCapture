@@ -2,6 +2,7 @@ import copy
 import io
 import json
 import os
+import shutil
 import tempfile
 import threading
 import unittest
@@ -13,6 +14,7 @@ from tests.fixtures.assignments import assignment_request
 from tests.fixtures.projects import open_examples, simulated_app
 from opencapture.adapters.discovery import DeviceInventory
 from opencapture.app import create_app as application_factory
+from opencapture.host import capture_host_lock
 from opencapture.user_state import UserState
 
 
@@ -20,15 +22,145 @@ class ProjectAPITests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name) / "projects"
+        self.root = Path(temporary.name).resolve() / "projects"
         self.enterContext(mock.patch.dict(os.environ))
         os.environ.pop('OPENCAPTURE_PROFILE_ROOT', None)
 
-        self.app = simulated_app(self.root)
+        self.capture_lock = self.root.parent / 'host.lock'
+        self.app = simulated_app(self.root, capture_lock=self.capture_lock)
         self.client = self.app.test_client()
         open_examples(self.client, self.root, "jet-experiment", "wake-experiment")
         self.url = "/api/projects/jet-experiment"
         self.folder = self.root / "jet-experiment"
+
+    def test_remove_offline_registration_and_reopen_its_files(self):
+        relocated = self.folder.with_name('moved jet')
+        self.folder.rename(relocated)
+        registered = self.client.get('/api/projects/registry/entries').json['projects']
+        self.assertEqual(registered[0], {
+            'id': 'jet-experiment',
+            'name': 'Jet experiment',
+            'path': str(self.folder),
+        })
+
+        response = self.client.post(
+            '/api/projects/remove', json={'ids': ['jet-experiment']},
+        )
+        self.assertEqual(response.json, {'removed': ['jet-experiment'], 'errors': []})
+        restarted = simulated_app(self.root).test_client()
+        projects = restarted.get('/api/projects/registry/entries').json['projects']
+        self.assertEqual([row['id'] for row in projects], ['wake-experiment'])
+        reopened = restarted.post('/api/projects/open', json={'path': str(relocated)})
+        self.assertEqual(reopened.json['project']['id'], 'jet-experiment')
+
+    def test_failed_deletion_keeps_registration_and_allows_retry(self):
+        captures = self.folder / 'images'
+        captures.mkdir()
+        locked = captures / 'locked.tif'
+        locked.write_bytes(b'frame')
+        original = (self.folder / 'project.json').read_bytes()
+        paths = {
+            'jet-experiment': str(self.folder),
+            'wake-experiment': str(self.root / 'wake-experiment'),
+        }
+        body = {'ids': list(paths), 'paths': paths, 'removeData': True}
+        rmtree = shutil.rmtree
+
+        def fail_locked_directory(path):
+            if path == captures:
+                raise PermissionError(13, 'file in use', str(locked))
+            rmtree(path)
+
+        with mock.patch(
+            'opencapture.projects.store.shutil.rmtree',
+            side_effect=fail_locked_directory,
+        ):
+            result = self.client.post('/api/projects/remove', json=body).json
+
+        self.assertEqual(result['removed'], ['wake-experiment'])
+        error, = result['errors']
+        self.assertEqual(error['id'], 'jet-experiment')
+        self.assertEqual(error['path'], str(self.folder))
+        self.assertIn('file in use', error['message'])
+        self.assertFalse((self.root / 'wake-experiment').exists())
+        self.assertEqual((self.folder / 'project.json').read_bytes(), original)
+        registered = self.client.get('/api/projects/registry/entries').json['projects']
+        self.assertEqual([row['id'] for row in registered], ['jet-experiment'])
+
+        del paths['wake-experiment']
+        body['ids'] = list(paths)
+        retry = self.client.post('/api/projects/remove', json=body)
+        self.assertEqual(retry.json, {'errors': [], 'removed': ['jet-experiment']})
+        self.assertFalse(self.folder.exists())
+
+    def test_delete_requires_confirmed_path_and_matching_manifest(self):
+        body = {'ids': ['jet-experiment'], 'removeData': True}
+        for fields in ({}, {'paths': []}, {'removeData': 'yes'}):
+            result = self.client.post('/api/projects/remove', json={**body, **fields})
+            self.assertEqual(result.status_code, 422)
+
+        path = self.folder / 'project.json'
+        body['paths'] = {'jet-experiment': str(self.root / 'formerly registered')}
+        stale = self.client.post('/api/projects/remove', json=body)
+        self.assertEqual(stale.json['removed'], [])
+        self.assertTrue(path.exists())
+
+        body['paths']['jet-experiment'] = str(self.folder)
+        changed = json.loads(path.read_bytes())
+        changed['id'] = 'different-project'
+        path.write_text(json.dumps(changed), encoding='utf-8')
+        result = self.client.post('/api/projects/remove', json=body)
+        self.assertEqual(result.json['removed'], [])
+        self.assertIn('project.json', result.json['errors'][0]['message'])
+        self.assertEqual(json.loads(path.read_bytes()), changed)
+
+    def test_registry_error_after_deletion_explains_how_to_retry(self):
+        identifier = 'jet-experiment'
+        body = {
+            'ids': [identifier],
+            'removeData': True,
+            'paths': {identifier: str(self.folder)},
+        }
+        with mock.patch.object(
+            UserState,
+            'save_project_locations',
+            side_effect=PermissionError('Registry is read-only'),
+        ):
+            response = self.client.post('/api/projects/remove', json=body)
+
+        error, = response.json['errors']
+        self.assertIn('Registry is read-only', error['message'])
+        self.assertIn('uncheck Remove data', error['message'])
+        self.assertFalse(self.folder.exists())
+        self.assertEqual(response.json['removed'], [])
+
+        retry = self.client.post(
+            '/api/projects/remove', json={'ids': [identifier]},
+        )
+        self.assertEqual(retry.json, {'removed': [identifier], 'errors': []})
+
+    def test_busy_capture_host_keeps_the_project_registered(self):
+        with capture_host_lock(self.capture_lock):
+            response = self.client.post(
+                '/api/projects/remove', json={'ids': ['jet-experiment']},
+            )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertIn('capture', response.json['error'])
+        self.assertEqual(self.client.get(self.url).status_code, 200)
+
+    def test_deletion_protects_nested_projects(self):
+        child = self.folder / 'experiments'
+        child.mkdir()
+        open_examples(self.client, child, 'wake-experiment')
+        body = {
+            'ids': ['jet-experiment'],
+            'paths': {'jet-experiment': str(self.folder)},
+            'removeData': True,
+        }
+        blocked = self.client.post('/api/projects/remove', json=body)
+        self.assertEqual(blocked.json['removed'], [])
+        self.assertTrue((child / 'wake-experiment' / 'project.json').is_file())
 
     def test_assignment_survives_restart_and_catalog_is_unchanged(self):
         created = self.client.put(
