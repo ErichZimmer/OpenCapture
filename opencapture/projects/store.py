@@ -4,6 +4,7 @@ import json
 import math
 import os
 import re
+import shutil
 import tempfile
 import uuid
 from contextlib import ExitStack, contextmanager
@@ -37,9 +38,12 @@ from .assignments import (
     workspace_catalog,
 )
 from .folders import (
+    check_project_mounts,
     host_directory,
     outside_state,
+    project_capture_lock,
     project_parent,
+    reserve_capture_project,
     safe_child,
 )
 
@@ -323,6 +327,136 @@ class ProjectStore:
             if key != identifier and entry['name'].casefold() == name.casefold():
                 message = f'A project named "{name}" is already registered.'
                 raise ProjectError(message, 409)
+
+    def registered_projects(self):
+        with self.lock:
+            rows = [
+                {'id': identifier, 'name': entry['name'], 'path': entry['path']}
+                for identifier, entry in self._saved_locations().items()
+            ]
+
+        return sorted(rows, key=lambda row: row['name'].casefold())
+
+    def _delete_directory(self, identifier, entry, locations):
+        path = Path(entry['path'])
+        folder = outside_state(path, self.state_root)
+        if folder.parts != path.parts or os.path.ismount(folder):
+            raise ProjectError('Cannot delete a redirected or mounted project.')
+
+        check_project_mounts(folder)
+        protected = [
+            self.root,
+            self.state_root,
+            self.library.state.root,
+            Path.home().resolve(),
+        ]
+        protected.extend(
+            Path(other['path'])
+            for key, other in locations.items() if key != identifier
+        )
+        if any(other.is_relative_to(folder) for other in protected):
+            message = 'The directory contains a protected location or another project.'
+            raise ProjectError(message)
+
+        manifest = contained_path(folder, 'project.json')
+        with manifest.open('rb') as source:
+            original = source.read(MAX_RECORD_BYTES + 1)
+        project = decode_record(original, manifest.name)
+        check_project_manifest(project, folder, identifier)
+
+        # Keep the identity record available for a retry after a locked file.
+        for child in folder.iterdir():
+            if child == manifest:
+                continue
+            if child.is_symlink() or not child.is_dir():
+                child.unlink()
+            elif child.resolve() != child:
+                # Remove a Windows junction without entering its target.
+                child.rmdir()
+            else:
+                shutil.rmtree(child)
+
+        manifest.unlink()
+        try:
+            folder.rmdir()
+        except OSError:
+            with manifest.open('xb') as target:
+                target.write(original)
+            raise
+
+    def remove(self, body, busy_projects):
+        object_fields(body, ('ids', 'removeData', 'paths'), ('ids',))
+        ids = body['ids']
+        remove_data = body.get('removeData', False)
+        if not isinstance(ids, list) or not ids or any(
+            not isinstance(key, str) or not valid_folder_id(key) for key in ids
+        ):
+            raise ProjectError('Select one or more registered projects.')
+        if type(remove_data) is not bool:
+            raise ProjectError('Choose whether to remove the project data.')
+
+        paths = body.get('paths')
+        if remove_data and (
+            not isinstance(paths, dict)
+            or set(paths) != set(ids)
+            or any(not isinstance(path, str) for path in paths.values())
+        ):
+            raise ProjectError('Confirm the listed directory for each project.')
+
+        removed = []
+        errors = []
+        with self.lock:
+            locations = self._saved_locations()
+            selected = list(dict.fromkeys(ids))
+            if remove_data:
+                # Delete selected children first, preserving any that fail.
+                selected.sort(
+                    key=lambda key: len(paths[key]),
+                    reverse=True,
+                )
+
+            for identifier in selected:
+                entry = locations.get(identifier)
+                folder_deleted = False
+                try:
+                    if entry is None:
+                        raise ProjectError('This project is no longer registered.')
+                    if identifier in busy_projects:
+                        message = 'Finish the capture, frame review or cleanup first.'
+                        raise ProjectError(message)
+                    if remove_data and entry['path'] != paths[identifier]:
+                        message = (
+                            'The registered directory changed. '
+                            'Reopen Remove Projects.'
+                        )
+                        raise ProjectError(message)
+
+                    with reserve_capture_project(project_capture_lock(entry['path'])):
+                        if remove_data:
+                            self._delete_directory(identifier, entry, locations)
+                            folder_deleted = True
+
+                        remaining = locations.copy()
+                        del remaining[identifier]
+                        self.state.save_project_locations(remaining)
+                except (OSError, ProjectError) as error:
+                    message = str(error)
+                    if folder_deleted:
+                        message = (
+                            'The folder was deleted, but the project is still '
+                            'registered. To retry, select this project alone '
+                            f'and uncheck Remove data.\n{error}'
+                        )
+                    errors.append({
+                        'id': identifier,
+                        'path': entry['path'] if entry else '',
+                        'message': message,
+                    })
+                else:
+                    locations = remaining
+                    removed.append(identifier)
+
+        return {'removed': removed, 'errors': errors}
 
     def list_projects(self):
         projects = []

@@ -100,6 +100,39 @@ class CaptureWorkflowTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.data)
         return response.get_json()
 
+    def test_other_server_preserves_project_during_frame_review(self):
+        root = Path(self.temp.name)
+        other = simulated_app(
+            root / 'projects',
+            profile_root=root / 'profiles',
+            capture_lock=root / 'host.lock',
+        ).test_client()
+        open_examples(other, root / 'projects', 'wake-experiment')
+
+        url = self.start()
+        status = self.wait(url, lambda row: row['state'] == 'Finalized')
+        self.assertTrue(status['review_pending'], status)
+        paths = {
+            'jet-experiment': str(self.folder),
+            'wake-experiment': str(self.folder.parent / 'wake-experiment'),
+        }
+        removal = '/api/projects/remove'
+        result = other.post(removal, json={
+            'ids': list(paths), 'paths': paths, 'removeData': True,
+        }).get_json()
+        self.assertEqual(result['removed'], ['wake-experiment'])
+        error, = result['errors']
+        self.assertIn('frame review', error['message'])
+        self.assertTrue((self.folder / 'project.json').is_file())
+
+        unregister = {'ids': ['jet-experiment']}
+        self.assertEqual(other.post(removal, json=unregister).json['removed'], [])
+        self.save_review(url)
+        self.assertEqual(
+            other.post(removal, json=unregister).json,
+            {'removed': ['jet-experiment'], 'errors': []},
+        )
+
     def test_single_internal_bound_leaves_other_endpoint_open(self):
         for low, high, allowed, rejected, permitted in (
             (None, 6, 0.0001, 7, 'at most 6 Hz'),
@@ -219,6 +252,8 @@ class CaptureWorkflowTests(unittest.TestCase):
         with (folder / 'frames.csv').open(newline='') as stream:
             rows = list(csv.DictReader(stream))
         self.assertEqual(len(rows), 4)
+        spacing = str(replay.as_dict()['capture']['interframe_us'])
+        self.assertEqual({row['interframe_us'] for row in rows}, {spacing})
         image_url = self.project + '/file'
         selection = {'path': status['image']}
         for view, media_type in (('1', 'text/html'), ('', 'image/tiff')):
@@ -232,7 +267,7 @@ class CaptureWorkflowTests(unittest.TestCase):
                 with Image.open(BytesIO(response.data)) as image:
                     self.assertEqual(image.getpixel((1, 1)), 255)
                     metadata = json.loads(image.tag_v2[270])
-                    for key in rows[0]:
+                    for key in rows[0].keys() - {'interframe_us'}:
                         value = metadata[key]
                         self.assertEqual('' if value is None else str(value), rows[0][key])
             response.close()
@@ -429,6 +464,12 @@ class CaptureWorkflowTests(unittest.TestCase):
         self.assertEqual(status['outcome'], 'success', status['faults'])
         self.assertTrue(status['review_pending'])
         self.assertEqual(status['buffered_frames'], 4)
+        removal = self.client.post(
+            '/api/projects/remove', json={'ids': ['jet-experiment']},
+        )
+        self.assertEqual(removal.json['removed'], [])
+        self.assertIn('review', removal.json['errors'][0]['message'])
+
         folder = Path(status['output_directory'])
         self.assertEqual(list(folder.rglob('*.tif')), [])
 

@@ -23,6 +23,7 @@ _INDEX_FIELDS = (
     'exposure_role',
     'device_frame_id',
     'device_timestamp_ticks',
+    'interframe_us',
 )
 
 
@@ -136,6 +137,7 @@ class RunDataset:
         settings = settings_changes({'imageLayout': image_layout})
         self._per_camera = settings['imageLayout'] == 'Per camera'
         self._roles = snapshot['sequence']['frame_roles']
+        self._interframe_us = snapshot['capture']['interframe_us']
         self._formats = {}
         self._rois = {}
 
@@ -306,13 +308,16 @@ class RunDataset:
                 message = 'TIFF identity differs from the pending write'
                 raise ValueError(f'{message}: {relative}')
 
-            row = [metadata[field] for field in _INDEX_FIELDS]
-            _write_index_row(self.folder, row)
+            self._append_frame_row(metadata)
             count_frame(
                 relative, slot, identity['sample'], identity['exposure_role'],
             )
 
         return saved, completed, unpublished
+
+    def _append_frame_row(self, metadata):
+        fields = {**metadata, 'interframe_us': self._interframe_us}
+        _write_index_row(self.folder, [fields[key] for key in _INDEX_FIELDS])
 
     def _frame_path(self, camera_slot, acquisition_order, sample, exposure_role):
         name = _frame_name(
@@ -469,7 +474,6 @@ class RunDataset:
             stage_name=self._stage_name if staged else None,
         )
 
-        row = [metadata[key] for key in _INDEX_FIELDS]
-        _write_index_row(self.folder, row)
+        self._append_frame_row(metadata)
 
         return path

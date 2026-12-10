@@ -360,6 +360,12 @@ export function bindCapture(element, primary, saveAcquisition, refreshSavedImage
             generation++;
             project = next;
             repairs.replaceChildren();
+            if (!next) {
+                clearTimeout(timer);
+                draw(null);
+                return;
+            }
+
             const token = sessionStorage.getItem(capturePath(next));
             draw(token ? {run_id: token, state: 'Awaiting capture host'} : null);
             // On reload the remembered UUID may belong to a delayed POST.
