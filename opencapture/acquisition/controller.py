@@ -243,12 +243,6 @@ def _serve_writer(connection, dataset):
             connection.send(None)
             last_progress = now
 
-    def send_allocation(allocated):
-        connection.send(allocated)
-        # The parent must hold its own descriptor before any further
-        # filesystem call can stall and cause this process to be stopped.
-        connection.recv()
-
     with connection:
         connection.send(None)
         while True:
@@ -264,8 +258,6 @@ def _serve_writer(connection, dataset):
                 _discard_frame_copies,
             ):
                 kwargs['progress'] = row_completed
-            elif operation is _allocate_dataset:
-                kwargs['on_allocate'] = send_allocation
 
             try:
                 value = operation(*args, **kwargs)
@@ -293,7 +285,6 @@ class _DatasetWriter:
         self.process = context.Process(target=_serve_writer, args=(child, dataset))
         self.transport = ThreadPoolExecutor(max_workers=1)
         self.last_index_progress = 0.0
-        self.allocated_dataset = None
 
         try:
             self.process.start()
@@ -317,13 +308,8 @@ class _DatasetWriter:
         try:
             self.connection.send((operation, args, kwargs))
             reply = self.connection.recv()
-            while reply is None or isinstance(reply, RunDataset):
-                if reply is None:
-                    self.last_index_progress = perf_counter()
-                else:
-                    self.allocated_dataset = reply
-                    self.connection.send(None)
-
+            while reply is None:
+                self.last_index_progress = perf_counter()
                 reply = self.connection.recv()
 
             ok, value = reply
@@ -362,7 +348,7 @@ class _DatasetWriter:
         self.process = None
 
 
-def _allocate_dataset(plan, roots, image_layout, allocation_id, *, on_allocate=None):
+def _allocate_dataset(plan, roots, image_layout, allocation_id):
     global _writer_dataset
 
     _writer_dataset = RunDataset(
@@ -370,7 +356,6 @@ def _allocate_dataset(plan, roots, image_layout, allocation_id, *, on_allocate=N
         roots,
         image_layout,
         initialize_images=False,
-        on_allocate=on_allocate,
         allocation_id=allocation_id,
     )
     return _writer_dataset
@@ -380,16 +365,12 @@ def _initialize_images():
     _writer_dataset.initialize_images()
 
 
-def _allocation_identity():
-    return _writer_dataset.verify_directory()
-
-
 def _reclaim_staging():
     _writer_dataset.reclaim_staging()
 
 
 def _write_frame(pixels, identity):
-    return _writer_dataset.save_frame(pixels, **identity)
+    return _writer_dataset.save_frame(pixels, staged=True, **identity)
 
 
 def _prepare_confirmed_frame(slot, order):
@@ -1240,11 +1221,6 @@ class _Run:
         if self.writer is not None:
             self.writer_closing = True
             self.writer.close(terminate, self.controller.write_timeout)
-            receipt = getattr(self.writer, 'allocated_dataset', None)
-            if self.dataset is None and receipt is not None:
-                self.dataset = receipt
-                self.report_pending = True
-
             self.writer = None
             self.writer_closing = False
 
@@ -1534,11 +1510,12 @@ class _Run:
         # prepared frames. A recount after a lost reply restores completed.
         discard_confirmed = self.completed == 0
         try:
-            self.frame_copies, error = self.run_metadata_io(
-                _discard_frame_copies,
-                self.frame_copies,
-                discard_confirmed,
-            )
+            with self.controller.preview_lock:
+                self.frame_copies, error = self.run_metadata_io(
+                    _discard_frame_copies,
+                    self.frame_copies,
+                    discard_confirmed,
+                )
         except Exception as cause:
             # Unlink is idempotent. Keep every identity if the reply was lost.
             error = str(cause) or type(cause).__name__
@@ -1597,7 +1574,10 @@ class _Run:
                         self.run_metadata_io(_prepare_confirmed_frame, camera.slot, order)
 
             replacing_index = True
-            first_image = self.run_metadata_io(_publish_confirmed_index, samples)
+            with self.controller.preview_lock:
+                first_image = self.run_metadata_io(
+                    _publish_confirmed_index, samples,
+                )
             self.first_image = str(first_image)
             self.completed = len(samples)
         except Exception as error:
@@ -1686,10 +1666,6 @@ class _Run:
             buffer.clear()
             return
 
-        self.dataset.verify_directory()
-        if buffer.pending_write is not None:
-            self.dataset.reclaim_staging()
-
         for camera in self.cameras:
             frames = buffer.frames[camera.slot]
             aligned = self.confirm_buffered_camera(camera, frames)
@@ -1735,10 +1711,6 @@ class _Run:
 
     def close_dataset(self):
         if self.dataset is not None and not self.dataset_closed:
-            if self.dataset.directory_id is None:
-                self.dataset.directory_id = self.run_metadata_io(_allocation_identity)
-                self.close_writer(terminate=False)
-
             self.dataset.close()
             self.dataset_closed = True
 
@@ -1814,6 +1786,7 @@ class AcquisitionController:
         self.device_factory = device_factory
         self.capture_source = capture_source
         self.focus_preview = focus_preview
+        self.preview_lock = threading.Lock()
         self.host = capture_host_lock(lock_path)
         self.start_timeout = start_timeout
         self.drain_timeout = drain_timeout

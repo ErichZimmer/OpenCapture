@@ -341,38 +341,6 @@ def host_directory(root, value):
     return parent
 
 
-def _allows_run_directory(folder):
-    if os.name != 'nt':
-        return os.access(
-            folder,
-            os.W_OK | os.X_OK,
-            effective_ids=os.access in os.supports_effective_ids,
-        )
-
-    import _winapi
-
-    # Request FILE_ADD_SUBDIRECTORY on the existing directory. Windows
-    # evaluates the caller's access token without creating a probe folder.
-    add_subdirectory = 0x0004
-    share_read_write_delete = 0x0007
-    backup_semantics = 0x02000000
-    try:
-        handle = _winapi.CreateFile(
-            str(folder),
-            add_subdirectory,
-            share_read_write_delete,
-            0,
-            _winapi.OPEN_EXISTING,
-            backup_semantics,
-            0,
-        )
-    except PermissionError:
-        return False
-
-    _winapi.CloseHandle(handle)
-    return True
-
-
 def capture_destination(roots, root_id, relative):
     if not isinstance(root_id, str) or root_id not in roots:
         raise ProjectError('Choose an authorized capture root.')
@@ -387,8 +355,8 @@ def capture_destination(roots, root_id, relative):
     for part in parts:
         folder = safe_child(folder, part)
 
-    if not folder.is_dir() or not _allows_run_directory(folder):
-        raise ProjectError('Choose an existing, writable capture folder.')
+    if not folder.is_dir():
+        raise ProjectError('Choose an existing capture folder.')
 
     destination = resolve_selection(root, folder)
     _check_outside_state(destination, state)

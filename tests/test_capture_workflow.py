@@ -7,6 +7,8 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
@@ -17,12 +19,13 @@ from PIL import Image
 
 from tests.fixtures.assignments import assignment_request
 from tests.fixtures.projects import open_examples, simulated_app
+from opencapture.acquisition import api as capture_api
 from opencapture.acquisition import controller as acquisition
 from opencapture.acquisition.sequence import synchronizer_config
 from opencapture.acquisition.sharpness import focus_preview
 from opencapture.acquisition.simulated import SimulatedDevices
 from opencapture.adapters.opensync import pulse_settings
-from opencapture.dataset import RunDataset, open_dataset_input
+from opencapture.dataset import RunDataset
 from opencapture.experiment import load_experiment
 from opencapture.projects.store import ProjectStore
 from opencapture.validation import ProjectError
@@ -262,6 +265,68 @@ class CaptureWorkflowTests(unittest.TestCase):
         for row in rows:
             image = Path(row['path'])
             self.assertEqual((replay_folder / image).read_bytes(), (folder / image).read_bytes())
+
+    def test_direct_run_image_download_waits_for_index_publication(self):
+        run = self.folder / 'images' / 'run_example'
+        images = run / 'images'
+        images.mkdir(parents=True)
+        image = images / 'cam0_frame_000001.tif'
+        index = run / 'frames.csv'
+        header = 'path,camera_slot,acquisition_order\n'
+        index.write_text(header, encoding='utf-8')
+        image.write_bytes(b'partial')
+        query = {'path': image.relative_to(self.folder).as_posix()}
+        url = self.project + '/file'
+
+        for options in ({}, {'preview': '1'}, {'view': '1'}):
+            with self.subTest(options=options):
+                response = self.client.get(url, query_string=query | options)
+                self.assertEqual(response.status_code, 404)
+
+        Image.new('L', (2, 2)).save(image)
+        row = f'images/{image.name},cam0,1\n'
+        index.write_text(header + row, encoding='utf-8')
+        with self.client.get(url, query_string=query) as response:
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.data, image.read_bytes())
+
+        standalone = self.folder / 'images' / 'reference.tif'
+        image.rename(standalone)
+        query = {'path': standalone.relative_to(self.folder).as_posix()}
+        with self.client.get(url, query_string=query) as response:
+            self.assertEqual(response.data, standalone.read_bytes())
+
+    def test_imported_images_with_unrelated_csv_are_browsable(self):
+        imported = self.folder / 'images' / 'imported'
+        images = imported / 'images'
+        images.mkdir(parents=True)
+        image = images / 'reference.tif'
+        Image.new('L', (2, 2), 42).save(image)
+        (imported / 'frames.csv').write_text(
+            'frame,timestamp\n1,100\n', encoding='utf-8',
+        )
+
+        listing = self.client.get(
+            self.project + '/files',
+            query_string={'path': images.relative_to(self.folder).as_posix()},
+        )
+        self.assertEqual(listing.status_code, 200)
+        self.assertEqual(
+            listing.get_json()['entries'],
+            [{'name': image.name, 'directory': False}],
+        )
+
+        url = self.project + '/file'
+        query = {'path': image.relative_to(self.folder).as_posix()}
+        with self.client.get(url, query_string=query) as response:
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.data, image.read_bytes())
+
+        with self.client.get(url, query_string=query | {'preview': '1'}) as preview:
+            self.assertEqual(preview.status_code, 200)
+            with Image.open(BytesIO(preview.data)) as png:
+                self.assertEqual(png.format, 'PNG')
+                self.assertEqual(png.getpixel((0, 0)), 42)
 
     def test_buffered_capture_reviews_and_saves_matching_pairs(self):
         workspace = self.client.get(self.project + "/devices").get_json()
@@ -623,6 +688,62 @@ class CaptureWorkflowTests(unittest.TestCase):
         other = self.start(start='physical')
         self.assertEqual(self.wait(other, lambda row: row['outcome'])['outcome'], 'success')
 
+    def test_sharpness_confirmation_waits_for_open_preview_index(self):
+        url = self.start(focus_camera='cam0')
+        opened = threading.Event()
+        release = threading.Event()
+        prepared = threading.Event()
+        replacing = threading.Event()
+        frame_index = capture_api.frame_index
+        metadata_io = acquisition._Run.run_metadata_io
+
+        @contextmanager
+        def hold_open_index(folder):
+            with frame_index(folder) as rows:
+                opened.set()
+                if not release.wait(10):
+                    raise RuntimeError('Preview index remained blocked.')
+                yield rows
+
+        def observe_confirmation(run, operation, *args):
+            if operation is acquisition._publish_confirmed_index:
+                replacing.set()
+            result = metadata_io(run, operation, *args)
+            if (
+                operation is acquisition._prepare_confirmed_frame
+                and args[1] == run.matched
+            ):
+                prepared.set()
+            return result
+
+        with (
+            patch.object(capture_api, 'frame_index', hold_open_index),
+            patch.object(acquisition._Run, 'run_metadata_io', observe_confirmation),
+            ThreadPoolExecutor(max_workers=1) as requests,
+        ):
+            try:
+                self.wait(url, lambda status: status['cameras'][0]['saved'])
+                preview = requests.submit(self.app.test_client().get, url + '/focus')
+                self.assertTrue(opened.wait(3))
+                self.client.post(url + '/stop', json={})
+                self.assertTrue(prepared.wait(5))
+                self.assertFalse(replacing.wait(0.2))
+            finally:
+                release.set()
+                self.client.post(url + '/stop', json={})
+
+            response = preview.result(timeout=5)
+            self.assertEqual(response.status_code, 200, response.data)
+            status = self.wait(url, lambda result: result['state'] == 'Finalized')
+            self.assertEqual(status['faults'], [])
+            self.assertTrue(replacing.is_set())
+            self.assertGreater(status['completed_samples'], 0)
+            folder = Path(status['output_directory'])
+            with frame_index(folder) as rows:
+                self.assertTrue(any(row['sample'] for row in rows))
+            closed = self.client.post(url + '/close', json={})
+            self.assertEqual(closed.status_code, 204)
+
     def test_sharpness_close_during_preview_read_preserves_outcome(self):
         url = self.start(focus_camera='cam0')
         try:
@@ -634,15 +755,16 @@ class CaptureWorkflowTests(unittest.TestCase):
         self.assertEqual(stopped['outcome'], 'abort')
         other = self.app.test_client()
 
-        def close_before_image_open(path):
+        def close_before_decode(source):
             closed = other.post(url + '/close', json={})
             self.assertEqual(closed.status_code, 204)
-            return focus_preview(path)
+            return focus_preview(source)
 
-        with patch('opencapture.acquisition.api.focus_preview', close_before_image_open):
+        with patch('opencapture.acquisition.api.focus_preview', close_before_decode):
             response = self.client.get(url + '/focus')
 
-        self.assertEqual(response.status_code, 404, response.data)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertGreater(response.get_json()['focus']['score'], 0)
         status = self.client.get(url).get_json()
         self.assertEqual(status['outcome'], stopped['outcome'])
         self.assertEqual(status['cameras'], stopped['cameras'])
@@ -749,15 +871,17 @@ class CaptureWorkflowTests(unittest.TestCase):
         url = self.start()
         entered = threading.Event()
         release = threading.Event()
-        def stalled(path):
+        path_open = Path.open
+
+        def stalled(path, *args, **kwargs):
             if path.name == 'frames.csv':
                 entered.set()
                 if not release.wait(5):
                     raise RuntimeError('Frame index read remained blocked.')
-            return open_dataset_input(path)
+            return path_open(path, *args, **kwargs)
 
         status = self.wait(url, lambda row: row['buffered_frames'] > 0)
-        with patch('opencapture.acquisition.api.open_dataset_input', stalled):
+        with patch.object(Path, 'open', stalled):
             def view_image():
                 with self.app.test_client() as client:
                     client.get(

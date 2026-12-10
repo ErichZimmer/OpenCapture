@@ -10,7 +10,7 @@ from concurrent.futures import wait
 from contextlib import contextmanager
 from dataclasses import asdict
 from functools import partial
-from io import BytesIO, TextIOWrapper
+from io import BytesIO
 from pathlib import Path
 from time import monotonic
 
@@ -20,7 +20,6 @@ from PIL import Image
 
 from ..adapters.registry import selected_synchronizer
 from ..adapters.synchronizer import SynchronizerOpenError
-from ..dataset import open_dataset_input
 from ..experiment import (
     load_project_plan,
     project_experiment,
@@ -122,8 +121,8 @@ class IdleApply:
 
 @contextmanager
 def frame_index(folder):
-    stream = open_dataset_input(safe_child(folder, 'frames.csv'))
-    with TextIOWrapper(stream, encoding='utf-8', newline='') as index:
+    path = safe_child(folder, 'frames.csv')
+    with path.open(encoding='utf-8', newline='') as index:
         yield csv.DictReader(index)
 
 
@@ -194,8 +193,13 @@ class ProjectRun:
         count = sum(camera.saved for camera in snapshot.cameras)
         if count and self.preview_count != count:
             try:
-                image, _ = indexed_frame(Path(snapshot.output_directory), latest=True)
-                score, png = focus_preview(image)
+                # Release the files before scoring so confirmation and Close
+                # can replace or remove them while the preview is encoded.
+                with self.controller.preview_lock:
+                    folder = Path(snapshot.output_directory)
+                    image, _ = indexed_frame(folder, latest=True)
+                    contents = image.read_bytes()
+                score, png = focus_preview(BytesIO(contents))
             except FileNotFoundError as error:
                 message = 'The selected Sharpness preview is no longer available.'
                 raise ProjectError(message, 404) from error
@@ -406,7 +410,8 @@ def acquisition_routes(projects, lock_path, demo, payload, registry=None):
             active.controller.retry_cleanup(token)
             snapshot = active.controller.snapshot(token)
 
-        active.scratch.cleanup()
+        with active.controller.preview_lock:
+            active.scratch.cleanup()
         terminal = asdict(snapshot)
         terminal.pop('first_image')
         terminal['output_directory'] = None

@@ -9,7 +9,6 @@ from math import nextafter
 import numpy as np
 from PIL import Image
 
-from ..dataset import open_dataset_input
 from ..experiment import project_experiment, resolve_experiment
 from ..profiles.definitions import parse_profile_record
 from ..validation import ProjectError
@@ -93,8 +92,8 @@ def focus_plan(
     return resolve_experiment(document, roots)
 
 
-def focus_preview(path):
-    with open_dataset_input(path) as stream, Image.open(stream) as image:
+def focus_preview(source):
+    with Image.open(source) as image:
         pixels = np.asarray(image, dtype=float)
         gradients = []
         for axis in (0, 1):

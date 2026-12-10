@@ -23,17 +23,12 @@ To open an indexed TIFF, join the run directory with the row's `path`.
 
 ## Saving and reading a frame
 
-Create one `RunDataset` with the same trusted roots used to validate the
-plan. The writer opens that destination to allocate the run and holds
-a directory handle for subsequent TIFF and index writes. Keep the run
-at its original path while capturing. Call `close()` when writing ends.
-
-On POSIX, choose a destination owned by the capture account or root.
-If the group or other users can write to it, set the sticky bit so the
-new run keeps its name while the writer opens it. The new run directory
-must be owned by the capture account and writable only by that account.
-A volume with fixed `0755` directory permissions meets this requirement
-when mounted with the capture account as owner.
+Create one `RunDataset` with the same roots used to validate the plan.
+Choose an existing writable destination under an allowed root. A shared,
+group-writable lab folder works. OpenCapture checks the selected path
+again before creating a unique run folder there. Keep the run at its
+original path until saving and any retries finish. Call `close()` when
+writing ends.
 
 The effective YAML records the project's `imageLayout` as `image_layout`.
 An input YAML may select `Single folder` or `Per camera`. Omitting the
@@ -59,7 +54,9 @@ restored = read_frame(path)
 `pixels` is a two-dimensional NumPy array. Supply `uint8` for Mono8 and
 `uint16` for unpacked Mono10, Mono12, or Mono16. The TIFF stores one
 uncompressed grayscale image and preserves the original sample values,
-including higher-depth samples in their 16-bit container. TIFF tag 270 (ImageDescription) contains JSON with the frame's index fields and the requested pixel format.
+including higher-depth samples in their 16-bit container. TIFF tag 270
+(ImageDescription) contains JSON with the frame's index fields and the
+requested pixel format.
 
 The resolved experiment records each camera's requested `pixel_format`,
 `gain_db`, `sensor_binning` and optional `roi`.
@@ -92,17 +89,20 @@ Read `frames.csv` as UTF-8 CSV with the columns `path`, `camera_slot`,
 Camera timestamps are raw device ticks. Paths are relative
 to the run directory and use forward slashes in both layouts.
 
-The writer encodes a temporary sibling, publishes the complete TIFF at
-its final name, then appends the row. An encoding or publication failure
-leaves earlier images and index rows intact. A filename collision raises
-`FileExistsError`. An index I/O failure propagates to the controller and
-leaves the published TIFF available. After a partial append, the writer
-truncates the index to the last committed row. A save retry reconciles
-the pending write with the index. It compares the missing row with the
-identity embedded in its published TIFF. A match restores the row
-without re-encoding the pixels. Repaired
-rows can appear at the end of the CSV. Use the acquisition order column
-to order each camera's frames.
+For PIV captures, the writer creates the TIFF at its final path, encodes
+the pixels, closes the file, then appends the index row. Use the CSV to
+find completed frames during a save. A filename collision raises
+`FileExistsError` and preserves the existing image. If the encoder
+raises an error, the writer removes the incomplete file and the index
+retains its previous rows.
+
+If the index write fails after encoding, the completed TIFF stays in the
+run. A save retry checks the pending row against the identity embedded
+in that TIFF. When they match, OpenCapture restores the missing row
+without re-encoding the pixels. The writer trims an incomplete trailing
+CSV row before appending. Repaired rows can appear at the end of the
+CSV. Use the acquisition order column to order each camera's frames.
+
 If a buffered save fails, the browser keeps the sample selection and
 offers a retry. OpenCapture checks the pending TIFF and index row before
 resuming the save.
@@ -121,13 +121,9 @@ Its default is `unspecified`.
 The writer allocates the dataset and publishes both initial YAML files
 under separate five-second I/O deadlines before the controller opens a
 device. A setup timeout finalizes the run as failed and releases the host.
-The controller selects the intended directory name before allocation. The
-writer creates the directory exclusively and transfers a duplicate of the
-open directory handle before inspecting its filesystem identity. If that
-inspection stalls or fails, a new writer can verify the pinned directory
-and publish the failure report there. Cleanup retains the handle if the
-original writer still needs to exit. Publishing the report requires a
-matching filesystem identity.
+Once the writer reports creating the run folder, the controller can use
+that path to record a later setup failure in `run.yaml`.
+
 For each slot, `received` counts delivered images and `saved` counts
 successful TIFF and index writes, including unpaired images.
 

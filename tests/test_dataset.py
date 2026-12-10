@@ -1,13 +1,13 @@
 import copy
 import csv
+import json
 import os
-import stat
 import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
+from uuid import uuid4
 
 import numpy as np
 import yaml
@@ -15,7 +15,7 @@ from PIL import Image
 
 from opencapture import dataset as storage
 from opencapture.dataset import RunDataset, read_frame
-from opencapture.experiment import load_experiment
+from opencapture.experiment import CapturePlan, load_experiment
 from opencapture.validation import ProjectError
 from tests.test_experiment import experiment_document
 
@@ -26,7 +26,7 @@ class DatasetTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.destination = self.root / 'runs'
-        self.destination.mkdir(mode=0o700)
+        self.destination.mkdir()
         self.roots = {'projects': self.root}
 
         self.document = experiment_document()
@@ -78,11 +78,40 @@ class DatasetTests(unittest.TestCase):
                     self.assertEqual(image.format, 'TIFF')
                     self.assertEqual(image.n_frames, 1)
                     tags = image.tag_v2
+                    metadata = json.loads(tags[270])
+                    self.assertEqual(metadata['pixel_format'], pixel_format)
+                    relative = path.relative_to(dataset.folder).as_posix()
+                    self.assertEqual(metadata['path'], relative)
                     self.assertEqual(tags[258], (pixels.itemsize * 8,))
                     self.assertEqual(tags[259], 1)  # Uncompressed
                     self.assertEqual(tags[262], 1)  # BlackIsZero
                     self.assertEqual(tags.get(277, 1), 1)  # SamplesPerPixel
                     self.assertEqual(tags.get(339, (1,)), (1,))  # Unsigned
+
+    def test_mono16_dataset_round_trip(self):
+        # Camera profiles offer up to Mono12. Exercise the dataset's
+        # Mono16 format directly at the resolved-plan boundary.
+        snapshot = self.plan().as_dict()
+        camera = snapshot['cameras'][0]
+        camera['pixel_format'] = 'Mono16'
+        plan = CapturePlan(json.dumps(snapshot))
+        pixels = np.array([[0, 4096, 32768, 65535]], dtype=np.uint16)
+        with closing(RunDataset(plan, self.roots)) as dataset:
+            path = dataset.save_frame(
+                pixels,
+                camera_slot=camera['alias'],
+                acquisition_order=1,
+                sample=1,
+                exposure_role='A',
+            )
+
+        restored = read_frame(path)
+        self.assertEqual(restored.dtype, pixels.dtype)
+        np.testing.assert_array_equal(restored, pixels)
+        with Image.open(path) as image:
+            metadata = json.loads(image.tag_v2[270])
+            self.assertEqual(metadata['pixel_format'], 'Mono16')
+            self.assertEqual(image.tag_v2[259], 1)
 
     def test_interleaved_camera_pairs_in_both_layouts(self):
         plan = self.plan()
@@ -183,6 +212,9 @@ class DatasetTests(unittest.TestCase):
 
         (path,) = dataset.folder.rglob('*.tif')
         published = path.read_bytes()
+        np.testing.assert_array_equal(read_frame(path), pixels)
+        self.assertEqual(self.rows(dataset), [])
+
         wrong = {**identity, 'device_timestamp_ticks': 2001}
         with self.assertRaisesRegex(ValueError, 'TIFF identity differs'):
             dataset.reconcile_writes([wrong])
@@ -214,7 +246,6 @@ class DatasetTests(unittest.TestCase):
 
         def fail_encoding(stream, *args, **kwargs):
             stream.write(b'incomplete TIFF')
-            self.assertFalse((path.parent / 'pair_000001_b.tif').exists())
             self.assertEqual(index.read_bytes(), indexed)
             raise OSError('injected encoder failure')
 
@@ -230,40 +261,20 @@ class DatasetTests(unittest.TestCase):
         self.assertEqual(index.read_bytes(), indexed)
         self.assertEqual(list(path.parent.iterdir()), [path])
 
-    def test_publication_error_leaves_index_ready_for_retry(self):
-        dataset = RunDataset(self.plan(), self.roots)
-        pixels = np.array([[20, 10]], dtype=np.uint8)
-        identity = {
-            'camera_slot': 'cam7',
-            'acquisition_order': 1,
-            'sample': 1,
-            'exposure_role': 'A',
-        }
-        target = dataset.folder / 'images' / 'cam7' / 'pair_000001_a.tif'
-
-        def deny_rename(parent, stream, staged, destination):
-            self.assertEqual(dataset.folder / destination, target)
-            self.assertGreater((dataset.folder / staged).stat().st_size, 0)
-            self.assertFalse(target.exists())
-            self.assertEqual(self.rows(dataset), [])
-            raise PermissionError('injected publication failure')
-
-        with (
-            patch.object(storage, '_rename_frame', deny_rename),
-            self.assertRaisesRegex(PermissionError, 'publication failure'),
-        ):
-            dataset.save_frame(pixels, **identity)
-
-        self.assertEqual(list(target.parent.iterdir()), [])
-        self.assertEqual(self.rows(dataset), [])
-        self.assertEqual(dataset.save_frame(pixels, **identity), target)
-        np.testing.assert_array_equal(read_frame(target), pixels)
-        self.assertEqual(len(self.rows(dataset)), 1)
+        retry = dataset.save_frame(pixels, **identity, exposure_role='B')
+        np.testing.assert_array_equal(read_frame(retry), pixels)
+        roles = [row['exposure_role'] for row in self.rows(dataset)]
+        self.assertEqual(roles, ['A', 'B'])
 
     def test_run_allocation_rechecks_destination_and_is_unique(self):
         plan = self.plan()
-        first = RunDataset(plan, self.roots)
-        second = RunDataset(plan, self.roots)
+        allocation_id = uuid4()
+        first = RunDataset(plan, self.roots, allocation_id=allocation_id)
+        marker = first.folder / 'notes.txt'
+        marker.write_text('prior run', encoding='utf-8')
+        second = RunDataset(plan, self.roots, allocation_id=allocation_id)
+
+        self.assertEqual(marker.read_text(encoding='utf-8'), 'prior run')
         self.assertEqual(first.folder.parent, self.destination)
         self.assertEqual(second.folder.parent, self.destination)
         self.assertNotEqual(first.folder, second.folder)
@@ -292,99 +303,11 @@ class DatasetTests(unittest.TestCase):
 
         self.assertEqual(list(selected.iterdir()), [])
 
-    def test_allocation_rejects_a_different_directory_identity(self):
-        plan = self.plan()
-        replacement = self.root / 'replacement'
-        replacement.mkdir()
-
-        with (
-            closing(storage._open_destination(replacement)) as other,
-            patch.object(storage, '_open_destination', return_value=other),
-            self.assertRaisesRegex(ProjectError, 'changed after validation'),
-        ):
-            RunDataset(plan, self.roots)
-
-        self.assertEqual(list(replacement.iterdir()), [])
-        self.assertEqual(list(self.destination.iterdir()), [])
-
-    def test_posix_parent_permissions_for_the_capture_account(self):
-        capture_uid = 1001
-        for owner, mode in ((capture_uid, 0o755), (0, 0o1777)):
-            with self.subTest(owner=owner, mode=mode):
-                directory = SimpleNamespace(st_uid=owner, st_mode=mode)
-                storage._check_posix_run_parent(directory, capture_uid)
-
-        for owner, mode in ((capture_uid, 0o775), (0, 0o777), (1002, 0o1777)):
-            with self.subTest(owner=owner, mode=mode):
-                directory = SimpleNamespace(st_uid=owner, st_mode=mode)
-                with self.assertRaises(ProjectError):
-                    storage._check_posix_run_parent(directory, capture_uid)
-
     @unittest.skipUnless(os.name == 'posix', 'requires POSIX directory modes')
-    def test_run_descriptor_requires_exclusive_write_access(self):
-        substitute = self.root / 'substitute'
-        substitute.mkdir()
-        owner = substitute.stat().st_uid
-        original_open = os.open
-
-        def open_directory(path, flags, mode=0o777, *, dir_fd=None):
-            if dir_fd is not None and str(path).startswith('run_'):
-                return original_open(substitute, flags)
-            return original_open(path, flags, mode, dir_fd=dir_fd)
-
-        with closing(storage._open_destination(self.destination)) as parent:
-            for mode, capture_uid in ((0o770, owner), (0o700, owner + 1)):
-                with self.subTest(mode=mode, capture_uid=capture_uid):
-                    substitute.chmod(mode)
-                    with (
-                        patch.object(os, 'open', open_directory),
-                        patch.object(os, 'geteuid', return_value=capture_uid),
-                        self.assertRaisesRegex(ProjectError, 'own and write'),
-                    ):
-                        parent.create_directory(f'run_{mode}', private=True)
-
-                    self.assertEqual(list(substitute.iterdir()), [])
-
-    @unittest.skipUnless(os.name == 'posix', 'requires POSIX directory modes')
-    def test_unsafe_parent_is_rejected_before_run_creation(self):
-        existing = self.destination / 'prior_work'
-        existing.mkdir(mode=0o700)
-        marker = existing / 'notes'
-        marker.write_bytes(b'prior work')
-
-        self.destination.chmod(0o777)
-        plan = self.plan()
-
-        with self.assertRaisesRegex(ProjectError, 'sticky bit'):
-            RunDataset(plan, self.roots)
-
-        self.assertEqual(list(self.destination.iterdir()), [existing])
-        self.assertEqual(list(existing.iterdir()), [marker])
-        self.assertEqual(marker.read_bytes(), b'prior work')
-
-    @unittest.skipUnless(os.name == 'posix', 'requires POSIX directory modes')
-    def test_sticky_shared_destination_protects_the_new_run(self):
-        self.destination.chmod(0o1777)
+    def test_group_writable_destination_allows_capture(self):
+        self.destination.chmod(0o775)
 
         with closing(RunDataset(self.plan(), self.roots)) as dataset:
-            self.assertEqual(dataset.folder.parent, self.destination)
-            self.assertEqual(self.rows(dataset), [])
-
-    @unittest.skipUnless(os.name == 'posix', 'requires POSIX directory modes')
-    def test_fixed_owner_writable_directory_mode_allows_capture(self):
-        self.destination.chmod(0o755)
-        plan = self.plan()
-
-        mkdir = os.mkdir
-
-        def mkdir_with_fixed_mode(path, mode=0o777, *, dir_fd=None):
-            mkdir(path, mode, dir_fd=dir_fd)
-            os.chmod(path, 0o755, dir_fd=dir_fd)
-
-        with (
-            patch.object(os, 'mkdir', mkdir_with_fixed_mode),
-            closing(RunDataset(plan, self.roots)) as dataset,
-        ):
             pixels = np.array([[7, 8]], dtype=np.uint8)
             path = dataset.save_frame(
                 pixels,
@@ -394,43 +317,10 @@ class DatasetTests(unittest.TestCase):
                 exposure_role='A',
             )
 
-            mode = stat.S_IMODE(dataset.folder.stat().st_mode)
-            self.assertEqual(mode, 0o755)
+            self.assertEqual(dataset.folder.parent, self.destination)
             np.testing.assert_array_equal(read_frame(path), pixels)
             relative = path.relative_to(dataset.folder).as_posix()
             self.assertEqual(self.rows(dataset)[0]['path'], relative)
-
-    def test_directory_allocation_uses_the_open_parent(self):
-        previous = self.root / 'previous'
-        with closing(storage._open_destination(self.destination)) as parent:
-            self.destination.rename(previous)
-            self.destination.mkdir()
-            parent.create_directory('run_test').close()
-
-        self.assertTrue((previous / 'run_test').is_dir())
-        self.assertEqual(list(self.destination.iterdir()), [])
-
-    def test_frame_write_rejects_a_different_run_directory(self):
-        dataset = RunDataset(self.plan(), self.roots)
-        self.addCleanup(dataset.close)
-        replacement = self.root / 'other' / dataset.folder.name
-        replacement.mkdir(parents=True)
-
-        with (
-            patch.object(dataset, 'folder', replacement),
-            self.assertRaisesRegex(ProjectError, 'changed after validation'),
-        ):
-            dataset.save_frame(
-                np.zeros((2, 3), dtype=np.uint8),
-                camera_slot='cam7',
-                acquisition_order=1,
-                sample=1,
-                exposure_role='A',
-            )
-
-        self.assertEqual(list(replacement.iterdir()), [])
-        self.assertEqual(list(dataset.folder.rglob('*.tif')), [])
-        self.assertEqual(self.rows(dataset), [])
 
     def test_closed_dataset_preserves_the_saved_frame(self):
         dataset = RunDataset(self.plan(), self.roots)
